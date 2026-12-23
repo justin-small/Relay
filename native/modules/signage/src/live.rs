@@ -4,7 +4,7 @@
 //! screen's state again and sends it only if it differs. Players report the item they are showing, which the admin page lists with when
 //! each screen was last heard from. Both live in memory: a restart loses nothing that matters, since players reconnect and report again.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,9 +23,12 @@ pub struct Now {
 pub struct Live {
     version: AtomicU64,
     now: Mutex<HashMap<String, Now>>,
-    /// Screen slug -> the "once" push it has finished playing (#207).
-    done: Mutex<HashMap<String, i64>>,
+    /// Screen slug -> the "once" pushes it has finished playing (#207).
+    done: Mutex<HashMap<String, BTreeSet<i64>>>,
 }
+
+/// A screen has at most one push per target (its own, its group's, all screens), so this is far more than are ever in the table.
+const DONE_PER_SCREEN: usize = 16;
 
 fn epoch() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
@@ -69,14 +72,27 @@ impl Live {
         {
             let mut map = self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if map.contains_key(slug) || map.len() < NOW_MAX {
-                map.insert(slug.to_owned(), push_id);
+                let set = map.entry(slug.to_owned()).or_default();
+                set.insert(push_id);
+                if set.len() > DONE_PER_SCREEN {
+                    set.pop_first();
+                }
             }
         }
         self.bump();
     }
 
-    pub fn done_id(&self, slug: &str) -> Option<i64> {
-        self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(slug).copied()
+    pub fn has_done(&self, slug: &str, push_id: i64) -> bool {
+        self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(slug).is_some_and(|s| s.contains(&push_id))
+    }
+
+    /// Forget finished pushes that are no longer in the takeover table (`kept`). Ids are never used twice.
+    pub fn done_keep(&self, kept: &BTreeSet<i64>) {
+        let mut map = self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.retain(|_, set| {
+            set.retain(|id| kept.contains(id));
+            !set.is_empty()
+        });
     }
 
     pub fn done_clear(&self) {

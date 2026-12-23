@@ -110,7 +110,8 @@
       if (s.rotation) name.appendChild(el('div', 'muted', 'Turned ' + s.rotation + '°'));
       tr.appendChild(name);
       const pl = s.playing_playlist;
-      const play = el('td', pl ? '' : 'muted', pl ? pl.name : 'Nothing assigned');
+      const play = el('td', pl ? '' : 'muted', pl ? pl.name : s.board ? 'Board: ' + s.board : 'Nothing assigned');
+      if (s.board) play.appendChild(el('div', 'muted', s.why));
       if (s.taken_over) play.appendChild(el('div', '', 'Taken over: ' + s.taken_over.label +
         (s.taken_over.until ? ' until ' + new Date(s.taken_over.until).toLocaleTimeString() : '')));
       if (s.banner) play.appendChild(el('div', '', 'Alert banner showing'));
@@ -766,7 +767,8 @@
     $('sgPreview').hidden = false;
     const turn = state.screen.rotation;
     $('sgStage').classList.toggle('tall', turn === 90 || turn === 270);
-    $('sgPreviewTitle').textContent = title + (state.items.length ? '' : ': nothing to play today');
+    $('sgPreviewTitle').textContent = title +
+      (state.board ? ': showing a board' : state.items.length || state.takeover ? '' : ': nothing to play today');
     player = new window.SignagePlayer($('sgStage'), { preview: true });
     player.load(state);
   }

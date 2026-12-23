@@ -22,7 +22,7 @@ use relay_core::remote::{BridgeCap, CloudCap, CloudFailure, IntercomCap, Interco
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use relay_module_intercom_remote::bridge::{backoff, mic_name, track_name, State};
 use relay_module_intercom_remote::cloud::{Realtime, TURN_REUSE};
-use relay_module_intercom_remote::media::{ice_config, Media};
+use relay_module_intercom_remote::media::{ice_config, watch_publisher, Media};
 use relay_module_intercom_remote::mixbus::{MixBus, FRAME, LANES};
 use relay_module_intercom_remote::{routes, IntercomRemote};
 use serde_json::{json, Value};
@@ -167,11 +167,12 @@ struct FakeMedia {
     up: Mutex<bool>,
     mix: Arc<MixBus>,
     listen_fails: Mutex<Option<i64>>,
+    talk_fails: Mutex<bool>,
 }
 
 impl FakeMedia {
     fn new() -> Arc<Self> {
-        Arc::new(Self { calls: Log::default(), up: Mutex::new(true), mix: Arc::new(MixBus::default()), listen_fails: Mutex::default() })
+        Arc::new(Self { calls: Log::default(), up: Mutex::new(true), mix: Arc::new(MixBus::default()), listen_fails: Mutex::default(), talk_fails: Mutex::default() })
     }
 }
 
@@ -209,6 +210,9 @@ impl Media for Audio {
     fn talk<'a>(&'a self, channel: i64, user: i64, device: i64, cf: &'a str, name: &'a str) -> BoxFuture<'a, Result<(), CloudFailure>> {
         Box::pin(async move {
             note(&self.0.calls, format!("talk {channel} {user} {device} {cf} {name}"));
+            if *self.0.talk_fails.lock().unwrap() {
+                return Err(CloudFailure { kind: "x".into(), status: 0, text: "no talk".into() });
+            }
             Ok(())
         })
     }
@@ -550,6 +554,8 @@ async fn a_remote_phone_listens_and_talks_through_cloudflare_and_lets_go_when_it
     let talking = format!("talk 1 1 {} {cf} {}", phone.device, mic_name(phone.device));
     eventually("the microphone reaches the channel it is set to talk on", || has(&r.media.calls, &talking)).await;
     assert_eq!(count(&r.media.calls, "talk"), 1);
+    let ready = format!("send {} cf.talk_ready", phone.device);
+    eventually("told that it may talk", || has(&r.intercom, &ready)).await;
 
     for bad in [json!({"type": "offer", "sdp": ""}), json!({"type": "pranswer", "sdp": "v=0"}), json!({"type": "offer", "sdp": "x".repeat(12_001)})] {
         assert_eq!(r.say(phone, json!({"type": "cf.push", "sessionDescription": bad, "mid": "0"})).await["type"], "error");
@@ -668,6 +674,64 @@ async fn sign_out_on_the_phone_revokes_it_on_the_server() {
     assert!(has(&r.intercom, &format!("revoke {}", phone.device)));
 }
 
+#[tokio::test]
+async fn a_phone_whose_microphone_never_reaches_the_rooms_is_told_and_starts_over() {
+    let r = rig().await;
+    let phone = r.phone().await;
+    *r.media.talk_fails.lock().unwrap() = true;
+    r.say(phone, json!({"type": "cf.open"})).await;
+    r.say(phone, json!({"type": "cf.push", "sessionDescription": {"type": "offer", "sdp": "v=0"}, "mid": "0"})).await;
+    // The tries are seconds apart, and the database is not needed for them.
+    tokio::time::pause();
+    r.say(phone, json!({"type": "cf.connected"})).await;
+    let (told, gone) = (format!("send {} error", phone.device), format!("hang_up {} 4503 talk_failed", phone.device));
+    eventually("told and hung up on", || has(&r.intercom, &told) && has(&r.intercom, &gone)).await;
+    assert_eq!(count(&r.media.calls, "talk "), 3);
+    assert!(!has(&r.intercom, &format!("send {} cf.talk_ready", phone.device)));
+}
+
+#[tokio::test]
+async fn the_log_keeps_only_changes_into_and_out_of_connected() {
+    let cloud = Arc::new(Cloud::default());
+    let r = rig_with(Arc::clone(&cloud)).await;
+    let running = r.module.running().unwrap();
+    eventually("the first connect is logged", || count(&r.intercom, "log bridge_state") == 1).await;
+    tokio::time::pause();
+    let refusal = CloudFailure { kind: "network".into(), status: 0, text: "No cloud.".into() };
+    cloud.failures.lock().unwrap().extend(std::iter::repeat_n(refusal, 10));
+    *r.media.up.lock().unwrap() = false;
+    while running.bridge.connected() {
+        tokio::time::sleep(Duration::from_secs(1)).await; // allow-sleep: the clock is paused, so this only moves it on
+    }
+    *r.media.up.lock().unwrap() = true;
+    while !cloud.failures.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_secs(1)).await; // allow-sleep: the clock is paused, so this only moves it on
+    }
+    assert_eq!(count(&r.intercom, "log bridge_state"), 2, "up, then the one loss, whatever the tries");
+}
+
+#[tokio::test]
+async fn a_publisher_room_that_disconnects_is_noticed() {
+    use livekit::prelude::{DisconnectReason, RoomEvent};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (send, events) = tokio::sync::mpsc::unbounded_channel();
+    let gone = Arc::new(AtomicBool::new(false));
+    let watch = watch_publisher(events, Arc::clone(&gone));
+    send.send(RoomEvent::Disconnected { reason: DisconnectReason::UnknownReason.into() }).unwrap();
+    watch.await.unwrap();
+    assert!(gone.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_feed_says_why_it_is_not_carried() {
+    let r = rig().await;
+    let (status, _) = r.call("PUT", "/api/admin/intercom-remote/feeds", true, Some(json!({"feeds": [{"channel": 1, "lane": 1}]})), "a").await;
+    assert_eq!(status, StatusCode::OK);
+    r.module.running().unwrap().bridge.pull_tracks(&[1]).await.unwrap();
+    let (_, view) = r.call("GET", "/api/admin/intercom-remote", true, None, "a").await;
+    assert_eq!(view["feeds"][0]["state"], "no_engine", "not the lane limit: there is no main bus");
+}
+
 /// A stand-in for the main bus: one lane, fed by the test.
 fn main_bus() -> Arc<Engine> {
     let engine = Arc::new(Engine::new(FakeBackend::new()));
@@ -704,6 +768,10 @@ async fn saved_feeds_are_checked_and_carried_only_on_channels_being_heard() {
     let main = main_bus();
     r.host.provide("core", relay_core::lanes::LANES, Arc::new(relay_core::lanes::LanesCap(Arc::new(Bus(main)))));
     let put = |feeds: Value| r.call("PUT", "/api/admin/intercom-remote/feeds", true, Some(json!({"feeds": feeds})), "a");
+    // Feeds of channels since deleted are dropped, not refused, so that the list can be saved again.
+    r.host.replace_settings("intercom_remote", &json!({"feeds": [{"channel": 7, "lane": 1}, {"channel": 8, "lane": 1}]})).unwrap();
+    let (status, view) = put(json!([{"channel": 8, "lane": 1}])).await;
+    assert_eq!((status, view["feeds"].clone()), (StatusCode::OK, json!([])), "{view}");
     assert_eq!(put(json!("x")).await.1["error"], "Send the list of feeds.");
     assert!(put(json!([{"channel": 1, "lane": 33}])).await.1["error"].as_str().unwrap().contains("from -60 to 12 dB"));
     assert_eq!(put(json!([{"channel": 7, "lane": 1}])).await.1["error"], "That intercom channel does not exist.");

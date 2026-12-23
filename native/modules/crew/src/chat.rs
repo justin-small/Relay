@@ -87,6 +87,16 @@ pub async fn channels_for(pool: &SqlitePool, user: &Caller, current: &Namer) -> 
     Ok(out)
 }
 
+/// The channel's own title: the team's, or the role's as someone holds it. The writer's role is not it (a moderator writes in every channel).
+pub async fn title_of(pool: &SqlitePool, channel: &str, current: &Namer) -> Result<String> {
+    if channel == TEAM {
+        return Ok("Team".to_owned());
+    }
+    let people = store::people_list(pool, current).await?;
+    let role = people.iter().filter_map(|p| p["crew_role"].as_str()).find(|r| role_channel(r).as_deref() == Some(channel));
+    Ok(role.unwrap_or("Chat").to_owned())
+}
+
 fn row(r: &sqlx::sqlite::SqliteRow) -> Value {
     json!({"id": r.get::<i64, _>("id"), "channel": r.get::<String, _>("channel"), "user_id": r.get::<Option<i64>, _>("user_id"), "author": r.get::<String, _>("author"),
            "role": r.get::<String, _>("role"), "body": r.get::<String, _>("body"), "ts": r.get::<i64, _>("ts")})
@@ -384,7 +394,7 @@ pub async fn notify(pool: &SqlitePool, host: &Host, message: &Value, watching: &
     }
     let secrets = host.using::<relay_core::caps::SecretsCap>(relay_core::caps::SECRETS);
     let key = crate::notifications::vapid_key(pool, secrets.as_ref().map(|s| &*s.0)).await?;
-    let title = if channel == TEAM { "Team" } else { message["role"].as_str().filter(|r| !r.is_empty()).unwrap_or("Chat") };
+    let title = title_of(pool, channel, current).await?;
     let body: String = message["body"].as_str().unwrap_or("").chars().take(80).collect();
     let tag: String = channel.chars().take(40).collect();
     let payload = json!({"title": title, "body": format!("{}: {body}", message["author"].as_str().unwrap_or("")), "url": "/crew#chat", "tag": format!("chat-{tag}"), "quiet": true});

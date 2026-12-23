@@ -268,6 +268,10 @@ async fn people_get_a_crew_role_and_a_wrong_match_can_be_undone() {
     let (_, body) = r.as_user(Method::GET, "/api/admin/crew/people", "1", ADMIN, None).await;
     assert_eq!(body["people"][1]["linked"], false);
     assert_eq!(r.as_user(Method::DELETE, "/api/admin/crew/people/2/match", "1", ADMIN, None).await.0, StatusCode::OK, "forgetting nothing is harmless");
+
+    let found = relay_module_crew::sync::people_of(&[json!({"id": "77", "name": "Benjamin Member"})]);
+    sqlx::query("update users set name = 'Benjamin Member' where id = 2").execute(&r.pool).await.unwrap();
+    assert!(relay_module_crew::sync::scan(&r.pool, &found).await.unwrap().is_empty(), "the wrong person is not matched again");
 }
 
 #[tokio::test]
@@ -555,9 +559,14 @@ async fn the_arrival_board_lists_todays_plan_and_can_be_cleared() {
     assert_eq!((ben["user_id"].clone(), ben["teams"].clone(), ben["state"].clone()), (json!(2), json!(["Band"]), json!("waiting")), "{board}");
     assert_eq!(board["people"].as_array().unwrap().len(), 1, "someone who declined is not on the board");
 
-    sqlx::query("insert into crew_arrivals (plan_id, user_id, arrived_at, method) values ('700', 2, '2026-11-29T14:00:00Z', 'wifi')").execute(&r.pool).await.unwrap();
+    sqlx::query("insert into crew_arrivals (plan_id, user_id, arrived_at, method) values ('700', 2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'wifi'), ('A|B', 2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'wifi'), ('old', 2, '2020-01-01T00:00:00Z', 'wifi')")
+        .execute(&r.pool)
+        .await
+        .unwrap();
     let board = r.as_user(Method::GET, "/api/admin/crew/arrivals", "1", "crew.page", None).await.1;
     assert_eq!((board["arrived"].clone(), board["people"][0]["state"].clone(), board["people"][0]["method"].clone()), (json!(1), json!("arrived"), json!("wifi")), "{board}");
+    let kept: Vec<String> = sqlx::query_scalar("select plan_id from crew_arrivals order by plan_id").fetch_all(&r.pool).await.unwrap();
+    assert_eq!(kept, ["700", "A|B"], "a board under another key (plans still loading) keeps arrivals; only old ones go");
 
     let (code, board) = r.as_user(Method::DELETE, "/api/admin/crew/arrivals", "1", "crew.page", None).await;
     assert_eq!((code, board["arrived"].clone()), (StatusCode::OK, json!(0)), "{board}");
@@ -650,8 +659,71 @@ async fn a_notification_goes_to_chosen_people_and_whole_teams() {
     assert_eq!((code, body["people"].clone(), body["unmatched"].clone()), (StatusCode::OK, json!(1), json!([])), "a disabled, a repeated, a made-up id and a bool are left out; the team adds Ben");
     let (_, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"message": "Soundcheck", "teams": ["Band", "Video"]}))).await;
     assert_eq!(body["people"], 1, "a typed team name matches by name");
+    assert_eq!(body["unknown_teams"], json!(["Video"]), "a team nobody serving has is said");
     let sent: Vec<(String, Option<i64>)> = sqlx::query_as("select message, sent_by from crew_notifications order by id").fetch_all(&r.pool).await.unwrap();
     assert_eq!(sent, [("Load in".to_owned(), Some(1)), ("Soundcheck".to_owned(), Some(1))]);
+
+    // Names and numbers as text (the command list, #324); what Relay cannot find is refused, never dropped.
+    let (code, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"message": "Hi", "users": ["ben member", "1"]}))).await;
+    assert_eq!((code, body["people"].clone()), (StatusCode::OK, json!(2)), "{body}");
+    let (code, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"message": "Hi", "users": [2, "Zed"]}))).await;
+    assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "Nothing was sent. No single account is called: Zed."));
+    let (code, body) = r.as_user(Method::POST, uri, "1", PAGER, Some(json!({"message": "Hi", "teams": ["Drama"]}))).await;
+    assert_eq!((code, body["detail"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "Nothing was sent. Nobody is serving in: Drama."));
+
+    // An app phone is a phone, with no push subscription.
+    r.as_user(Method::POST, "/crew/api/app", "2", MEMBER, None).await;
+    sqlx::query("insert into devices (id, user_id, name, platform, user_agent, last_seen, created_at) values (90, 2, 'Phone', 'ios', 'RelayCrew', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    sqlx::query("insert into crew_app_phones (user_id, device_id) values (2, 90)").execute(&r.pool).await.unwrap();
+    let (_, body) = r.as_user(Method::GET, uri, "1", PAGER, None).await;
+    let ben = body["targets"]["people"].as_array().unwrap().iter().find(|p| p["id"] == 2).unwrap().clone();
+    assert_eq!((ben["phone"].clone(), ben["app"].clone()), (json!(true), json!(true)));
+    assert_eq!(body["notifications"][0]["people"].as_array().unwrap().iter().find(|p| p["id"] == 2).unwrap()["state"], "waiting");
+}
+
+#[tokio::test]
+async fn joining_old_rows_a_long_text_and_a_replaced_key() {
+    let r = rig().await;
+    use relay_core::caps::{CrewNotify, CREW_NOTIFY};
+    let notify = r.host.using::<CrewNotify>(CREW_NOTIFY).expect("offered while on");
+    assert!((notify.0)("Mic 1 failed, ".repeat(25), vec![2]).await.is_some(), "a long text from another module is shortened, not thrown away");
+    let kept: String = sqlx::query_scalar("select message from crew_notifications").fetch_one(&r.pool).await.unwrap();
+    assert_eq!((kept.chars().count(), kept.ends_with('…')), (140, true));
+
+    // A new key: the old one's subscriptions are no use to anyone.
+    sqlx::query("insert into crew_push_subs (user_id, endpoint, p256dh, auth, created_at) values (2, 'https://fcm.googleapis.com/fcm/send/x', 'p', 'a', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    sqlx::query("insert or replace into crew_vapid (id, private_pem, public_key) values (1, 'sealed on another computer', 'k')").execute(&r.pool).await.unwrap();
+    relay_module_crew::notifications::vapid_key(&r.pool, Some(&Vault)).await.unwrap();
+    let left: i64 = sqlx::query_scalar("select count(*) from crew_push_subs").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn more_than_a_notification_holds_is_split_and_every_one_is_told() {
+    let r = rig().await;
+    let mut t = today_plan();
+    let member = t.team.first().cloned().unwrap();
+    t.team = (0..101)
+        .map(|n| {
+            let mut m = member.clone();
+            m["person"] = json!(format!("p{n}"));
+            m
+        })
+        .collect();
+    for n in 0..101 {
+        sqlx::query("insert into users (id, username, name, role, password_hash, created_at, updated_at) values (?, ?, ?, 'member', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')").bind(100 + n).bind(format!("u{n}")).bind(format!("U {n}")).execute(&r.pool).await.unwrap();
+        sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (?, 'pco', ?, 'x', 'name', '2026-01-01T00:00:00Z')").bind(100 + n).bind(format!("p{n}")).execute(&r.pool).await.unwrap();
+    }
+    let start = 1_795_964_400.0;
+    t.plan = service_at(start).plan;
+    t.times.clear();
+    r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(move || vec![t.clone()]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    let (code, body) = r.as_user(Method::POST, "/api/admin/crew/calltimes", "1", PAGER, Some(json!({"kind": "before", "minutes": 30, "message": "Call", "team_ref": "team:pco:12"}))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(relay_module_crew::pager::once(&r.host, &r.pool, start - 1800.0 + 1.0).await, 101);
+    let told: i64 = sqlx::query_scalar("select count(*) from crew_notification_recipients").fetch_one(&r.pool).await.unwrap();
+    assert_eq!(told, 101);
 }
 
 #[test]
@@ -1281,6 +1353,63 @@ async fn a_phone_subscribes_and_is_pushed_until_it_confirms() {
     let (sub, _) = phone("https://fcm.googleapis.com/fcm/send/ben-phone-2");
     r.as_user(Method::POST, uri, "2", MEMBER, Some(sub.clone())).await;
     assert_eq!(r.as_user(Method::DELETE, uri, "2", MEMBER, Some(json!({"endpoint": sub["endpoint"]}))).await.1, json!({"enabled": false}));
+}
+
+#[tokio::test]
+async fn a_push_nobody_took_is_said_not_to_be_delivered() {
+    let r = rig().await;
+    r.as_user(Method::POST, "/crew/api/push", "2", MEMBER, Some(phone("https://fcm.googleapis.com/fcm/send/ben").0)).await;
+    r.status.store(500, std::sync::atomic::Ordering::SeqCst);
+    let t0 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    relay_module_crew::notifications::create(&r.pool, &json!("Load in"), Some(1), &[2], t0).await.unwrap();
+    relay_module_crew::pager::push_due(&r.host, &r.pool, &r.sender, t0 + 1.0).await;
+    let (_, body) = r.as_user(Method::GET, "/api/admin/crew/notifications", "1", PAGER, None).await;
+    let note = &body["notifications"][0];
+    assert_eq!((note["people"][0]["state"].clone(), note["buzzing"].clone(), note["open"].clone()), (json!("not_delivered"), json!(false), json!(true)), "{body}");
+}
+
+#[tokio::test]
+async fn a_push_service_that_never_answers_does_not_cost_a_call_time() {
+    let r = rig().await;
+    r.module.stop().await;
+    r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() + 1799.0;
+    r.host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(move || vec![service_at(start)]), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    sqlx::query("insert into crew_push_subs (user_id, endpoint, p256dh, auth, created_at) values (3, 'https://fcm.googleapis.com/fcm/send/cy', ?, ?, '2026-01-01T00:00:00Z')")
+        .bind(phone("x").0["keys"]["p256dh"].as_str().unwrap())
+        .bind(relay_module_crew::webpush::b64e(&[9u8; 16]))
+        .execute(&r.pool)
+        .await
+        .unwrap();
+    sqlx::query("insert into crew_calltimes (team, team_ref, kind, minutes, message, enabled, schedule_ref, created_at) values ('Band', 'team:pco:12', 'before', 30, 'Call', 1, '', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    relay_module_crew::notifications::create(&r.pool, &json!("Stuck"), None, &[3], start - 1799.0).await.unwrap();
+    // allow-mock: a push service that accepts the connection and never answers
+    let silent: relay_module_crew::webpush::Sender = Arc::new(|_, _, _| Box::pin(std::future::pending()));
+    let pager = tokio::spawn(relay_module_crew::pager::run(r.host.clone(), r.pool.clone(), silent));
+    let told = async {
+        while sqlx::query_scalar::<_, i64>("select count(*) from crew_calltime_runs").fetch_one(&r.pool).await.unwrap() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // allow-sleep: waits for the pager's own task
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), told).await.expect("the call time was sent while the push hung");
+    pager.abort();
+}
+
+#[tokio::test]
+async fn a_channel_keeps_its_own_title_and_a_call_time_on_a_deleted_schedule_can_be_turned_off() {
+    let r = rig().await;
+    r.host.provide("core", DIRECTORY, Arc::new(DirectoryCap(Arc::new(Church))));
+    r.as_user(Method::PUT, "/api/admin/crew/people/1/role", "1", ADMIN, Some(json!({"crew_role": "Producer"}))).await;
+    r.as_user(Method::PUT, "/api/admin/crew/people/2/role", "1", ADMIN, Some(json!({"crew_role": "Camera"}))).await;
+    let namer = |_: &str, name: &str| name.to_owned();
+    assert_eq!(relay_module_crew::chat::title_of(&r.pool, "role:camera", &namer).await.unwrap(), "Camera");
+
+    sqlx::query("insert into crew_calltimes (team, team_ref, kind, minutes, message, enabled, schedule_ref, created_at) values ('Band', 'team:pco:12', 'before', 5, 'x', 1, 'schedule:relay:gone', '2026-01-01T00:00:00Z')").execute(&r.pool).await.unwrap();
+    let mut rule = json!({"kind": "before", "minutes": 5, "message": "x", "team_ref": "team:pco:12", "schedule_ref": "schedule:relay:gone", "enabled": true});
+    assert_eq!(r.as_user(Method::PUT, "/api/admin/crew/calltimes/1", "1", PAGER, Some(rule.clone())).await.1["detail"], "Choose one of the named schedules.");
+    rule["enabled"] = json!(false);
+    assert_eq!(r.as_user(Method::PUT, "/api/admin/crew/calltimes/1", "1", PAGER, Some(rule)).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

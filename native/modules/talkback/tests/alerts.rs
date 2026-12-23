@@ -46,6 +46,19 @@ fn marks_are_character_ranges_merged_across_alerts() {
 }
 
 #[test]
+fn panel_lines_share_the_cooldown_and_leave_the_line_being_said_alone() {
+    let r = rule(&["go"], 10);
+    let mut t = Tracker::default();
+    assert_eq!(t.aside(&r, "go", 100.0).len(), 1);
+    assert!(t.aside(&r, "go", 105.0).is_empty(), "a second panel line inside the cooldown");
+    assert_eq!(t.aside(&r, "go", 110.0).len(), 1);
+    let r = rule(&["go"], 0);
+    assert_eq!(t.partial(&r, "go now", false, 200.0).0.len(), 1);
+    assert_eq!(t.aside(&r, "go", 201.0).len(), 1);
+    assert!(t.finish(&r, "go now", "go now", 202.0).is_empty(), "the lane's own words still fire once");
+}
+
+#[test]
 fn a_cooldown_holds_a_second_firing_until_it_has_passed() {
     let r = rule(&["go"], 10);
     let mut t = Tracker::default();

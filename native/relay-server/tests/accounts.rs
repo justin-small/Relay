@@ -644,6 +644,10 @@ async fn phones_list_every_device_with_the_parts_the_modules_describe_and_can_be
     let renamed = put(a, "  Main   booth ").await.json();
     assert!(renamed["phones"].as_array().unwrap().iter().any(|p| p["name"] == "Main booth"));
 
+    // A part a phone can hold only one of (the Relay Crew app's), on both: joining still works and keeps the keeper's.
+    for sql in ["create table one_part (id integer primary key, device_id integer not null unique references devices (id) on delete cascade)", "insert into one_part (id, device_id) select id, id from devices"] {
+        sqlx::query(sql).execute(s.auth.pool()).await.unwrap();
+    }
     let merge = |id: i64, body: Value| async move { sr.api(Method::POST, &format!("/api/admin/phones/{id}/merge"), br, body).await };
     assert_eq!(merge(a, json!({})).await.status, StatusCode::NOT_FOUND);
     assert_eq!(merge(a, json!({"into": a})).await.json(), json!({"detail": "Choose another phone to join it with."}));

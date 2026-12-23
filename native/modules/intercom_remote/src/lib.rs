@@ -83,7 +83,7 @@ impl Shared {
     }
 
     /// The main bus's engine, when the server runs its audio in Rust.
-    fn main_engine(&self) -> Option<Arc<relay_bus::engine::Engine>> {
+    pub(crate) fn main_engine(&self) -> Option<Arc<relay_bus::engine::Engine>> {
         self.host.using::<LanesCap>(LANES_CAP)?.0.engine()?.downcast().ok()
     }
 
@@ -101,6 +101,8 @@ impl Shared {
 #[derive(Default)]
 struct Watch {
     down_since: Option<Instant>,
+    /// What the connection log last said: only changes into and out of connected are written there.
+    logged_up: bool,
     reachable: Option<bool>,
     asked: Option<Instant>,
 }
@@ -139,16 +141,18 @@ impl Outside for Link {
     }
 
     fn state_changed(&self, state: State) {
-        {
+        let up = state == State::Connected;
+        let log = {
             let mut watch = lock(&self.watch);
             if matches!(state, State::Connected | State::Off) {
                 watch.down_since = None;
             } else if watch.down_since.is_none() {
                 watch.down_since = Some(Instant::now());
             }
-        }
+            std::mem::replace(&mut watch.logged_up, up) != up
+        };
         let shared = Arc::clone(&self.shared);
-        if tokio::runtime::Handle::try_current().is_ok() {
+        if log && tokio::runtime::Handle::try_current().is_ok() {
             tokio::spawn(async move { shared.log("bridge_state", None, None, None, json!({"state": state.as_str()})).await });
         }
     }

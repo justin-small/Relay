@@ -7,6 +7,8 @@
   // Audio: whether it was connected (so it comes back by itself), one build at a time, and what the last build asked for.
   let wantAudio = false, building = false, again = false, built = "", failures = 0, rebuild = 0, reconnect = 0;
   let pressed = false, results = {};
+  // Talk waits for Relay to say the microphone is in the rooms; `micRefused` leaves listening on by itself.
+  let talkReady = false, micRefused = false, talkFails = 0;
   const say = (t, bad) => { $("msg").textContent = t || ""; $("msg").className = bad ? "bad" : ""; };
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
   const get = (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
@@ -61,6 +63,8 @@
         $("prod").textContent = m.production || "Remote crew"; draw(); show(true);
         if (wantAudio) build(); else say("Connected. Choose channels, then Connect audio."); }
       else if (m.type === "link") { say(m.text, true); }
+      else if (m.type === "cf.talk_ready") { talkReady = true; talkFails = 0; if (mic) $("ptt").disabled = false; if (!building) connectedSay(); }
+      else if (m.type === "error" && m.for === "talk") { talkFails++; wantAudio = true; say(m.text, true); }
       else if (m.type === "error" && pending.error && String(m.for || "").startsWith("cf.")) pending.error(m);
       else if (pending[m.type]) pending[m.type](m);
       else if (m.type === "error") say(m.text, true);
@@ -75,7 +79,8 @@
       if (ev.code === 4409) { wantOpen = false; return say("The intercom is open in another tab. Reload to use it here.", true); }
       if (!wantOpen) return;
       show(!!get(KEY) && channels.length > 0); say(ev.code === 4503 ? "Lost the link to the church. Reconnecting…" : "Disconnected. Reconnecting…", true);
-      reconnect = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++));
+      // A microphone that keeps failing waits longer each time: each try asks Relay's cloud again.
+      reconnect = setTimeout(connect, Math.min(30000, 1000 * 2 ** (retry++ + talkFails)));
     };
   }
 
@@ -150,10 +155,14 @@
   async function audio() {
     up(); teardown(); say("Connecting audio…");
     built = signature();
-    const wantTalk = talking().length > 0;
+    let wantTalk = talking().length > 0;
+    micRefused = false;
     // The microphone prompt first: Cloudflare drops a session nothing connects to within a few seconds, and a person
     // can take longer than that to answer the prompt.
-    if (wantTalk) mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    if (wantTalk) {
+      try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+      catch (e) { wantTalk = false; micRefused = true; }          // no microphone is no reason not to listen
+    }
     const s = await ask({ type: "cf.open" }, "cf.session");
     if (!s.sessionId) throw new Error("No session");
     // Relay hands over TURN as well as STUN when it can: some mobile networks block Cloudflare's direct UDP.
@@ -180,7 +189,6 @@
       await pc.setRemoteDescription(out.sessionDescription);
       // Cloudflare hangs, then refuses, a pull into a session whose connection is not up yet.
       try { await connected(pc); } catch (e) { await diag(pc); throw e; }
-      $("ptt").disabled = false;
     }
     if (listening().length) {
       const out = await ask({ type: "cf.pull" }, "cf.pulled");
@@ -190,7 +198,11 @@
         await ask({ type: "cf.renegotiate", sessionDescription: { type: "answer", sdp: pc.localDescription.sdp } }, "cf.renegotiated");
       }
     }
-    say("Audio connected.");
+    connectedSay();
+  }
+  function connectedSay() {
+    if (micRefused) return say("Listening only. Talk is off because the microphone was not allowed.", true);
+    say(mic && !talkReady ? "Audio connected. Getting Talk ready…" : "Audio connected.");
   }
   function connected(conn) {
     return new Promise((res, rej) => {
@@ -222,7 +234,7 @@
   $("go").onclick = () => build();
 
   function down() {
-    const to = talking(); if (pressed || !to.length || !mic) return;
+    const to = talking(); if (pressed || !to.length || !mic || !talkReady) return;
     pressed = true; results = {}; paint();
     send({ type: "talk.request", channels: to, seq: ++seq, latched: false });
     beat = setInterval(() => send({ type: "talk.beat" }), 1000);
@@ -243,7 +255,7 @@
 
   function teardown() {
     clearInterval(beat); pressed = false; results = {}; paint();
-    $("ptt").disabled = true;
+    $("ptt").disabled = true; talkReady = false;
     if (mic) mic.getTracks().forEach((t) => t.stop()); mic = null;
     if (pc) pc.close(); pc = null;
     for (const el of players) { el.srcObject = null; el.remove(); } players = []; blocked = false;

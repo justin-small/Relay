@@ -763,7 +763,11 @@ async fn notifications_get(State(ctx): State<Ctx>, req: Request) -> Response {
 async fn notifications_send(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, true);
     let tracks = tracks(&ctx);
-    let (ids, unmatched) = match notifications::resolve(&c.pool, &c.body["users"], &c.body["teams"], &tracks, None).await {
+    let (users, unknown_teams) = match notifications::chosen(&c.pool, &c.body["users"], &c.body["teams"], &tracks).await {
+        Ok(u) => u,
+        Err(e) => return fail(e),
+    };
+    let (ids, unmatched) = match notifications::resolve(&c.pool, &users, &c.body["teams"], &tracks, None).await {
         Ok(x) => x,
         Err(e) => return fail(e),
     };
@@ -772,7 +776,7 @@ async fn notifications_send(State(ctx): State<Ctx>, req: Request) -> Response {
         Err(e) => return fail(e),
     };
     ctx.host.note(&c.parts, "crew.page", "Notified the crew", &note.to_string(), Some(json!({"people": ids.len()}))).await;
-    Json(json!({"id": note, "people": ids.len(), "unmatched": unmatched})).into_response()
+    Json(json!({"id": note, "people": ids.len(), "unmatched": unmatched, "unknown_teams": unknown_teams})).into_response()
 }
 
 // ------------------------------------------------------------------------------------------------------------- call times
@@ -814,7 +818,12 @@ async fn calltimes_add(State(ctx): State<Ctx>, req: Request) -> Response {
 
 async fn calltimes_change(State(ctx): State<Ctx>, Path(rule_id): Path<i64>, req: Request) -> Response {
     let c = start!(ctx, req, true);
-    let rule = match calltimes::clean(dir_of(&c.dir), &c.body, &schedules_of(&ctx)) {
+    let held: Option<String> = if c.body["enabled"] == false {
+        sqlx::query_scalar("select schedule_ref from crew_calltimes where id = ?").bind(rule_id).fetch_optional(&c.pool).await.unwrap_or(None)
+    } else {
+        None
+    };
+    let rule = match calltimes::clean_change(dir_of(&c.dir), &c.body, &schedules_of(&ctx), held.as_deref()) {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
@@ -1375,6 +1384,8 @@ async fn tally(State(ctx): State<Ctx>) -> Response {
 /// This person's notifications still waiting for "Got it", for the phone app, which has no web push.
 async fn notifications_waiting(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, false);
+    // The app has been heard from: it still counts as this person's phone (`notifications::app_phones`).
+    devices::app_seen(&c.pool, c.me.id, &user_agent(&c.parts)).await;
     match notifications::waiting_for(&c.pool, c.me.id, now()).await {
         Ok(list) => Json(json!({"notifications": list})).into_response(),
         Err(e) => fail(e),

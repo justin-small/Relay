@@ -27,6 +27,12 @@ pub type PlanTimes<'a> = Option<&'a (dyn Fn(i64, i64) -> Vec<i64> + Send + Sync)
 
 /// A rule from the admin page, checked.
 pub fn clean(dir: Dir<'_>, raw: &Value, schedules: &Value) -> Result<Value> {
+    clean_change(dir, raw, schedules, None)
+}
+
+/// As [`clean`], for a rule being changed. `keep` is a named schedule accepted even when it is gone: the one the rule already has, while it is being
+/// turned off.
+pub fn clean_change(dir: Dir<'_>, raw: &Value, schedules: &Value, keep: Option<&str>) -> Result<Value> {
     let raw = if raw.is_object() { raw } else { &Value::Null };
     let (reference, team) = clean_pick(dir, &raw["team_ref"], &raw["team"], &["team"], TEAM_MAX, "team to page", true)?;
     let mut out = json!({"team": team, "team_ref": reference, "message": notifications::clean_message(&raw["message"])?, "enabled": raw["enabled"] != Value::Bool(false),
@@ -42,7 +48,7 @@ pub fn clean(dir: Dir<'_>, raw: &Value, schedules: &Value) -> Result<Value> {
                 Value::String(s) => s.trim().to_owned(),
                 other => other.to_string(),
             };
-            if !named.is_empty() && relay_core::schedules::find(schedules, &named).is_none() {
+            if !named.is_empty() && keep != Some(named.as_str()) && relay_core::schedules::find(schedules, &named).is_none() {
                 return Err(Invalid::new("Choose one of the named schedules."));
             }
             out["schedule_ref"] = json!(named);
@@ -278,6 +284,35 @@ pub fn next_for(rules: &[Value], person: Option<&str>, tracks: &[LinkTrack], now
     best.map(|(ts, team)| json!({"ts": ts, "team": team}))
 }
 
+/// Claim this occasion and store its notifications, all or nothing, so a failure never looks like a rule that was sent to nobody. A team past
+/// [`MAX_RECIPIENTS`](notifications::MAX_RECIPIENTS) gets several. Returns how many people, or `None` when the occasion had already fired.
+async fn fire(pool: &SqlitePool, rule: i64, key: &str, message: &Value, ids: &[i64], now: f64) -> Result<Option<usize>> {
+    let mut tx = pool.begin().await?;
+    let claimed = sqlx::query("insert into crew_calltime_runs (rule_id, occasion, fired_at) values (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')) on conflict do nothing")
+        .bind(rule)
+        .bind(key)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if claimed == 0 {
+        return Ok(None);
+    }
+    let mut note = None;
+    for group in ids.chunks(notifications::MAX_RECIPIENTS) {
+        note = Some(notifications::create_in(&mut tx, message, None, group, now).await?);
+    }
+    sqlx::query("update crew_calltime_runs set notification_id = ?, people = ? where rule_id = ? and occasion = ?")
+        .bind(note)
+        .bind(ids.len() as i64)
+        .bind(rule)
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(ids.len()))
+}
+
 /// Notify every rule whose moment is this minute. Returns how many notifications were sent. Never late, once per occasion.
 pub async fn run(pool: &SqlitePool, dir: Dir<'_>, schedules: &Value, relay_zone: &str, tracks: &[LinkTrack], now: f64, plan: PlanTimes<'_>) -> Result<Vec<(i64, String, usize)>> {
     let Some(zone) = tracks.first().map(|t| t.zone.clone()).filter(|z| !z.is_empty()) else { return Ok(Vec::new()) };
@@ -291,27 +326,14 @@ pub async fn run(pool: &SqlitePool, dir: Dir<'_>, schedules: &Value, relay_zone:
             if !(o.at <= now && now < o.at + GRACE_S) {
                 continue; // early, or the minute has passed: never late
             }
-            let claimed = sqlx::query("insert into crew_calltime_runs (rule_id, occasion, fired_at) values (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')) on conflict do nothing")
-                .bind(rid)
-                .bind(&o.key)
-                .bind(now)
-                .execute(pool)
-                .await?
-                .rows_affected();
-            if claimed == 0 {
-                continue; // already fired for this occasion
-            }
             let team = json!([{"ref": rule["team_ref"], "name": rule["team"]}]);
             let (ids, _) = notifications::resolve(pool, &json!([]), &team, tracks, o.time_id.as_deref()).await?;
-            let note = if ids.is_empty() { None } else { notifications::create(pool, &rule["message"], None, &ids, now).await.ok() };
-            sqlx::query("update crew_calltime_runs set notification_id = ?, people = ? where rule_id = ? and occasion = ?")
-                .bind(note)
-                .bind(if note.is_some() { ids.len() as i64 } else { 0 })
-                .bind(rid)
-                .bind(&o.key)
-                .execute(pool)
-                .await?;
-            sent.push((rid, rule["team"].as_str().unwrap_or("").to_owned(), if note.is_some() { ids.len() } else { 0 }));
+            match fire(pool, rid, &o.key, &rule["message"], &ids, now).await {
+                Ok(Some(people)) => sent.push((rid, rule["team"].as_str().unwrap_or("").to_owned(), people)),
+                Ok(None) => {} // already fired for this occasion
+                // Nothing was claimed, so the next look within the minute tries again; the other rules still run.
+                Err(e) => tracing::warn!("crew: call time {rid} could not be stored: {}", e.text),
+            }
         }
     }
     Ok(sent)

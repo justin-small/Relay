@@ -9,6 +9,7 @@
 
 use relay_core::schedules;
 use relay_core::timewin::{self, Date};
+use std::collections::BTreeSet;
 use serde_json::{json, Map, Value};
 
 pub const TARGETS: [&str; 3] = ["screen", "group", "all"];
@@ -185,13 +186,43 @@ pub fn describe_slot(slot: &Value, names: &Map<String, Value>) -> String {
     format!("{names} {when}")
 }
 
-/// The first minute after `start_utc` (epoch minutes) at which `key(wall-clock now)` differs from its value at `start_utc`, or `None`
-/// when it does not change within [`HORIZON_DAYS`]. Steps in UTC, so a daylight-saving change is no special case.
-pub fn next_change<K: PartialEq>(key: impl Fn(Date, i64) -> K, start_utc: i64, tz: &str) -> Option<i64> {
+/// The minutes (epoch, UTC) within [`HORIZON_DAYS`] after `start_utc` at which what matches can change: midnight, each slot's start and
+/// end, and the edges of the named schedules the slots pick. An hour after each is included, and the hours where clocks change, so the
+/// repeated or missing hour of a daylight-saving night is no special case.
+pub fn edges(slots: &[Value], named: &Value, start_utc: i64, tz: &str, plan: schedules::PlanSource<'_>) -> BTreeSet<i64> {
+    let end = start_utc + HORIZON_DAYS * 24 * 60;
+    let mut clocks = BTreeSet::from([0, 60, 120]);
+    let mut refs = BTreeSet::new();
+    for slot in slots {
+        if let Some(r) = slot["schedule_ref"].as_str().filter(|r| !r.is_empty()) {
+            refs.insert(r);
+            continue;
+        }
+        clocks.extend(["start_time", "end_time"].iter().filter_map(|k| slot[*k].as_str().filter(|t| !t.is_empty()).map(timewin::minutes)));
+    }
+    let mut out = BTreeSet::new();
+    let first = schedules::local_of_utc(start_utc, tz).0;
+    for day in (0..=HORIZON_DAYS + 1).map(|n| first.plus(n)) {
+        out.extend(clocks.iter().map(|m| schedules::localize(day, *m, tz)));
+    }
+    for s in refs.iter().filter_map(|r| schedules::find(named, r)) {
+        for w in schedules::occurrences(s, start_utc * 60, end * 60, tz, plan) {
+            // The first whole minute at or after the edge.
+            out.extend([w.start, w.stop].map(|t| (t + 59).div_euclid(60)));
+        }
+    }
+    let later: Vec<i64> = out.iter().map(|t| t + 60).collect();
+    out.extend(later);
+    out.retain(|t| *t > start_utc && *t <= end);
+    out
+}
+
+/// The first of `edges` at which `key(wall-clock now)` differs from its value at `start_utc` (epoch minutes), or `None`.
+pub fn next_change<K: PartialEq>(key: impl Fn(Date, i64) -> K, start_utc: i64, tz: &str, edges: &BTreeSet<i64>) -> Option<i64> {
     let at = |t: i64| {
         let (d, m) = schedules::local_of_utc(t, tz);
         key(d, m)
     };
     let base = at(start_utc);
-    (1..=HORIZON_DAYS * 24 * 60).map(|n| start_utc + n).find(|t| at(*t) != base)
+    edges.iter().copied().filter(|t| *t > start_utc).find(|t| at(*t) != base)
 }

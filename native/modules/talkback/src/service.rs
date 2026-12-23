@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use relay_core::caps::{
@@ -200,7 +200,13 @@ impl Shared {
 
     /// `(state, sentence)`: `ready`, `installed` (there, not read yet), `missing` or `failed`.
     fn model_state(&self) -> (&'static str, String) {
-        match &*self.model.lock().unwrap_or_else(PoisonError::into_inner) {
+        // The lock is held for as long as a load takes; the status, made every second, does not wait for that.
+        let slot = match self.model.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return ("installed", "The voice model is being loaded.".to_owned()),
+        };
+        match &*slot {
             Slot::Ready(_) => ("ready", "The voice model is loaded.".to_owned()),
             Slot::Failed(e) => ("failed", e.clone()),
             Slot::Unread if self.model_path().is_file() => ("installed", "The voice model is installed.".to_owned()),
@@ -659,7 +665,7 @@ impl Lane {
         let (line, hits) = {
             let mut st = self.lock();
             let line = st.lines.push_with(ts, &text, &extra);
-            let found = alerts::Tracker::default().finish(&rules, &text, "", ts);
+            let found = st.tracker.aside(&rules, &text, ts);
             let hits = self.record(&mut st, found, &Said { lane_name: &name, line: &text, from: ts, ts, partial: false });
             (line, hits)
         };
@@ -945,14 +951,11 @@ impl Lane {
                 NotTaken::Empty => speakers::Refused::Unknown,
             })?
         };
-        let (roster, job) = {
+        let (roster, job, mapped) = {
             let mut st = self.lock();
             let st = &mut *st;
             let kept = st.speakers.rename(id, &named)?;
             st.suggestions.remove(id);
-            if !kept.is_empty() {
-                self.shared.roster().remember(st.lane, id, &kept);
-            }
             let name = if kept.is_empty() { Value::Null } else { json!(kept) };
             amend(&mut st.lines, &mut st.hits, |l| {
                 let mine = l["speaker"] == json!(id);
@@ -962,8 +965,12 @@ impl Lane {
                 mine
             });
             let job = if kept.is_empty() { None } else { self.next_print(st, id) };
-            (st.speakers.view(), job)
+            (st.speakers.view(), job, (st.lane, kept))
         };
+        // Written with the lane's lock let go: saving flushes two files, and the lane's words wait on that lock.
+        if !mapped.1.is_empty() {
+            self.shared.roster().remember(mapped.0, id, &mapped.1);
+        }
         self.shared.tell(&self.speakers_event(roster.clone(), None));
         if let Some(speech) = job {
             self.make_print(id.to_owned(), speech);
@@ -1542,9 +1549,11 @@ impl Service {
         self.shared.fingerprint.store(on, Ordering::SeqCst);
         if on {
             // A model that failed to read may have been replaced since.
-            let mut slot = self.shared.model.lock().unwrap_or_else(PoisonError::into_inner);
-            if matches!(*slot, Slot::Failed(_)) {
-                *slot = Slot::Unread;
+            // One being loaded now has not failed, so it is left alone rather than waited for.
+            if let Ok(mut slot) = self.shared.model.try_lock() {
+                if matches!(*slot, Slot::Failed(_)) {
+                    *slot = Slot::Unread;
+                }
             }
         } else {
             for lane in self.lanes() {

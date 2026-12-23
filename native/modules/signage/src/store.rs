@@ -168,7 +168,7 @@ pub struct Store {
     pub(crate) live: Arc<Live>,
     pub(crate) host: Host,
     /// Held while the library gains or loses a row and its file.
-    library: tokio::sync::Mutex<()>,
+    pub(crate) library: tokio::sync::Mutex<()>,
 }
 
 impl Store {
@@ -388,6 +388,10 @@ impl Store {
             .collect();
         if !names.is_empty() {
             return Err(Error::Invalid(format!("That file is in use in {}. Take it out of those playlists first.", names.join(", ")), 409));
+        }
+        let pushed = sqlx::query("select 1 from signage_takeovers where kind = 'push' and media_id = ? and (expires_at = '' or expires_at > ?) limit 1").bind(mid).bind(now_iso()).fetch_optional(&self.pool).await?;
+        if pushed.is_some() {
+            return Err(Error::Invalid("That file is being pushed to screens. End the takeover first.".to_owned(), 409));
         }
         sqlx::query("delete from signage_media where id = ?").bind(mid).execute(&self.pool).await?;
         let sha = row["sha256"].as_str().unwrap_or("");
@@ -916,10 +920,17 @@ impl Store {
         if until == "next_change" {
             let (rows, tz) = (self.slots().await?, self.tz_name());
             let targets = self.screens_for(target, target_id).await?;
-            let open = |r: &str, d: Date, m: i64| self.open_ref(r, d, m);
+            // Read once: the search asks at many times, for every screen and slot.
+            let named = self.named_schedules();
+            let planned = self.host.using::<PlanStartsCap>(PLAN_STARTS);
+            let plan = |from: i64, to: i64| planned.as_ref().map_or_default(|p| (p.0)(from, to));
+            let open = |r: &str, d: Date, m: i64| schedules::is_open_ref(&named, r, schedules::localize(d, m, &tz) * 60, &tz, Some(&plan));
             let key = |d: Date, m: i64| -> Vec<i64> { targets.iter().map(|s| schedule::matching(&rows, s, d, m, Some(&open)).first().map_or(0, |x| id_of(x))).collect() };
             if !targets.is_empty() {
-                if let Some(at) = schedule::next_change(key, epoch_secs().div_euclid(60), &tz) {
+                let now = epoch_secs().div_euclid(60);
+                let edges = schedule::edges(&rows, &named, now, &tz, Some(&plan));
+                let found = schedule::next_change(key, now, &tz, &edges);
+                if let Some(at) = found {
                     expires = timewin::iso(at * 60);
                 }
             }
@@ -1069,7 +1080,14 @@ impl Store {
         };
         Ok(json!({"screen": {"slug": screen["slug"], "name": screen["name"], "sound": screen["sound"] == true, "rotation": screen["rotation"].as_i64().unwrap_or(0)},
             "playlist": playlist.map(|p| json!({"id": p["id"], "name": p["name"], "from": plan["layer"]})),
-            "items": items, "today": day}))
+            "items": items, "today": day, "utc_offset_min": self.utc_offset_min(now_secs)}))
+    }
+
+    /// Minutes the signage zone is ahead of UTC at `now_secs`, for a player to read the date by.
+    pub fn utc_offset_min(&self, now_secs: i64) -> i64 {
+        let minute = now_secs.div_euclid(60);
+        let (d, m) = schedules::local_of_utc(minute, &self.tz_name());
+        d.days() * 1440 + m - minute
     }
 }
 

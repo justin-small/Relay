@@ -348,11 +348,14 @@ impl Auth {
         }
         for t in part_tables(&mut tx).await? {
             // `t` is a table name read from sqlite_master, never text from a request
-            sqlx::query(sqlx::AssertSqlSafe(format!("update \"{}\" set device_id = ? where device_id = ?", t.replace('"', "\"\""))))
+            let t = t.replace('"', "\"\"");
+            // `or ignore`: a part the keeper already holds, in a table that allows one per device, stays where it is and goes with `other`.
+            sqlx::query(sqlx::AssertSqlSafe(format!("update or ignore \"{t}\" set device_id = ? where device_id = ?")))
                 .bind(keep)
                 .bind(other)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!("delete from \"{t}\" where device_id = ?"))).bind(other).execute(&mut *tx).await?;
         }
         let seen: String = b.get::<Option<String>, _>("last_seen").unwrap_or_default();
         sqlx::query("update devices set user_agent = case when user_agent = '' then ? else user_agent end, last_seen = nullif(max(coalesce(last_seen, ''), ?), '') where id = ?")

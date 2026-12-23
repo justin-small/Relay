@@ -200,6 +200,11 @@ fn speaker_refused(r: speakers::Refused) -> Response {
     }
 }
 
+/// What names a speaker writes and flushes the roster's files, so it runs off the async workers.
+async fn off_worker<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Response> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "That could not be done.", None))
+}
+
 /// Take or turn down the name suggested for a speaker by the sound of their voice (`{"accept": true}`). A voice is only ever suggested: nothing is named until
 /// this says so.
 async fn speaker_suggestion(State(c): State<Ctx>, Path((id, speaker)): Path<(String, String)>, req: Request) -> Response {
@@ -212,8 +217,11 @@ async fn speaker_suggestion(State(c): State<Ctx>, Path((id, speaker)): Path<(Str
         return error(StatusCode::BAD_REQUEST, "accept is true or false.", None);
     };
     let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
-    if let Err(r) = lane.answer_suggestion(&speaker, accept) {
-        return speaker_refused(r);
+    let answering = Arc::clone(&lane);
+    match off_worker(move || answering.answer_suggestion(&speaker, accept)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(r)) => return speaker_refused(r),
+        Err(r) => return r,
     }
     let what = if accept { "Accepted a suggested talkback speaker name" } else { "Turned down a suggested talkback speaker name" };
     c.host.note(&parts, "talkback.speaker", what, &lane.name(), None).await;
@@ -224,7 +232,11 @@ async fn speaker_suggestion(State(c): State<Ctx>, Path((id, speaker)): Path<(Str
 async fn lane_apply_last(State(c): State<Ctx>, Path(id): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
-    let named = lane.apply_last();
+    let applying = Arc::clone(&lane);
+    let named = match off_worker(move || applying.apply_last()).await {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     c.host.note(&parts, "talkback.speaker", "Applied the last talkback speaker names", &lane.name(), None).await;
     Json(json!({"named": named, "speakers": lane.speakers()})).into_response()
 }
@@ -232,8 +244,11 @@ async fn lane_apply_last(State(c): State<Ctx>, Path(id): Path<String>, req: Requ
 /// Forget one person: the name and the voice print are deleted from the disk and cannot be got back.
 async fn roster_forget(State(c): State<Ctx>, Path(name): Path<String>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    if !c.service.forget(&name) {
-        return error(StatusCode::NOT_FOUND, "There is no such saved name.", None);
+    let service = Arc::clone(&c.service);
+    match off_worker(move || service.forget(&name)).await {
+        Ok(true) => {}
+        Ok(false) => return error(StatusCode::NOT_FOUND, "There is no such saved name.", None),
+        Err(r) => return r,
     }
     // The audit trail says that someone was forgotten, not who: the name goes with the person.
     c.host.note(&parts, "talkback.roster", "Forgot a saved talkback speaker and their voice print", "", None).await;
@@ -243,7 +258,11 @@ async fn roster_forget(State(c): State<Ctx>, Path(name): Path<String>, req: Requ
 /// Forget everybody: every name and every voice print is deleted from the disk and cannot be got back.
 async fn roster_forget_all(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    let n = c.service.forget_all();
+    let service = Arc::clone(&c.service);
+    let n = match off_worker(move || service.forget_all()).await {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     c.host.note(&parts, "talkback.roster", "Forgot every saved talkback speaker and voice print", &format!("{n} people"), None).await;
     Json(c.service.roster_view()).into_response()
 }
@@ -280,8 +299,11 @@ async fn speaker_rename(State(c): State<Ctx>, Path((id, speaker)): Path<(String,
     };
     let Some(lane) = c.service.lane(&id) else { return no_such_lane() };
     let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
-    if let Err(r) = lane.rename_speaker(&speaker, name) {
-        return speaker_refused(r);
+    let (naming, name) = (Arc::clone(&lane), name.to_owned());
+    match off_worker(move || naming.rename_speaker(&speaker, &name)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(r)) => return speaker_refused(r),
+        Err(r) => return r,
     }
     c.host.note(&parts, "talkback.speaker", "Named a talkback speaker", &lane.name(), None).await;
     Json(json!({"speakers": lane.speakers()})).into_response()
@@ -463,8 +485,11 @@ async fn roster_rename(State(c): State<Ctx>, Path(name): Path<String>, req: Requ
     if speakers::clean_name(to).is_empty() {
         return error(StatusCode::BAD_REQUEST, "name is the new name.", None);
     }
-    if c.service.rename_person(&name, to).is_none() {
-        return error(StatusCode::NOT_FOUND, "There is no such saved name.", None);
+    let (service, to) = (Arc::clone(&c.service), to.to_owned());
+    match off_worker(move || service.rename_person(&name, &to).is_some()).await {
+        Ok(true) => {}
+        Ok(false) => return error(StatusCode::NOT_FOUND, "There is no such saved name.", None),
+        Err(r) => return r,
     }
     // As with forgetting, the audit trail does not name the person.
     c.host.note(&parts, "talkback.roster", "Renamed a saved talkback speaker", "", None).await;

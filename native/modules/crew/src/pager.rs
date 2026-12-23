@@ -30,7 +30,7 @@ pub async fn once(host: &Host, pool: &SqlitePool, at: f64) -> usize {
     let plan = host.using::<PlanCap>(PLAN);
     match calltimes::run(pool, dir.as_ref().map(|d| &*d.0), &schedules, host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).as_deref().unwrap_or(""), &tracks, at, plan.as_ref().map(|p| &*p.times)).await {
         Ok(sent) => {
-            for (rule, team, people) in &sent {
+            for (rule, team, people) in sent.iter().filter(|s| s.2 > 0) {
                 host.record("crew.calltime", &format!("Sent a scheduled call-time notification to {people} on {team}"), &rule.to_string()).await;
             }
             sent.iter().map(|s| s.2).sum()
@@ -66,21 +66,28 @@ pub async fn push_due(host: &Host, pool: &SqlitePool, sender: &crate::webpush::S
     })
 }
 
-/// Once a second fire due pushes; every fifth second look at the call times (a call time has a minute's grace).
+/// Once a second fire due pushes; every fifth second look at the call times (a call time has a minute's grace). The two run side by side: a push
+/// service that does not answer must not make a call time's minute pass.
 pub async fn run(host: Host, pool: SqlitePool, sender: crate::webpush::Sender) {
-    let mut beat: u64 = 0;
-    loop {
-        let at = now();
-        push_due(&host, &pool, &sender, at).await;
-        if beat.is_multiple_of(EVERY.as_secs()) {
+    let pushes = async {
+        loop {
+            push_due(&host, &pool, &sender, now()).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let times = async {
+        let mut beat: u64 = 0;
+        loop {
+            let at = now();
             once(&host, &pool, at).await;
+            if beat.is_multiple_of(3) {
+                wifi(&host, &pool, at).await; // the controller is read every 30 seconds by default
+            }
+            beat += 1;
+            tokio::time::sleep(EVERY).await;
         }
-        if beat.is_multiple_of(15) {
-            wifi(&host, &pool, at).await; // the controller is read every 30 seconds by default
-        }
-        beat += 1;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    };
+    tokio::join!(pushes, times);
 }
 
 /// Planning Center's followed plans changed (or an admin asked): match accounts to the people on them, learn usual positions and bring saved team and

@@ -268,10 +268,28 @@
       anote.textContent = 'Blocked for this site. Allow notifications in the browser settings.';
       sw.checked = false; sw.disabled = true; return;
     }
-    const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
-    const on = !!sub && Notification.permission === 'granted';
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription(), saved = true;
+    if (sub && Notification.permission === 'granted') {
+      try {
+        sub = await current(reg, sub);
+        saved = !sub || !!await pushJson('POST', sub.toJSON());   // Relay may have dropped it: saying it again is harmless
+      } catch (e) { saved = false; }
+    }
+    const on = saved && !!sub && Notification.permission === 'granted';
     sw.checked = on; sw.disabled = false;
-    anote.textContent = on ? 'This phone buzzes until you confirm.' : 'Off. Turn on to get a buzz when the booth notifies you.';
+    anote.textContent = on ? 'This phone buzzes until you confirm.' : saved ? 'Off. Turn on to get a buzz when the booth notifies you.' : 'Relay could not save this phone. Turn it on again.';
+  }
+  async function pushKey() {
+    const res = await fetch('/crew/api/push/key', { credentials: 'same-origin' });
+    return res.ok ? b64((await res.json()).key) : null;
+  }
+  // A subscription made for another key (Relay replaced its own) is refused by the push service: make a new one.
+  async function current(reg, sub) {
+    const key = await pushKey(), had = sub.options && sub.options.applicationServerKey;
+    if (!key || !had || String(new Uint8Array(had)) === String(key)) return sub;
+    await sub.unsubscribe();
+    return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
   }
   async function turnOn() {
     try {

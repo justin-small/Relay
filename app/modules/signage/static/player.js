@@ -20,6 +20,10 @@
   var REPORT_MS = 30000;
   var PROBE_MS = 5000;
   var SILENT_MS = 20000;
+  var STALL_STEP_MS = 5000;
+  var STALL_STEPS = 3;          // a video that has not moved for this many steps is broken
+  var RETRY_MAX_MS = 60000;
+  var ENDED_MAX = 50;
 
   function SignagePlayer(root, opts) {
     this.root = root;
@@ -44,7 +48,8 @@
     this.front = 0;
     this.stopped = false;
     this.tk = null;             // the takeover on screen: {id, kind, el, timer}
-    this.endedId = null;        // the last takeover this player finished, so a state still naming it is ignored
+    this.endedIds = [];         // takeovers this player finished, so a state still naming one is ignored
+    this.failed = null;         // the pushed file that would not load, waiting to be tried again: {t, wait, timer}
     this.over = document.createElement('div');
     this.over.style.cssText = 'position:absolute;inset:0;z-index:10;background:#000;display:none;overflow:hidden';
     this.stage.appendChild(this.over);
@@ -99,8 +104,10 @@
     if (typeof state.server_time === 'number') this.offset = state.server_time - Date.now();
     var turn = this.opts.preview ? 0 : ((state.screen && state.screen.rotation) || 0);
     if (turn !== this.turn) { this.turn = turn; this._layout(); }
-    if (!this.opts.preview) { this._banner(state.banner); this._takeover(state.takeover); }
+    this._banner(state.banner);
+    this._takeover(state.takeover);
     this.today = state.today || '';
+    this.utcOffset = state.utc_offset_min;
     this.sound = !!(state.screen && state.screen.sound) && !this.opts.preview;
     // The item on screen, or the one loading to take its place: a new state that still has it carries on.
     var keepId = this.showing && this.showing.id;
@@ -133,12 +140,12 @@
     return item.target_ms - (Date.now() + this.offset);
   };
 
+  /* Today in Relay's zone, never this device's. Relay's own date covers the time until a day turns while it is down. */
   SignagePlayer.prototype._day = function () {
-    var d = new Date(Date.now() + this.offset);
-    function two(n) { return (n < 10 ? '0' : '') + n; }
-    var local = d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate());
-    // Relay's own date wins while it is fresh; the device's corrected clock covers a Relay that is down.
-    return local > this.today ? local : (this.today || local);
+    if (typeof this.utcOffset !== 'number' && this.today) return this.today;
+    var at = Date.now() + this.offset + (this.utcOffset || 0) * 60000;
+    var there = new Date(at).toISOString().slice(0, 10);
+    return there > this.today ? there : this.today;
   };
 
   SignagePlayer.prototype._playable = function () {
@@ -237,7 +244,9 @@
       v.preload = 'auto';
       var settled = false;
       v.oncanplay = function () { if (!settled) { settled = true; done(v); } };
-      v.onerror = function () { if (!settled) { settled = true; done(null); } };
+      v.onerror = function () {
+        if (!settled) { settled = true; done(null); } else if (v.sgBroke) v.sgBroke();
+      };
       v.src = src;
       v.load();
     } else if (item.type === 'page') {
@@ -369,12 +378,32 @@
         p.catch(function () { el.muted = true; el.play().catch(function () { self.timer = setTimeout(function () { self.next(); }, 1000); }); });
       }
       if (item.duration_s > 0) this.timer = setTimeout(function () { self.next(); }, item.duration_s * 1000);
+      this._watchVideo(el);
       return;
     }
     if (item.type === 'page' && item.end_when && !(item.duration_s > 0)) { this._watchEnd(item, el, only); return; }
     if (only) return;   // one picture: just leave it up
     var secs = item.duration_s > 0 ? item.duration_s : 10;
     this.timer = setTimeout(function () { self.next(); }, secs * 1000);
+  };
+
+  /* Move on from a video that fails or stops moving part way: its last frame would otherwise stay up. */
+  SignagePlayer.prototype._watchVideo = function (el) {
+    var self = this, at = el.currentTime, still = 0;
+    function broken() {
+      if (!self.current || self.current.el !== el || self.tk) return;
+      self._unwatch();
+      clearTimeout(self.timer);
+      self.timer = setTimeout(function () { self.next(); }, 1000);
+    }
+    var tick = setInterval(function () {
+      if (el.ended || el.currentTime !== at) { at = el.currentTime; still = 0; return; }
+      still += 1;
+      if (still >= STALL_STEPS) broken();
+    }, STALL_STEP_MS);
+    el.sgBroke = broken;
+    this._endWatch = function () { clearInterval(tick); el.sgBroke = null; };
+    if (el.error) broken();      // it broke while a takeover had the screen
   };
 
   /* ---------------------------------------------------------------- takeovers (#207) */
@@ -385,11 +414,33 @@
   };
 
   SignagePlayer.prototype._takeover = function (t) {
+    if (this.failed && (!t || t.id !== this.failed.t.id)) this._forgetFailed();
     if (!t) { this._endTakeover(false); return; }
     if (this.tk && this.tk.id === t.id) return;      // the one already up
-    if (this.endedId === t.id) return;               // already played and finished on this screen
+    if (this.failed) return;                         // this one, waiting to be tried again
+    if (this.endedIds.indexOf(t.id) !== -1) return;  // already played and finished on this screen
     this._endTakeover(false);
     this._startTakeover(t);
+  };
+
+  SignagePlayer.prototype._forgetFailed = function () {
+    if (!this.failed) return;
+    clearTimeout(this.failed.timer);
+    this.failed = null;
+    this._report(this._lastReport || null);
+  };
+
+  /* A pushed file would not load: the playlist carries on, Relay is told, and it is tried again, less often each time. */
+  SignagePlayer.prototype._takeoverFailed = function (t) {
+    var self = this, wait = this.failed ? Math.min(this.failed.wait * 2, RETRY_MAX_MS) : RETRY_MS;
+    var failed = this.failed = { t: t, wait: wait, timer: null };
+    this._endTakeover(false);
+    this._report(this._lastReport || null);
+    failed.timer = setTimeout(function () {
+      if (self.failed !== failed || self.stopped) return;
+      if (t.until && self._relayMs(t.until) <= 0) { self._forgetFailed(); return; }
+      self._startTakeover(t);
+    }, wait);
   };
 
   SignagePlayer.prototype._relayMs = function (iso) {
@@ -421,13 +472,15 @@
     var item = t.item;
     this._element(item, function (el) {
       if (self.tk !== tk) return;
-      if (!el) { finish(false); return; }
+      if (!el) { self._takeoverFailed(t); return; }
+      self._forgetFailed();
       tk.el = el;
       self.over.appendChild(el);
       self.over.style.display = 'block';
       if (item.type === 'video') {
         var once = t.mode === 'once';
         el.loop = !once;
+        el.sgBroke = function () { if (self.tk === tk) self._takeoverFailed(t); };
         el.onended = function () { if (once) finish(true); };
         var p = el.play();
         if (p && p.catch) p.catch(function () { el.muted = true; el.play().catch(function () { /* blocked */ }); });
@@ -445,9 +498,9 @@
     if (!tk) return;
     this.tk = null;
     clearTimeout(tk.timer);
-    if (remember) this.endedId = tk.id;
+    if (remember) { this.endedIds.push(tk.id); if (this.endedIds.length > ENDED_MAX) this.endedIds.shift(); }
     var v = this.over.querySelector('video');
-    if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* gone */ } }
+    if (v) { v.sgBroke = null; try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* gone */ } }
     this.over.innerHTML = '';
     this.over.style.display = 'none';
     if (playedToEnd && tk.t && tk.t.mode === 'once' && this.opts.doneUrl) {
@@ -465,7 +518,10 @@
     if (!this.opts.nowUrl) return;
     var self = this;
     this._lastReport = item;
-    var body = JSON.stringify({ item: item ? item.id : null, label: item ? (item.label || '') : '' });
+    var label = item ? (item.label || '') : '';
+    // With no item id, the Signage page shows these words rather than the item's own name.
+    if (this.failed) label = 'Could not load the pushed file ' + (this.failed.t.label || '') + (label ? '; showing ' + label : '');
+    var body = JSON.stringify({ item: item && !this.failed ? item.id : null, label: label });
     try {
       fetch(this.opts.nowUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
         keepalive: true }).catch(function () { /* Relay is down; the next report says it */ });
@@ -479,6 +535,7 @@
     clearTimeout(this.timer);
     this._unwatch();
     if (this.tk) clearTimeout(this.tk.timer);
+    if (this.failed) clearTimeout(this.failed.timer);
     clearInterval(this._reportTimer);
     window.removeEventListener('resize', this._onResize);
     if (this.source) this.source.close();

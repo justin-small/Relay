@@ -123,6 +123,18 @@ pub async fn add_app(pool: &SqlitePool, user_id: i64, user_agent: &str) -> Resul
     Ok(())
 }
 
+/// Note that the app on this phone asked Relay for something. A failure only leaves the old time.
+pub async fn app_seen(pool: &SqlitePool, user_id: i64, user_agent: &str) {
+    let done = sqlx::query("update devices set last_seen = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') where user_agent = ? and id in (select device_id from crew_app_phones where user_id = ?)")
+        .bind(agent(user_agent))
+        .bind(user_id)
+        .execute(pool)
+        .await;
+    if let Err(e) = done {
+        tracing::warn!("crew: could not note that the app was seen: {e}");
+    }
+}
+
 /// The core device a new part belongs to: this user's device with the same, non-empty user agent that has no part in `crew_devices` yet, else a new one
 /// (`devices.for_part`).
 pub(crate) async fn for_part(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, user_id: i64, part: Part, name: &str, user_agent: &str) -> Result<i64> {

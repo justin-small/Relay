@@ -121,21 +121,22 @@
     teams.textContent = ''; ppl.textContent = '';
     if (!t.teams.length) teams.textContent = 'None (Planning Center is off or nobody is scheduled).';
     t.teams.forEach(function (x) { teams.appendChild(chip(picked.teams, x.name, x.name + ' (' + x.reachable + '/' + x.people + ')', x.reachable + ' of ' + x.people + ' have a crew account')); });
-    t.people.forEach(function (x) { ppl.appendChild(chip(picked.users, x.id, x.name + (x.role ? ' \u00b7 ' + x.role : '') + (x.phone ? '' : ' (no phone)'))); });
+    t.people.forEach(function (x) { ppl.appendChild(chip(picked.users, x.id, x.name + (x.role ? ' \u00b7 ' + x.role : '') + (x.app ? ' (app)' : x.phone ? '' : ' (no phone)'))); });
     sendLabel();
   }
-  const LABEL = { confirmed: '\u2713', waiting: '\u2026 waiting', no_phone: 'no phone' };
+  const LABEL = { confirmed: '\u2713', waiting: '\u2026 waiting', no_phone: 'no phone', not_delivered: 'not delivered' };
   function clock(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''; }
   function drawNotifications(pages) {
     const box = $('crNotes'); box.textContent = '';
     let live = false;
     pages.forEach(function (p) {
       const read = p.people.filter(function (w) { return w.state === 'confirmed'; }).length;
+      const lost = p.people.filter(function (w) { return w.state === 'not_delivered'; }).length;
       const row = relayUI.el('div', '', relayUI.el('span', '', clock(p.sent_ts)),
-        relayUI.el('span', '', p.message + (p.sender ? ' \u2014 ' + p.sender : '') + (p.buzzing ? ' (buzzing)' : '')),
+        relayUI.el('span', '', p.message + (p.sender ? ' \u2014 ' + p.sender : '') + (p.buzzing ? ' (buzzing)' : '') + (lost ? ' (not delivered to ' + lost + ')' : '')),
         relayUI.el('span', 'badge ' + (read === p.people.length ? 'ok' : 'warn'), read + '/' + p.people.length));
       row.title = p.people.map(function (w) { return w.name + ' ' + LABEL[w.state]; }).join(', ');
-      box.appendChild(row); live = live || p.buzzing;
+      box.appendChild(row); live = live || p.open;
     });
     clearTimeout(noteTimer);
     if (live) noteTimer = setTimeout(notificationsRefresh, 3000);   // watch the receipts come in while it is buzzing
@@ -156,7 +157,8 @@
     if (!res.ok) { pmsg(data.detail || data.error || 'That did not work.', true); return; }
     $('crNoteText').value = ''; picked.users.clear(); picked.teams.clear(); drawn = false; sendLabel();
     pmsg('Sent to ' + data.people + (data.people === 1 ? ' person' : ' people') +
-      (data.unmatched.length ? '. No crew account for: ' + data.unmatched.join(', ') : ''));
+      (data.unmatched.length ? '. No crew account for: ' + data.unmatched.join(', ') : '') +
+      (data.unknown_teams.length ? '. Nobody is serving in: ' + data.unknown_teams.join(', ') : ''));
     notificationsRefresh();
   });
   // -- call times (#229): scheduled pages for a Planning Center team. Everything shown is text.
