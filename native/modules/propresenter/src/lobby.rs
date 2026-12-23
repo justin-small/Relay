@@ -395,14 +395,15 @@ impl Lobby {
         };
         if lost {
             // ProPresenter came back. If the layer is empty it was probably restarted: start the playlist over.
-            self.st().lost = false;
+            // Still "lost" until the slide is really up, so a failure is tried again and is not read as someone's Clear.
             if !seen.on && paused.is_empty() {
                 self.load(&playlist).await?;
                 self.put_up(0, now).await?;
                 let mut st = self.st();
-                (st.failures, st.error) = (0, String::new());
+                (st.lost, st.failures, st.error) = (false, 0, String::new());
                 return Ok(());
             }
+            self.st().lost = false;
         }
         let paused = self.st().paused;
         if paused == "cleared" {

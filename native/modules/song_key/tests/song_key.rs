@@ -126,10 +126,14 @@ async fn a_song_going_live_sends_its_key_once_on_every_output() {
     let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
     let live = Arc::new(Mutex::new("1".to_owned()));
     let theirs = Arc::clone(&live);
+    let late = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let added = Arc::clone(&late);
     let tracks = move || {
+        let mut items = vec![json!({"id": "1", "type": "header", "title": "Welcome"}), json!({"id": "2", "type": "song", "title": "Amazing Grace", "key": "G"}), json!({"id": "3", "type": "song", "title": "How Great", "key": "Bb"})];
+        items.extend(added.lock().unwrap().iter().cloned());
         vec![LinkTrack {
             service_type: "100".to_owned(),
-            items: vec![json!({"id": "1", "type": "header", "title": "Welcome"}), json!({"id": "2", "type": "song", "title": "Amazing Grace", "key": "G"}), json!({"id": "3", "type": "song", "title": "How Great", "key": "Bb"})],
+            items,
             live: Some(json!({"current": {"item": theirs.lock().unwrap().clone()}})),
             ..LinkTrack::default()
         }]
@@ -169,6 +173,11 @@ async fn a_song_going_live_sends_its_key_once_on_every_output() {
     let mut buf = [0u8; 64];
     assert!(tokio::time::timeout(Duration::from_millis(200), osc.recv_from(&mut buf)).await.is_err(), "the same song is not sent twice");
     assert_eq!(*sent.lock().unwrap(), vec![vec![0xC0, 7], vec![0xC0, 10]]);
+    // LIVE naming a song the plan does not have yet is kept until the plan brings it.
+    "9".clone_into(&mut live.lock().unwrap());
+    assert!(tokio::time::timeout(Duration::from_millis(200), osc.recv_from(&mut buf)).await.is_err(), "nothing to send yet");
+    late.lock().unwrap().push(json!({"id": "9", "type": "song", "title": "New One", "key": "D"}));
+    assert_eq!(read(&osc).await.0, wire::osc_key(&key::parse("D").unwrap()));
     module.stop().await;
 }
 

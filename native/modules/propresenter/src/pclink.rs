@@ -158,6 +158,8 @@ struct State {
     playlists: Vec<Value>,
     loaded_at: f64,
     load_error: String,
+    /// What the last read did not cover, for the operator.
+    left_out: String,
     retry_at: f64,
     rows_key: Option<String>,
     rows: Vec<Value>,
@@ -312,8 +314,13 @@ impl Link {
         let client = self.f.need_client()?;
         let bad = |()| ProError::new(Kind::Bad, "bad id");
         let tree = client.read("/v1/playlists").await?;
-        let owned = text(&self.settings()["owned"], "uuid");
-        let lists: Vec<Value> = playlists_in(&tree).into_iter().filter(|p| !text(p, "uuid").is_empty() && text(p, "uuid") != owned).take(MAX_PLAYLISTS).collect();
+        let link = self.settings();
+        let owned: BTreeSet<String> = std::iter::once(&link["owned"]).chain(link["owned_before"].as_array().into_iter().flatten()).map(|o| text(o, "uuid")).collect();
+        let mut lists: Vec<Value> = playlists_in(&tree).into_iter().filter(|p| !text(p, "uuid").is_empty() && !owned.contains(&text(p, "uuid"))).collect();
+        let found = lists.len();
+        lists.truncate(MAX_PLAYLISTS);
+        let mut skipped = 0usize;
+        let mut last_error = None;
         let mut playlists = Vec::new();
         let client = &client;
         let asked: Vec<_> = lists
@@ -323,11 +330,23 @@ impl Link {
                 Ok::<_, ProError>((p, body))
             })
             .collect();
+        // One playlist that cannot be read is left out, not the whole match.
         let mut read = futures_util::stream::iter(asked).buffered(AT_ONCE);
-        while let Some((p, body)) = read.try_next().await? {
-            let mut row = p;
-            row["items"] = json!(entries(&body));
-            playlists.push(row);
+        while let Some(got) = read.next().await {
+            match got {
+                Ok((p, body)) => {
+                    let mut row = p;
+                    row["items"] = json!(entries(&body));
+                    playlists.push(row);
+                }
+                Err(e) => {
+                    skipped += 1;
+                    last_error = Some(e);
+                }
+            }
+        }
+        if let Some(e) = last_error.filter(|_| playlists.is_empty()) {
+            return Err(e);
         }
         let libs = client.read("/v1/libraries").await?;
         let mut pool: Vec<Value> = Vec::new();
@@ -337,7 +356,19 @@ impl Link {
                 pool.push(json!({"uuid": e["uuid"], "name": e["name"], "source": format!("playlist: {}", text(p, "name"))}));
             }
         }
-        let named: Vec<Value> = libs.as_array().into_iter().flatten().take(MAX_LIBRARIES).filter(|l| l.is_object() && !text(l, "uuid").is_empty()).cloned().collect();
+        let mut named: Vec<Value> = libs.as_array().into_iter().flatten().filter(|l| l.is_object() && !text(l, "uuid").is_empty()).cloned().collect();
+        let libraries = named.len();
+        named.truncate(MAX_LIBRARIES);
+        let mut left_out = Vec::new();
+        if found > MAX_PLAYLISTS {
+            left_out.push(format!("Only the first {MAX_PLAYLISTS} of {found} playlists were read."));
+        }
+        if libraries > MAX_LIBRARIES {
+            left_out.push(format!("Only the first {MAX_LIBRARIES} of {libraries} libraries were read."));
+        }
+        if skipped > 0 {
+            left_out.push(format!("{skipped} playlist{} could not be read.", if skipped == 1 { "" } else { "s" }));
+        }
         let asked: Vec<_> = named
             .into_iter()
             .map(|lib| async move {
@@ -364,6 +395,7 @@ impl Link {
         st.playlists = playlists;
         st.loaded_at = (self.wall)();
         st.load_error.clear();
+        st.left_out = left_out.join(" ");
         st.rows_key = None;
         Ok(())
     }
@@ -615,6 +647,15 @@ impl Link {
         format!("{OWNED_PREFIX}{}", if day.is_empty() { "plan" } else { day })
     }
 
+    /// The playlist for `tr`'s plan. With several service types followed each has its own, or two services on one day would share one.
+    fn name_for(&self, tr: &LinkTrack) -> String {
+        let name = Self::playlist_name(&tr.day);
+        if self.tracks().len() > 1 && !tr.name.is_empty() {
+            return format!("{name} {}", tr.name).chars().take(120).collect();
+        }
+        name
+    }
+
     /// The presentation's name as ProPresenter holds it: from the libraries read at refresh, else read once.
     async fn exact_name(&self, uuid: &str, fallback: &str) -> String {
         if let Some(n) = self.st().exact_names.get(uuid) {
@@ -667,11 +708,19 @@ impl Link {
         if !list.iter().any(|e| e["type"] == "presentation") {
             return Err(LinkFail::Told("nothing_matched"));
         }
-        let name = Self::playlist_name(&tr.day);
-        let owned = self.settings()["owned"].clone();
+        let name = self.name_for(&tr);
+        let link = self.settings();
+        let made: Vec<Value> = std::iter::once(&link["owned"]).chain(link["owned_before"].as_array().into_iter().flatten()).filter(|o| truthy(&o["uuid"])).cloned().collect();
         let tree = playlists_in(&client.read("/v1/playlists").await?);
-        let uuid = if truthy(&owned["uuid"]) && tree.iter().any(|p| p["uuid"] == owned["uuid"] && p["name"] == owned["name"]) && owned["name"] == name.as_str() {
-            text(&owned, "uuid")
+        // Any playlist Relay made that still has this name, not only the last one: going back to an earlier plan's is an update.
+        let mine = made.iter().find(|o| o["name"] == name.as_str() && tree.iter().any(|p| p["uuid"] == o["uuid"] && p["name"] == o["name"]));
+        let remember = |owned: Value| {
+            let before: Vec<Value> = made.iter().filter(|o| o["uuid"] != owned["uuid"] && o["name"] != owned["name"]).take(settings::OWNED_BEFORE_MAX).cloned().collect();
+            json!({"owned": owned, "owned_before": before})
+        };
+        let uuid = if let Some(mine) = mine {
+            self.save(&remember(mine.clone()))?;
+            text(mine, "uuid")
         } else if tree.iter().any(|p| text(p, "name") == name) {
             tracing::warn!("Planning Center link: a playlist named {name:?} is already in ProPresenter and is not Relay's");
             return Err(LinkFail::Told("name_taken"));
@@ -687,7 +736,7 @@ impl Link {
             if uuid.is_empty() {
                 return Err(LinkFail::Told("not_identified"));
             }
-            self.save(&json!({"owned": {"uuid": uuid, "name": name}}))?;
+            self.save(&remember(json!({"uuid": uuid, "name": name})))?;
             uuid
         };
         // The one write to an existing playlist: only ever the one Relay made.
@@ -776,10 +825,10 @@ impl Link {
             "rows": rows,
             "counts": counts,
             "synced_playlist": st.synced_name,
-            "loaded": {"at": if st.loaded_at > 0.0 { json!(st.loaded_at) } else { Value::Null }, "presentations": st.pool.len(), "playlists": st.playlists.len(), "error": st.load_error},
+            "loaded": {"at": if st.loaded_at > 0.0 { json!(st.loaded_at) } else { Value::Null }, "presentations": st.pool.len(), "playlists": st.playlists.len(), "error": st.load_error, "left_out": st.left_out},
             "follow": follow,
             "drive": drive,
-            "playlist_name": tr.as_ref().filter(|t| t.plan.is_some()).map_or(String::new(), |t| Self::playlist_name(&t.day)),
+            "playlist_name": tr.as_ref().filter(|t| t.plan.is_some()).map_or(String::new(), |t| self.name_for(t)),
         })
     }
 }

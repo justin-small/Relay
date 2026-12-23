@@ -316,7 +316,11 @@ async fn the_actions_put_playlists_pictures_and_live_views_on_screens() {
     assert_eq!(plays(&r, lobby_tv.clone()), Some(11), "its layer is the tag");
     assert_eq!(plays(&r, cafe.clone()), None, "another screen is untouched");
     assert!(act(&r, "signage-group", Some("Lobby:Kids: Sunday")).await.starts_with("Lobby now plays Kids: Sunday"), "a group");
-    assert_eq!(plays(&r, lobby_tv.clone()), Some(11), "the screen's own beats its group's");
+    assert_eq!(plays(&r, lobby_tv.clone()), Some(12), "the later group tag replaces the screen's earlier one");
+    assert!(act(&r, "signage-screen", Some("Lobby TV:Welcome")).await.starts_with("Lobby TV now plays Welcome"));
+    assert_eq!(plays(&r, lobby_tv.clone()), Some(11), "a screen's own tag after its group's beats it");
+    assert!(act(&r, "signage-resume-screen", Some("Lobby TV")).await.ends_with("back on its playlist."));
+    assert_eq!(plays(&r, lobby_tv.clone()), None, "a resumed screen leaves its group's pick too");
     assert!(act(&r, "signage-group", Some("Hall: east:Welcome")).await.starts_with("Hall: east now plays Welcome"), "a name with a colon");
     assert_eq!(plays(&r, hall.clone()), Some(11), "the hall screen plays it");
     assert!(act(&r, "signage-all", Some("Kids: Sunday")).await.starts_with("every screen now plays"), "all screens");
@@ -337,7 +341,7 @@ async fn the_actions_put_playlists_pictures_and_live_views_on_screens() {
     assert!(act(&r, "signage-captions-group", Some("Lobby")).await.contains("shows the live captions"), "captions on one group");
     assert!(act(&r, "signage-service", None).await.contains("shows the live service"), "service on all screens");
     assert!(act(&r, "signage-captions-screen", Some("Nobody")).await.starts_with("ERR"), "an unknown view target");
-    assert!(act(&r, "signage-resume-screen", Some("Cafe")).await.ends_with("back on its playlist."), "resume one screen");
+    assert!(act(&r, "signage-resume-screen", Some("Cafe")).await.contains("still shows the live service"), "resume one screen under a view for every screen says so");
     assert!(act(&r, "signage-resume", None).await.starts_with("Every screen is back"), "resume all");
     assert!(screens.takeovers.lock().unwrap().is_empty(), "nothing is taken over");
     assert_eq!(plays(&r, lobby_tv), None, "no tag layer left");

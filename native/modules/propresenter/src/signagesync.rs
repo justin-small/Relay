@@ -172,6 +172,10 @@ impl Sync {
         if rev == self.report().rev && !force {
             return Ok(());
         }
+        if force {
+            // "Sync now": the marker is made from the slides' words, so a changed picture would otherwise come out of the cache.
+            self.ctl.forget_playlist_thumbnails();
+        }
         let mut slides: Vec<Slide> = Vec::new();
         let mut wanted: Vec<(Value, String, Value)> = Vec::new(); // (item, change marker, cue)
         for (it, got, cues) in &plan {

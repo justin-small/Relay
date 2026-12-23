@@ -532,6 +532,11 @@ pub fn hex_color(color: &Value) -> String {
     }
 }
 
+/// Whether a timer's configuration says it counts up. ProPresenter's definition names the field `elapsed`; the others are accepted too.
+pub fn counts_up(item: &Value) -> bool {
+    ["elapsed", "elapsed_time", "count_up"].iter().any(|k| item.get(k).is_some())
+}
+
 /// ProPresenter's "HH:MM:SS" (negative once a timer overruns, "-00:00:02") as seconds, or `None`.
 pub fn parse_timer(text: &Value) -> Option<f64> {
     let t = match text {

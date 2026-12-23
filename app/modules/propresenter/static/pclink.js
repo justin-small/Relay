@@ -39,7 +39,7 @@
     const s = st.settings;
     fill(s);
     [['plkFollow', s.follow], ['plkDrive', s.drive], ['plkBack', s.allow_back]].forEach(function (p) {
-      if (document.activeElement !== $(p[0])) $(p[0]).checked = !!p[1];
+      if (!$(p[0]).dataset.edited) $(p[0]).checked = !!p[1];
     });
     const sel = $('plkSt');
     $('plkStField').hidden = st.service_types.length < 2;
@@ -82,7 +82,8 @@
     $('plkBuildNote').textContent = st.view_only
       ? 'View-only is on, so Relay will not create or change a playlist.'
       : (st.plan ? 'Makes (or remakes) one playlist named "' + st.playlist_name + '" in the plan\'s order. Relay only ever changes a playlist it made itself; your own playlists are never touched.' : '');
-    renderTable(st, ld);
+    // A pairing being typed stays where it is while the rest of the page keeps up.
+    if (!pairing) renderTable(st, ld);
   }
 
   function renderTable(st, ld) {
@@ -102,7 +103,7 @@
     sc.colSpan = 5;
     sc.textContent = (c.matched || 0) + ' matched, ' + ((c.unmatched || 0) + (c.ambiguous || 0) + (c.placeholder || 0)) + ' need attention. Read '
       + ld.presentations + ' presentations from ' + ld.playlists + ' playlists' + (st.synced_playlist ? '; the synced playlist is "' + st.synced_playlist + '"' : '') + '.'
-      + (ld.error ? ' ' + ld.error : '');
+      + (ld.left_out ? ' ' + ld.left_out : '') + (ld.error ? ' ' + ld.error : '');
     st.rows.forEach(function (r) {
       const tr = body.insertRow();
       if (r.status === 'unmatched' || r.status === 'ambiguous' || r.status === 'placeholder') tr.className = 'bad';
@@ -163,8 +164,12 @@
       if (hit.length === 0) { say('plkMsg', 'Pick a presentation name from the list.', true); return; }
       pair(title, hit[0].uuid, hit[0].name);
     });
+    const no = h('button', '', 'Cancel');
+    no.type = 'button';
+    no.addEventListener('click', function () { pairing = null; if (last) render(last); });
     cell.appendChild(inp);
     cell.appendChild(ok);
+    cell.appendChild(no);
     inp.focus();
   }
 
@@ -175,7 +180,7 @@
   }
 
   async function poll() {
-    if (!page() || page().hidden || busy || pairing) return;
+    if (!page() || page().hidden || busy) return;
     try { render(await call(BASE)); } catch (e) { /* next tick */ }
   }
 
@@ -186,6 +191,7 @@
       await post('/api/admin/propresenter', { link: { follow: $('plkFollow').checked, drive: $('plkDrive').checked,
         allow_back: $('plkBack').checked, dwell_s: dwell, service_type: $('plkSt').value } });
       filled = false;
+      ['plkFollow', 'plkDrive', 'plkBack'].forEach(function (id) { delete $(id).dataset.edited; });
       render(await call(BASE));
       say('plkMsg', 'Saved.');
     } catch (e) { say('plkMsg', e.message, true); }
@@ -223,11 +229,12 @@
     try {
       const r = await post(BASE + '/songs');
       const list = function (label, names) { return names.length ? ' ' + label + ': ' + names.join(', ') + '.' : ''; };
-      say('plkMsg', r.sent + ' songs sent to ProPresenter.' + list('Already there', r.already_there) + list('Pair these by hand', r.check_pairing) + list('No lyrics in Planning Center', r.no_lyrics));
+      say('plkMsg', r.sent + ' songs sent to ProPresenter.' + list('Already there', r.already_there) + list('Pair these by hand', r.check_pairing) + list('No lyrics in Planning Center', r.no_lyrics) + list('Could not be made into a song', r.failed || []));
     } catch (e) { say('plkMsg', e.message, true); }
     busy = false;
   });
 
+  ['plkFollow', 'plkDrive', 'plkBack'].forEach(function (id) { $(id).addEventListener('change', function () { $(id).dataset.edited = '1'; }); });
   window.addEventListener('hashchange', poll);
   timer = setInterval(poll, 2500);
   setTimeout(poll, 600);

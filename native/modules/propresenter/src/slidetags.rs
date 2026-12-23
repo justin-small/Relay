@@ -278,8 +278,10 @@ struct Inner {
     history: VecDeque<Value>,
     seen: Option<Value>,
     key: Option<Key>,
-    pending: Option<Vec<Tag>>,
+    pending: Option<(Option<String>, Option<i64>, Vec<Tag>)>,
     settled: Option<Vec<Tag>>,
+    /// The slide that last settled and its set, kept while ProPresenter is away.
+    last: Option<(Option<String>, Option<i64>, Vec<Tag>)>,
     timer: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -351,8 +353,14 @@ impl Tags {
         deck
     }
 
-    /// Forget what was settled and anything waiting (tags switched off, or ProPresenter gone).
+    /// Forget what was settled and anything waiting (tags switched off).
     pub fn reset(&self) {
+        lock(&self.inner).last = None;
+        self.suspend();
+    }
+
+    /// ProPresenter went away: stop waiting, but remember what last ran, so the same slide coming back does not run it again.
+    pub fn suspend(&self) {
         let changed = {
             let mut inner = lock(&self.inner);
             if let Some(t) = inner.timer.take() {
@@ -413,7 +421,7 @@ impl Tags {
         let labels = |v: &[Tag]| v.iter().map(Tag::label).collect::<Vec<_>>();
         {
             let mut inner = lock(&self.inner);
-            inner.pending = Some(resolved.clone());
+            inner.pending = Some((o.uuid.map(str::to_owned), o.index, resolved.clone()));
             inner.seen = Some(json!({
                 "at": now(), "presentation": if o.uuid.is_some() { o.title } else { "" }, "slide": o.index.map(|i| i + 1),
                 "slide_tags": labels(&slide_tags), "deck_tags": labels(&deck_tags), "resolved": labels(&resolved),
@@ -437,15 +445,19 @@ impl Tags {
         let run = {
             let mut inner = lock(&self.inner);
             inner.timer = None;
-            let Some(resolved) = inner.pending.take() else { return };
+            let Some(pending) = inner.pending.take() else { return };
+            let resolved = pending.2.clone();
             if let Some(seen) = inner.seen.as_mut() {
                 seen["settling"] = Value::Bool(false);
             }
-            if inner.settled.as_ref() == Some(&resolved) {
-                None
+            if inner.settled.is_none() && resolved.is_empty() {
+                None // nothing ran yet, or ProPresenter is only just back: nothing to remember
             } else {
+                let back = inner.settled.is_none() && inner.last.as_ref() == Some(&pending);
+                let same = inner.settled.as_ref() == Some(&resolved);
+                inner.last = Some(pending);
                 inner.settled = Some(resolved.clone());
-                Some(resolved)
+                (!back && !same).then_some(resolved)
             }
         };
         self.changed();

@@ -54,8 +54,9 @@
     const parts = hhmm.split(':');
     const d = new Date();
     d.setHours(+parts[0], +parts[1], 0, 0);
-    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
-    return d.getTime() / 1000 - skew;
+    // The moment named is the same whatever this computer's clock says; the difference only decides today or tomorrow.
+    if (d.getTime() <= Date.now() + skew * 1000) d.setDate(d.getDate() + 1);
+    return d.getTime() / 1000;
   }
 
   $('stFollow').onchange = function () { act('follow', { on: $('stFollow').checked }); };

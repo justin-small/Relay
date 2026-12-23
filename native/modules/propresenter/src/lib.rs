@@ -428,8 +428,12 @@ impl Module for ProPresenter {
             }
             self.buildings.clear();
             if let Some(p) = self.parts.get() {
+                // The module object is used again when it is switched back on: nothing read before may show or run then.
+                p.ctx.follower.reset_state();
                 p.ctx.follower.tags().reset();
                 p.ctx.follower.tags().clear_actions();
+                p.ctx.lyrics.close();
+                p.ctx.timers.close();
                 p.ctx.signage.forget();
                 p.ctx.host.withdraw_all(MANIFEST.id);
             }

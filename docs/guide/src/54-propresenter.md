@@ -144,7 +144,8 @@ ProPresenter's stage display. **Clear** takes it down.
 An alert can also appear there. Under **Alerts**, tick **Also show on the
 ProPresenter stage display** on a button. When that button is pressed, its name
 and the sender show on the stage display, and they disappear when someone
-acknowledges the alert or it times out.
+acknowledges the alert or it times out. With more than one building, the
+alert shows on every building's stage display.
 
 ## Running ProPresenter from Relay {#propresenter-control}
 

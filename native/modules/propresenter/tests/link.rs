@@ -103,6 +103,9 @@ fn the_link_settings_are_checked_and_the_owned_playlist_is_never_set_by_a_save()
     assert_eq!(clean_link_settings(&json!({"drive": true}), &base)["owned"]["uuid"], "PL-1", "an owned playlist survives a save");
     base["owned"] = json!({"uuid": "PL-1", "name": "Sunday"});
     assert_eq!(clean_link_settings(&json!({}), &base)["owned"], json!({}), "an owned playlist not named Relay is dropped");
+    let ours = json!({"uuid": "PL-0", "name": "Relay \u{2013} 2026-11-08"});
+    base["owned_before"] = json!([ours, {"uuid": "PL-9", "name": "Sunday"}]);
+    assert_eq!(clean_link_settings(&json!({}), &base)["owned_before"], json!([ours]), "earlier Relay playlists are kept, others are not");
     assert_eq!(clean_stored(&json!({"link": "nonsense"}))["link"], default_link(), "stored garbage is dropped, not fatal");
 }
 

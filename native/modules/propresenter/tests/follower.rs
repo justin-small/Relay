@@ -285,6 +285,13 @@ async fn an_alert_shows_on_the_stage_display_and_only_its_own_end_takes_it_down(
     alert("a2", None);
     assert!(!until(0.6, || r.fake.lock().stage != "Operator says hi").await, "an alert ending does not clear someone else's message"); // allow-sleep: shows nothing is sent
     f.clear_stage_message().await.unwrap();
+    // nor is a message typed at ProPresenter itself over the alert's
+    alert("a4", Some("Sound desk (from Vox)"));
+    assert!(until(6.0, || r.fake.lock().stage == "Sound desk (from Vox)").await);
+    "Typed at the desk".clone_into(&mut r.fake.lock().stage);
+    alert("a4", None);
+    assert!(!until(0.6, || r.fake.lock().stage != "Typed at the desk").await, "a message typed in ProPresenter stays"); // allow-sleep: shows nothing is sent
+    f.clear_stage_message().await.unwrap();
     // view-only: the alert still flashes elsewhere; the stage display is just left alone
     r.amend(json!({"view_only": true}));
     r.fake.lock().requests.clear();

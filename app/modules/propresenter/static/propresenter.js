@@ -118,7 +118,8 @@
     [['ppEnabled', s.enabled], ['ppViewOnly', s.view_only], ['ppSongsOnly', s.songs_only],
       ['ppLyScreen', s.lyrics.screen], ['ppLyOverlay', s.lyrics.overlay], ['ppLyPanels', s.lyrics.panels],
       ['ppLyViewer', s.lyrics.viewer], ['ppTagsOn', (s.tags || {}).enabled]].forEach(function (p) {
-      if (document.activeElement !== $(p[0])) $(p[0]).checked = !!p[1];
+      // A tick not yet saved stays as it was left.
+      if (!$(p[0]).dataset.edited) $(p[0]).checked = !!p[1];
     });
     if (!ppTagsFilled) { ppTagsFilled = true; $('ppTagsSettle').value = (s.tags || {}).settle_s || 1.5; }
   }
@@ -279,6 +280,12 @@
     try { ppRender(await post('/api/admin/propresenter', { view_only: $('ppViewOnly').checked })); alertMsg(''); }
     catch (e) { alertMsg(e.message); }
   });
+  // Switches saved by a button: a poll leaves a changed one alone until then.
+  const PP_LYRIC_SWITCHES = ['ppSongsOnly', 'ppLyScreen', 'ppLyOverlay', 'ppLyPanels', 'ppLyViewer'];
+  function ppSaved(ids) { ids.forEach(function (id) { delete $(id).dataset.edited; }); }
+  PP_LYRIC_SWITCHES.concat('ppTagsOn').forEach(function (id) {
+    $(id).addEventListener('change', function () { $(id).dataset.edited = '1'; });
+  });
   $('ppTest').addEventListener('click', async function () {
     try {
       const r = await post('/api/admin/propresenter/test', { host: $('ppHost').value.trim(), port: parseInt($('ppPort').value, 10) || 0, helper: $('ppVia').value });
@@ -307,11 +314,13 @@
   });
   $('ppLyricsSave').addEventListener('click', async function () {
     try {
-      ppRender(await post('/api/admin/propresenter', {
+      const saved = await post('/api/admin/propresenter', {
         songs_library: $('ppLibrary').value.trim() || 'Songs', songs_only: $('ppSongsOnly').checked,
         lyrics: { screen: $('ppLyScreen').checked, overlay: $('ppLyOverlay').checked,
                   panels: $('ppLyPanels').checked, viewer: $('ppLyViewer').checked }
-      }));
+      });
+      ppSaved(PP_LYRIC_SWITCHES);
+      ppRender(saved);
       okMsg('Saved.');
     } catch (e) { alertMsg(e.message); }
   });
@@ -319,7 +328,9 @@
     const settle = parseFloat($('ppTagsSettle').value);
     if (!(settle >= 0.2 && settle <= 30)) { alertMsg('The settle time is a number of seconds from 0.2 to 30.'); return; }
     try {
-      ppRender(await post('/api/admin/propresenter', { tags: { enabled: $('ppTagsOn').checked, settle_s: settle } }));
+      const saved = await post('/api/admin/propresenter', { tags: { enabled: $('ppTagsOn').checked, settle_s: settle } });
+      ppSaved(['ppTagsOn']);
+      ppRender(saved);
       okMsg('Saved.');
     } catch (e) { alertMsg(e.message); }
   });

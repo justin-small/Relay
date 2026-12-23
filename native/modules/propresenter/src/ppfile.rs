@@ -537,11 +537,16 @@ impl Song {
     }
 }
 
+/// Whether a song file can carry this key.
+pub fn key_known(key: &str) -> bool {
+    key_to_proto(key).is_some()
+}
+
 const KEY_NAMES: [&str; 21] = ["Ab", "A", "A#", "Bb", "B", "B#", "Cb", "C", "C#", "Db", "D", "D#", "Eb", "E", "E#", "Fb", "F", "F#", "Gb", "G", "G#"];
 
 /// `G`, `F#m`, `Bb` as (MusicKey, MusicScale) numbers, or `None` for a key Relay does not know.
 fn key_to_proto(key: &str) -> Option<(i32, i32)> {
-    let k = key.trim();
+    let k = key.trim().replace('\u{266f}', "#").replace('\u{266d}', "b");
     let mut chars = k.chars();
     let letter = chars.next().filter(|c| matches!(c.to_ascii_uppercase(), 'A'..='G'))?;
     let rest: String = chars.collect();
@@ -550,13 +555,11 @@ fn key_to_proto(key: &str) -> Option<(i32, i32)> {
         "#" => ("#", 0),
         "b" => ("b", 0),
         "m" | "min" | "minor" => ("", 1),
-        r => {
-            let (a, s) = r.split_at(1);
-            if !matches!(a, "#" | "b") || !matches!(s, "m" | "min" | "minor") {
-                return None;
-            }
-            (a, 1)
-        }
+        // By character: a key such as "G\u{e9}" must be refused, not split inside a letter.
+        r => match (r.strip_prefix('#').map(|s| ("#", s))).or_else(|| r.strip_prefix('b').map(|s| ("b", s))) {
+            Some((a, "m" | "min" | "minor")) => (a, 1),
+            _ => return None,
+        },
     };
     let name = format!("{}{acc}", letter.to_ascii_uppercase());
     KEY_NAMES.iter().position(|n| *n == name).map(|i| (i as i32, scale))
