@@ -337,7 +337,7 @@ pub async fn watch(ctx: &Ctx) {
     let settings = netwatch::Settings::read(&config(ctx, "network_alerts"));
     let pool = ctx.n.gear.pool();
     let Ok(was) = open_problems(pool).await else { return };
-    let map = if settings.kinds.is_empty() {
+    let map = if settings.kinds.iter().all(|k| k == "module") {
         Value::Null
     } else {
         match ctx.snapshot(false).await {
@@ -355,6 +355,9 @@ pub async fn watch(ctx: &Ctx) {
         let Ok(gear) = ctx.n.gear.by_keys().await else { return };
         let known = gear.into_iter().map(|(key, g)| (key, g.name)).collect();
         issues.extend(netwatch::missing(&settings, &list("devices"), &list("sources"), &known));
+    }
+    if settings.kinds.contains("module") {
+        issues.extend(ctx.n.modules.failing().into_iter().map(|(id, name, why)| json!({"level": "err", "kind": "module", "module": id, "title": format!("{name} has a problem"), "detail": why})));
     }
     let mut step = netwatch::step(&was, &netwatch::wanted(&issues, &settings, &skip), &settings, now());
     if !step.raised.is_empty() {

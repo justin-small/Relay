@@ -56,21 +56,23 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if let Some(d) = &dir {
         d.0.refresh().await;
     }
-    let mut payload = payload;
-    // A save that says nothing about the alerts leaves them as they are.
-    let saved = c.service.settings();
-    if let Some(o) = payload.as_object_mut() {
-        for k in ["button", "notify"] {
-            o.entry(k).or_insert_with(|| saved[k].clone());
+    // Read and written in one step, so the alerts kept from the saved settings are the ones there now.
+    let saved = c.host.update_settings(KEY, |stored| {
+        let mut payload = payload;
+        // A save that says nothing about the alerts leaves them as they are.
+        let now = clean_settings(stored);
+        if let Some(o) = payload.as_object_mut() {
+            for k in ["button", "notify"] {
+                o.entry(k).or_insert_with(|| now[k].clone());
+            }
         }
-    }
-    let s = match validate(&payload, dir.as_ref().map(|d| &*d.0)) {
-        Ok(s) => s,
-        Err(e) => return detail(400, e.0),
+        validate(&payload, dir.as_ref().map(|d| &*d.0)).inspect(|s| *stored = s.clone())
+    });
+    let s = match saved {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return detail(400, e.0),
+        Err(_) => return detail(500, "The settings could not be saved."),
     };
-    if c.host.replace_settings(KEY, &s).is_err() {
-        return detail(500, "The settings could not be saved.");
-    }
     c.service.apply_settings().await;
     let count = |k: &str| s[k].as_array().map_or(0, Vec::len);
     c.host.note(&parts, "wireless_mics.settings", "Changed the wireless mics", &format!("{} receivers, {} manual", count("receivers"), count("manual")), None).await;

@@ -8,7 +8,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use relay_core::gate::gate;
 use relay_core::Host;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::controller::truthy;
 use crate::service::{now, Service};
@@ -37,33 +37,41 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let cur = c.service.settings();
-    let mut new = cur.clone();
-    for k in ["host", "port", "site", "poll_s", "away_s", "username", "probe_target"] {
-        if let Some(v) = payload.get(k) {
-            new[k] = v.clone();
+    // Read and written in one step, so a save made at the same time (a trusted certificate) is not undone.
+    let saved = c.host.update_settings(KEY, |stored| {
+        let cur = clean(stored);
+        let mut new = cur.clone();
+        for k in ["host", "port", "site", "poll_s", "away_s", "username", "probe_target"] {
+            if let Some(v) = payload.get(k) {
+                new[k] = v.clone();
+            }
         }
-    }
-    for k in ["api_key", "password"] {
-        if let Some(v) = payload[k].as_str().filter(|v| !v.trim().is_empty()) {
-            new[k] = json!(v);
+        for k in ["api_key", "password"] {
+            if let Some(v) = payload[k].as_str().filter(|v| !v.trim().is_empty()) {
+                new[k] = json!(v);
+            }
         }
-    }
-    if payload["clear_user"] == json!(true) {
-        new["username"] = json!("");
-        new["password"] = json!("");
-    }
-    let mut new = clean(&new);
-    if payload.get("host").is_some_and(truthy) && new["host"] == json!("") {
-        return error(400, "That is not an address or a name. Give the console's address, like 192.168.1.1.");
-    }
-    if (&new["host"], &new["port"]) != (&cur["host"], &cur["port"]) {
-        new["fingerprint"] = json!("");
-    }
-    let changes: serde_json::Map<String, Value> = FIELDS.iter().map(|k| ((*k).to_owned(), new[*k].clone())).collect();
-    if c.host.save_settings(KEY, &Value::Object(changes)).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
+        if payload["clear_user"] == json!(true) {
+            new["username"] = json!("");
+            new["password"] = json!("");
+        }
+        let mut new = clean(&new);
+        if payload.get("host").is_some_and(truthy) && new["host"] == json!("") {
+            return Err("That is not an address or a name. Give the console's address, like 192.168.1.1.");
+        }
+        if (&new["host"], &new["port"]) != (&cur["host"], &cur["port"]) {
+            new["fingerprint"] = json!("");
+        }
+        for k in FIELDS {
+            stored[k] = new[k].clone();
+        }
+        Ok((cur, new))
+    });
+    let (cur, new) = match saved {
+        Ok(Ok(saved)) => saved,
+        Ok(Err(why)) => return error(400, why),
+        Err(_) => return error(500, "The settings could not be saved."),
+    };
     if new["api_key"] != cur["api_key"] {
         c.host.note(&parts, "unifi.key", "Changed the UniFi API key", "", None).await;
     }

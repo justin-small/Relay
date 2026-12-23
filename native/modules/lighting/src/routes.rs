@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::builder;
 use crate::service::Service;
-use crate::settings::{bare_of, clean_pages, clean_programs, clean_settings, is_slider, new_key, retired_of, route, with_fresh_ids};
+use crate::settings::{bare_of, clean_pages, clean_programs, clean_settings, is_slider, new_key, retired_of, route, runtime_programs, with_fresh_ids};
 use crate::web::{error, object, object_or_empty, object_up_to, query_param};
 use crate::KEY;
 
@@ -159,6 +159,13 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
 }
 
 /// The settings a program had flat beside the pages before #484, blanked on every save so an old password does not stay in config.json.
+/// Each key of `changes` over what is saved, as `Host::save_settings` does.
+fn merge(stored: &mut Value, changes: Map<String, Value>) {
+    if let Some(o) = stored.as_object_mut() {
+        o.extend(changes);
+    }
+}
+
 fn legacy_flat() -> Map<String, Value> {
     let Value::Object(o) = json!({"backend": "", "host": "", "port": 0, "password": "", "functions": false, "console": "EX", "fade": ""}) else { unreachable!() };
     o
@@ -177,46 +184,50 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let cur = c.service.programs();
-    let saved_settings = c.service.settings();
-    let (bare, mut retired) = (bare_of(&saved_settings), retired_of(&saved_settings));
-    let sent: Vec<Value> = if let Some(list) = payload["programs"].as_array() { list.clone() } else {
-        let mut first = cur.first().cloned().unwrap_or_else(|| json!({"id": "main"}));
-        for k in PROGRAM_FIELDS {
-            if let Some(v) = payload.get(k) {
-                first[k] = v.clone();
+    // Read and written in one step, so a page edit saved at the same time is not undone.
+    let saved = c.host.update_settings(KEY, |stored| {
+        let cur = runtime_programs(stored);
+        let saved_settings = clean_settings(stored);
+        let (bare, mut retired) = (bare_of(&saved_settings), retired_of(&saved_settings));
+        let sent: Vec<Value> = if let Some(list) = payload["programs"].as_array() { list.clone() } else {
+            let mut first = cur.first().cloned().unwrap_or_else(|| json!({"id": "main"}));
+            for k in PROGRAM_FIELDS {
+                if let Some(v) = payload.get(k) {
+                    first[k] = v.clone();
+                }
+            }
+            first["password"] = json!(non_empty(&payload["password"]).or_else(|| cur.first().and_then(|f| f["password"].as_str())).unwrap_or(""));
+            std::iter::once(first).chain(cur.iter().skip(1).cloned()).collect()
+        };
+        let passwords: HashMap<&str, &str> = cur.iter().map(|p| (p["id"].as_str().unwrap_or(""), p["password"].as_str().unwrap_or(""))).collect();
+        let items: Vec<Value> = with_fresh_ids(sent, &cur, &retired)
+            .iter()
+            .filter(|i| i.is_object())
+            .map(|i| {
+                let mut i = i.clone();
+                let keep = non_empty(&i["password"]).map_or_else(|| passwords.get(i["id"].as_str().unwrap_or("")).copied().unwrap_or("").to_owned(), str::to_owned);
+                i["password"] = json!(keep);
+                i
+            })
+            .collect();
+        let items_value = Value::Array(items.clone());
+        for (raw, prog) in items.iter().zip(clean_programs(&items_value)) {
+            if raw["host"].as_str().is_some_and(|h| !h.trim().is_empty()) && prog["host"] == json!("") {
+                return Err("That is not an address: use the lighting computer's IP address, like 192.168.1.50.");
             }
         }
-        first["password"] = json!(non_empty(&payload["password"]).or_else(|| cur.first().and_then(|f| f["password"].as_str())).unwrap_or(""));
-        std::iter::once(first).chain(cur.iter().skip(1).cloned()).collect()
+        let kept: Vec<Value> = clean_programs(&items_value);
+        retired.extend(cur.iter().filter_map(|p| p["id"].as_str()).filter(|id| !kept.iter().any(|p| p["id"] == *id)).map(str::to_owned));
+        let new = clean_settings(&json!({"programs": items, "pages": saved_settings["pages"], "bare": bare, "retired": retired}));
+        merge(stored, legacy_flat());
+        merge(stored, new.as_object().cloned().unwrap_or_default());
+        Ok(new)
+    });
+    let new = match saved {
+        Ok(Ok(new)) => new,
+        Ok(Err(why)) => return error(400, why),
+        Err(_) => return error(500, "The settings could not be saved."),
     };
-    let saved: HashMap<&str, &str> = cur.iter().map(|p| (p["id"].as_str().unwrap_or(""), p["password"].as_str().unwrap_or(""))).collect();
-    let items: Vec<Value> = with_fresh_ids(sent, &cur, &retired)
-        .iter()
-        .filter(|i| i.is_object())
-        .map(|i| {
-            let mut i = i.clone();
-            let keep = non_empty(&i["password"]).map_or_else(|| saved.get(i["id"].as_str().unwrap_or("")).copied().unwrap_or("").to_owned(), str::to_owned);
-            i["password"] = json!(keep);
-            i
-        })
-        .collect();
-    let items_value = Value::Array(items.clone());
-    for (raw, prog) in items.iter().zip(clean_programs(&items_value)) {
-        if raw["host"].as_str().is_some_and(|h| !h.trim().is_empty()) && prog["host"] == json!("") {
-            return error(400, "That is not an address: use the lighting computer's IP address, like 192.168.1.50.");
-        }
-    }
-    let kept: Vec<Value> = clean_programs(&items_value);
-    retired.extend(cur.iter().filter_map(|p| p["id"].as_str()).filter(|id| !kept.iter().any(|p| p["id"] == *id)).map(str::to_owned));
-    let new = clean_settings(&json!({"programs": items, "pages": saved_settings["pages"], "bare": bare, "retired": retired}));
-    let mut changes = legacy_flat();
-    for (k, v) in new.as_object().into_iter().flatten() {
-        changes.insert(k.clone(), v.clone());
-    }
-    if c.host.save_settings(KEY, &Value::Object(changes)).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
     c.service.restart().await;
     let target = new["programs"].as_array().into_iter().flatten().map(|p| p["backend"].as_str().filter(|b| !b.is_empty()).unwrap_or("(none)").to_owned()).collect::<Vec<_>>().join(", ");
     c.host.note(&parts, "lighting.settings", "Changed the lighting programs", if target.is_empty() { "(none)" } else { &target }, None).await;
@@ -229,29 +240,33 @@ async fn admin_pages(State(c): State<Ctx>, req: Request) -> Response {
         Err(r) => return r,
     };
     let Some(pages) = payload["pages"].as_array() else { return error(400, "Send the list of pages.") };
-    let mut cur = c.service.settings();
-    let keys: HashMap<String, String> = cur["pages"].as_array().into_iter().flatten().map(|p| (p["id"].as_str().unwrap_or("").to_owned(), p["key"].as_str().unwrap_or("").to_owned())).collect();
-    let on: HashMap<String, bool> = cur["pages"].as_array().into_iter().flatten().map(|p| (p["id"].as_str().unwrap_or("").to_owned(), p["key_on"] == json!(true))).collect();
-    // The key and its switch are changed only by the routes below, never by what the page editor sends back.
-    let sent: Vec<Value> = pages
-        .iter()
-        .map(|p| {
-            let mut p = p.clone();
-            if p.is_object() {
-                p["key_on"] = json!(p["id"].as_str().and_then(|id| on.get(id)).copied().unwrap_or(false));
-            }
-            p
-        })
-        .collect();
-    cur["pages"] = json!(clean_pages(&Value::Array(sent), Some(&keys)));
     // What each cue is, as its program says now: a level is never drawn as a button. A program that cannot be asked keeps what was saved.
     let listed = c.service.listed().await;
-    for cue in cur["pages"].as_array_mut().into_iter().flatten().filter_map(|p| p["cues"].as_array_mut()).flatten() {
-        if let Some((_, known)) = listed.iter().find(|(r, _)| cue["id"] == r.as_str()) {
-            cue["kind"] = json!(known.kind);
+    let saved = c.host.update_settings(KEY, |stored| {
+        let mut cur = clean_settings(stored);
+        let keys: HashMap<String, String> = cur["pages"].as_array().into_iter().flatten().map(|p| (p["id"].as_str().unwrap_or("").to_owned(), p["key"].as_str().unwrap_or("").to_owned())).collect();
+        let on: HashMap<String, bool> = cur["pages"].as_array().into_iter().flatten().map(|p| (p["id"].as_str().unwrap_or("").to_owned(), p["key_on"] == json!(true))).collect();
+        // The key and its switch are changed only by the routes below, never by what the page editor sends back.
+        let sent: Vec<Value> = pages
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                if p.is_object() {
+                    p["key_on"] = json!(p["id"].as_str().and_then(|id| on.get(id)).copied().unwrap_or(false));
+                }
+                p
+            })
+            .collect();
+        cur["pages"] = json!(clean_pages(&Value::Array(sent), Some(&keys)));
+        for cue in cur["pages"].as_array_mut().into_iter().flatten().filter_map(|p| p["cues"].as_array_mut()).flatten() {
+            if let Some((_, known)) = listed.iter().find(|(r, _)| cue["id"] == r.as_str()) {
+                cue["kind"] = json!(known.kind);
+            }
         }
-    }
-    if c.host.save_settings(KEY, &cur).is_err() {
+        merge(stored, cur.as_object().cloned().unwrap_or_default());
+        Ok::<_, ()>(())
+    });
+    if saved.is_err() {
         return error(500, "The settings could not be saved.");
     }
     c.host.note(&parts, "lighting.pages", "Changed the lighting cue pages", "", None).await;
@@ -271,19 +286,25 @@ async fn admin_screen(State(c): State<Ctx>, Path(page_id): Path<String>, req: Re
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut cur = c.service.settings();
-    let Some(at) = cur["pages"].as_array().into_iter().flatten().position(|p| p["id"] == json!(page_id)) else { return error(404, "There is no such page.") };
     let (on, rotate) = (payload["on"] == json!(true), payload["rotate"] == json!(true));
-    if on && (cur["pages"][at]["key"].as_str().unwrap_or("").is_empty() || rotate) {
-        cur["pages"][at]["key"] = json!(new_key());
-    } else if rotate {
-        return error(400, "Turn the screen on first.");
-    }
-    cur["pages"][at]["key_on"] = json!(on);
-    if c.host.save_settings(KEY, &cur).is_err() {
-        return error(500, "The settings could not be saved.");
-    }
-    let page = cur["pages"][at].clone();
+    let saved = c.host.update_settings(KEY, |stored| {
+        let mut cur = clean_settings(stored);
+        let Some(page) = cur["pages"].as_array_mut().and_then(|pages| pages.iter_mut().find(|p| p["id"] == json!(page_id))) else { return Err((404, "There is no such page.")) };
+        if on && (page["key"].as_str().unwrap_or("").is_empty() || rotate) {
+            page["key"] = json!(new_key());
+        } else if rotate {
+            return Err((400, "Turn the screen on first."));
+        }
+        page["key_on"] = json!(on);
+        let page = page.clone();
+        merge(stored, cur.as_object().cloned().unwrap_or_default());
+        Ok(page)
+    });
+    let page = match saved {
+        Ok(Ok(page)) => page,
+        Ok(Err((code, why))) => return error(code, why),
+        Err(_) => return error(500, "The settings could not be saved."),
+    };
     let summary = format!("{} the lighting screen for {}{}", if on { "Turned on" } else { "Turned off" }, page["name"].as_str().unwrap_or(""), if rotate { " with a new key" } else { "" });
     c.host.note(&parts, "lighting.screen", &summary, &page_id, None).await;
     Json(json!({"on": on, "link": if on { link(&parts, &page) } else { String::new() }})).into_response()

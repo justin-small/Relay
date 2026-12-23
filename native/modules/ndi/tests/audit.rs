@@ -180,3 +180,26 @@ fn letting_go_of_a_receiver_waiting_to_try_again_is_immediate() {
     assert!(at.elapsed() < Duration::from_secs(1), "did not wait for the next try");
     assert!(pool.receivers("S").is_empty());
 }
+
+#[test]
+fn saves_made_at_the_same_time_all_survive() {
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(relay_core::testkit::Store::default()));
+    let s = Arc::new(Service::with_pool(host, json!({"watch": {"on": false, "sound": false}}), Some(dead_pool())));
+    let changes = [json!({"watch": {"on": true}}), json!({"watch": {"sound": true}}), json!({"mdns": false}), json!({"interval": 30})];
+    let start = Arc::new(std::sync::Barrier::new(changes.len()));
+    let saves: Vec<_> = changes
+        .into_iter()
+        .map(|change| {
+            let (s, start) = (Arc::clone(&s), Arc::clone(&start));
+            std::thread::spawn(move || {
+                start.wait();
+                s.save_settings(&change)
+            })
+        })
+        .collect();
+    for save in saves {
+        let _ = save.join();
+    }
+    let kept = s.settings();
+    assert_eq!((&kept["watch"]["on"], &kept["watch"]["sound"], &kept["mdns"], &kept["interval"]), (&json!(true), &json!(true), &json!(false), &json!(30)));
+}

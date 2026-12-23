@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-/// The kinds an operator can choose, as `netmap::issues` marks them.
-pub const KINDS: [&str; 5] = ["port", "poe", "offline", "source", "note"];
+/// The kinds an operator can choose, as `netmap::issues` marks them; `module` is a module that has stopped working.
+pub const KINDS: [&str; 6] = ["port", "poe", "offline", "source", "note", "module"];
 pub const AFTER_MIN: i64 = 10;
 pub const AFTER_MAX: i64 = 3600;
 pub const AFTER_DEFAULT: i64 = 60;
@@ -64,6 +64,7 @@ pub fn key_of(issue: &Value) -> String {
     let kind = text("kind");
     match kind.as_str() {
         "port" => format!("port:{}:{}", text("switch"), text("port")),
+        "module" => format!("module:{}", text("module")),
         "poe" | "offline" => format!("{kind}:{}", text("device")),
         _ => format!("{kind}:{}", text("title")),
     }
@@ -164,6 +165,14 @@ mod tests {
         assert!(missing(&s, &[json!({"id": "ip:10.0.0.5"})], &working, &known).is_empty());
         let not_yet = vec![json!({"on": true, "count": 0, "error": "It is not reporting right now."})];
         assert!(missing(&s, &[], &not_yet, &known).is_empty());
+    }
+
+    #[test]
+    fn a_module_that_stops_working_is_one_problem_whichever_devices_are_chosen() {
+        let list = vec![json!({"kind": "module", "module": "obs", "title": "OBS has a problem"})];
+        let s = Settings::read(&json!({"kinds": ["module"], "devices": ["mac:bb"]}));
+        assert_eq!(wanted(&list, &s, &BTreeSet::new()).len(), 1);
+        assert_eq!(key_of(&list[0]), "module:obs");
     }
 
     #[test]

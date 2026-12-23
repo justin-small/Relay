@@ -69,7 +69,9 @@ pub const MANIFEST: Manifest = Manifest {
 `NAV_SECTIONS` in `native/relay-core/src/registry.rs` (Show, Crew, Screens, Sound, Building), else "Modules". A module with
 one admin page is a link straight to it, named by the page's `title`; one with several is an entry named by the
 module's `name` that opens to its pages, so give those pages short titles that read well under it ("Control",
-"Settings"). The entry's icon is its first page's `icon`, and a dot beside it shows `health()`.
+"Settings"). The entry's icon is its first page's `icon`, and a dot beside it shows `health()`. An `Error` health is also
+told to people who are not looking: core offers the automation triggers "A module stops working" and "A module works
+again", and the Network page's alerts can raise an alert button for it, so report `Error` only for a real failure.
 
 What the registry (`native/relay-core/src/registry.rs`) does with it:
 

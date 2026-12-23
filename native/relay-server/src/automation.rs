@@ -410,6 +410,38 @@ fn new_id() -> String {
     format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 }
 
+// ------------------------------------------------------------------------------------------------------------- module health
+
+/// How often the modules' health is looked at.
+const HEALTH_EVERY: Duration = Duration::from_secs(5);
+
+/// Report a module that stops working, and one that works again, as rule triggers: nobody has to have the Modules page open.
+pub fn watch_modules(host: Host, registry: Arc<relay_core::Registry>, shutdown: relay_core::Shutdown) {
+    for (kind, label) in [("module.failed", "A module stops working"), ("module.recovered", "A module works again")] {
+        let registry = Arc::clone(&registry);
+        automation::offer_trigger(&host, "core", kind, Trigger {
+            label,
+            values: Box::new(move || registry.modules().iter().map(|m| m.manifest().name.to_owned()).collect()),
+        });
+    }
+    tokio::spawn(async move {
+        let mut down = BTreeMap::new();
+        let mut look = tokio::time::interval(HEALTH_EVERY);
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = shutdown.wait() => break,
+                _ = look.tick() => {
+                    for (failed, name) in registry.health_changes(&mut down) {
+                        let kind = if failed { "module.failed" } else { "module.recovered" };
+                        host.announce(automation::EVENT, &json!({"kind": kind, "value": name}).to_string());
+                    }
+                }
+            }
+        }
+    });
+}
+
 // ------------------------------------------------------------------------------------------------------------------- routes
 
 #[derive(Clone)]

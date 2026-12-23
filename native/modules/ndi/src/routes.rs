@@ -476,7 +476,13 @@ async fn admin_outputs(State((host, slot)): State<Ctx>, request: Request) -> Res
         Some(v) if v.as_i64().is_some_and(|f| (5..=30).contains(&f)) && v.is_i64() => v.clone(),
         Some(_) => return bad("Frames per second is a whole number from 5 to 30.", StatusCode::BAD_REQUEST),
     };
-    if s.save_settings(&json!({"out_on": on, "out_size": size, "out_fps": fps})).is_err() {
+    let mut changes = serde_json::Map::new();
+    for (sent, key, value) in [("on", "out_on", json!(on)), ("size", "out_size", size), ("fps", "out_fps", fps)] {
+        if p.get(sent).is_some() {
+            changes.insert(key.to_owned(), value);
+        }
+    }
+    if s.save_settings(&Value::Object(changes)).is_err() {
         return not_saved();
     }
     host.note(&parts, "ndi.outputs", "Changed which pages Relay sends as NDI", "", None).await;
@@ -531,7 +537,13 @@ async fn admin_tests(State((host, slot)): State<Ctx>, request: Request) -> Respo
     if clean_list.iter().any(|t| taken.contains(&crate::testpatterns::test_ndi_name(t).to_lowercase())) {
         return bad("A page output already has that name.", StatusCode::BAD_REQUEST);
     }
-    if s.save_settings(&json!({"tests": clean, "tests_on": on})).is_err() {
+    let mut changes = serde_json::Map::new();
+    for (sent, key, value) in [("tests", "tests", clean), ("on", "tests_on", json!(on))] {
+        if p.get(sent).is_some() {
+            changes.insert(key.to_owned(), value);
+        }
+    }
+    if s.save_settings(&Value::Object(changes)).is_err() {
         return not_saved();
     }
     // Only once the list without them is written: a removed source's picture goes with it.
@@ -643,7 +655,9 @@ async fn admin_settings(State((host, slot)): State<Ctx>, request: Request) -> Re
     if new["mdns"] == false && empty("servers") && empty("extra_ips") {
         return bad("With multicast DNS off, add a discovery server or an extra address, or nothing can be found.", StatusCode::BAD_REQUEST);
     }
-    if s.save_settings(&new).is_err() {
+    // Only what was sent is written, so a save of something else made meanwhile stays. The watch settings are merged where they are saved.
+    let sent: serde_json::Map<String, Value> = payload.iter().filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), if k == "watch" { v.clone() } else { new[k].clone() })).collect();
+    if s.save_settings(&Value::Object(sent)).is_err() {
         return not_saved();
     }
     host.note(&parts, "ndi.settings", "Changed the NDI search settings", "", None).await;
