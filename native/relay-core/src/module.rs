@@ -403,7 +403,10 @@ impl Host {
             Err(_) => return,
         };
         for f in hearers {
-            f(arg);
+            // One listener's fault is not the announcer's, nor the next listener's.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(arg))).is_err() {
+                tracing::error!(topic, "a listener stopped with a fault");
+            }
         }
     }
 

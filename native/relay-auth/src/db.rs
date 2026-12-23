@@ -123,6 +123,11 @@ impl Auth {
         }
         let done: Vec<String> =
             sqlx::query_scalar("select version from schema_migrations where namespace = 'core'").fetch_all(&mut *tx).await.map_err(text)?;
+        // A newer Relay wrote this database. It still opens (going back a version must work), but the log says so.
+        let newer: Vec<&str> = done.iter().map(String::as_str).filter(|d| !MIGRATIONS.iter().any(|(v, _)| v == d) && !AUTH_VERSIONS.contains(d)).collect();
+        if !newer.is_empty() {
+            tracing::warn!("relay.db was changed by a newer version of Relay (core migrations {}): some of its data may not show or be kept", newer.join(", "));
+        }
         for (version, sql) in MIGRATIONS {
             if done.iter().any(|d| d == version) {
                 continue;

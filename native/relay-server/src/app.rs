@@ -85,6 +85,8 @@ pub struct App {
     wanted_listeners: BTreeSet<String>,
     config_path: PathBuf,
     settings: Settings,
+    /// The settings store, to say when config.json cannot be read.
+    store: Arc<relay_config::Settings>,
     panel: Mutex<Panel>,
     /// The certificate's fingerprint as the Helpers page gets it.
     shown_fingerprint: crate::helperhub::Fingerprint,
@@ -598,6 +600,7 @@ impl App {
             wanted_listeners,
             config_path: opts.config_path,
             settings,
+            store: Arc::clone(&opts.settings),
             panel: Mutex::new(panel),
             shown_fingerprint: fingerprint,
             announcer: Mutex::new(announcer),
@@ -679,6 +682,9 @@ impl App {
             }
         }
         if let Some(problem) = self.announcer.lock().ok().and_then(|a| a.as_ref().and_then(Announcer::problem)) {
+            out.push(problem.to_owned());
+        }
+        if let Some(problem) = self.store.problem() {
             out.push(problem.to_owned());
         }
         out
@@ -764,8 +770,16 @@ impl App {
 
     /// One look at the network: move listeners, renew the certificate, re-announce, publish.
     pub async fn look(&self) {
-        let Ok(cfg) = Config::load(&self.config_path) else { return };
-        let net = Net::read(&cfg);
+        // Reading the file and listing the interfaces both block, and this runs on every tick.
+        let path = self.config_path.clone();
+        let read = tokio::task::spawn_blocking(move || Config::load(&path).map(|cfg| (Net::read(&cfg), cfg))).await;
+        let Ok(Ok((net, cfg))) = read else {
+            // Nothing can move on a file that cannot be read, but the page still has to say so.
+            if let Some(net) = self.network_now.lock().ok().and_then(|n| n.clone()) {
+                self.publish(&net);
+            }
+            return;
+        };
         self.server.rebind(&net).await;
         // The Host list follows the network, and limits the operator changed in config.json apply without a restart. A module's own name for this install
         // (the tunnel's, after enrolling) is saved through the settings store, so the registry's copy is read again first.
@@ -790,14 +804,13 @@ impl App {
         }
         self.announce(&net, Some(&cfg));
         self.publish(&net);
-        self.tell_modules(&cfg);
+        self.tell_modules(&cfg, &net.ports);
     }
 
     /// Tell each running module whose traffic class (named like the module) now resolves differently (`Module.network_changed`). A module that has just
     /// started is only recorded: it resolved its class itself when it connected.
-    fn tell_modules(&self, cfg: &Config) {
+    fn tell_modules(&self, cfg: &Config, ports: &[netinfo::Port]) {
         let network = cfg.get("network").unwrap_or(Value::Null);
-        let ports = netinfo::interfaces();
         // Any change of ports or routes: a kept HTTP connection may now leave the wrong way, whichever class it is for.
         if let Ok(mut before) = self.network_seen.lock() {
             let now = format!("{network}|{ports:?}");
@@ -813,7 +826,7 @@ impl App {
             let running: Vec<&'static str> = self.registry.ids().into_iter().filter(|id| self.registry.running(id)).collect();
             seen.retain(|id, _| running.contains(&id.as_str()));
             for id in running {
-                let r = netroute::resolve(id, id, Policy::Fallback, &network, &ports);
+                let r = netroute::resolve(id, id, Policy::Fallback, &network, ports);
                 let key = format!("{:?}|{:?}|{}|{}", r.port_id, r.address, r.available, r.fallback);
                 addresses.insert(id.to_owned(), r.address);
                 if let Some(before) = seen.insert(id.to_owned(), key.clone()) {

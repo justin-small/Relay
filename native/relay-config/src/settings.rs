@@ -268,6 +268,8 @@ struct State {
     /// Purpose -> the sealed text this computer could not open.
     unopened: HashMap<String, String>,
     loaded: bool,
+    /// The file changed to something that cannot be read; `data` is the last good copy.
+    broken: bool,
 }
 
 pub struct Settings {
@@ -298,7 +300,7 @@ impl Settings {
             path: path.to_path_buf(),
             secrets,
             extra: Mutex::new(Vec::new()),
-            state: Mutex::new(State { data: Arc::default(), mtime: None, seen: 0, looked: Instant::now(), unopened: HashMap::new(), loaded: false }),
+            state: Mutex::new(State { data: Arc::default(), mtime: None, seen: 0, looked: Instant::now(), unopened: HashMap::new(), loaded: false, broken: false }),
             file: FileGuard::of(path),
         }
     }
@@ -417,6 +419,11 @@ impl Settings {
                 Ok(_) => return Err(internal("config.json is not a JSON object")),
                 Err(e) => return Err(internal(format!("config.json is not valid JSON: {e}"))),
             },
+            // Deleted while running: what was last read stays, and the next save writes it back.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && state.loaded => {
+                (state.mtime, state.seen, state.looked, state.broken) = (None, seen, Instant::now(), false);
+                return Ok(Arc::clone(&state.data));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Object::new(),
             Err(e) => return Err(internal(format!("config.json could not be read: {e}"))),
         };
@@ -436,12 +443,17 @@ impl Settings {
         }
         state.data = Arc::clone(&data);
         state.loaded = true;
+        state.broken = false;
         Ok(data)
     }
 
     /// Whether `state` is behind the file. A write from this process shows at once; the disk is only looked at when `look`.
     fn stale(&self, state: &mut State, look: bool) -> bool {
-        if !state.loaded || state.seen != self.file.writes() {
+        if !state.loaded {
+            return true;
+        }
+        // While the file cannot be read, only another change to it is worth another try.
+        if !state.broken && state.seen != self.file.writes() {
             return true;
         }
         if !look {
@@ -458,9 +470,28 @@ impl Settings {
         let look = state.looked.elapsed() >= LOOK_EVERY;
         if self.stale(&mut state, look) {
             let _held = self.file.lock();
-            return self.load_locked(&mut state);
+            return match self.load_locked(&mut state) {
+                // The last good copy stays in force, and saving is refused until the file is put right.
+                Err(e) if state.loaded => {
+                    if !state.broken {
+                        tracing::warn!("{}; the last good settings stay in force", e.cause().unwrap_or("config.json cannot be read"));
+                    }
+                    state.broken = true;
+                    state.mtime = mtime_of(&self.path);
+                    Ok(Arc::clone(&state.data))
+                }
+                done => done,
+            };
         }
         Ok(Arc::clone(&state.data))
+    }
+
+    /// Why config.json is not being read, for the operator; `None` while all is well.
+    pub fn problem(&self) -> Option<&'static str> {
+        // Reads the file again if it changed, so a repair clears this.
+        let _ = self.get();
+        let broken = self.state.lock().is_ok_and(|s| s.broken);
+        broken.then_some("config.json cannot be read, so Relay is using the settings it last read and saves are refused. Fix the file, or restore a copy of it.")
     }
 
     /// Merge `updates` into the live config and save it atomically. A key named in `replace` overwrites instead of merging, for
@@ -468,7 +499,7 @@ impl Settings {
     pub fn save(&self, updates: &Value, replace: &[&str]) -> Result<Arc<Value>, AppError> {
         let mut state = self.state.lock().map_err(|_| internal("config lock poisoned"))?;
         let _held = self.file.lock();
-        let base = if self.stale(&mut state, true) { self.load_locked(&mut state)? } else { Arc::clone(&state.data) };
+        let base = self.current(&mut state)?;
         self.commit(&mut state, &base, updates, replace)
     }
 
@@ -478,19 +509,49 @@ impl Settings {
     pub fn update<T, E>(&self, change: impl FnOnce(&mut Value) -> Result<T, E>) -> Result<Result<(T, Arc<Value>), E>, AppError> {
         let mut state = self.state.lock().map_err(|_| internal("config lock poisoned"))?;
         let _held = self.file.lock();
-        let base = if self.stale(&mut state, true) { self.load_locked(&mut state)? } else { Arc::clone(&state.data) };
+        let base = self.current(&mut state)?;
         let mut next = Value::clone(&base);
         let out = match change(&mut next) {
             Ok(out) => out,
             Err(e) => return Ok(Err(e)),
         };
-        let changed: Object = next.as_object().into_iter().flatten().filter(|(k, v)| base.get(k.as_str()) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        if changed.is_empty() {
+        let mut changed: Object = next.as_object().into_iter().flatten().filter(|(k, v)| base.get(k.as_str()) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        // A key taken out is removed, and a secret taken out or set to null is cleared even if this computer could not open it.
+        let gone: Vec<String> = base.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|k| next.get(k).is_none()).collect();
+        let cleared: Vec<String> = self
+            .secret_fields()
+            .into_iter()
+            .filter(|(settings_key, field, _)| {
+                let held = |v: &Value| if settings_key.is_empty() { v.get(field).cloned() } else { v.get(settings_key).and_then(|s| s.get(field)).cloned() };
+                held(&base).is_some() && held(&next).is_none_or(|v| v.is_null())
+            })
+            .map(|(_, _, purpose)| purpose)
+            .collect();
+        if changed.is_empty() && gone.is_empty() && !cleared.iter().any(|p| state.unopened.contains_key(p)) {
             return Ok(Ok((out, base)));
         }
+        for purpose in &cleared {
+            state.unopened.remove(purpose);
+        }
+        let mut kept = Value::clone(&base);
+        if let Some(kept) = kept.as_object_mut() {
+            for key in &gone {
+                kept.shift_remove(key);
+                changed.remove(key);
+            }
+        }
         let keys: Vec<&str> = changed.keys().map(String::as_str).collect();
-        let saved = self.commit(&mut state, &base, &Value::Object(changed.clone()), &keys)?;
+        let saved = self.commit(&mut state, &kept, &Value::Object(changed.clone()), &keys)?;
         Ok(Ok((out, saved)))
+    }
+
+    /// The config as the file has it, for a save; refused while the file cannot be read.
+    fn current(&self, state: &mut State) -> Result<Arc<Value>, AppError> {
+        if state.broken || self.stale(state, true) {
+            self.load_locked(state)
+        } else {
+            Ok(Arc::clone(&state.data))
+        }
     }
 
     /// The caller holds both locks and `base` is the config as the file has it.
@@ -511,8 +572,8 @@ impl Settings {
         if let Some(u) = updates.as_object() {
             let mut u = u.clone();
             for (settings_key, field, purpose) in self.secret_fields() {
-                if Self::boxed(&mut u, &settings_key).and_then(|b| b.get(&field)).is_some_and(truthy) {
-                    unopened.remove(&purpose); // a new value replaces one that could not be opened
+                if Self::boxed(&mut u, &settings_key).and_then(|b| b.get(&field)).is_some_and(|v| v.is_null() || truthy(v)) {
+                    unopened.remove(&purpose); // a new value, or null, replaces one that could not be opened
                 }
             }
         }

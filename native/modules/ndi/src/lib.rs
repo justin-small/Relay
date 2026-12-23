@@ -194,12 +194,13 @@ impl Module for Ndi {
             }));
             // On a blocking thread: it writes the SDK's config file and loads the NDI library.
             let starting = Arc::clone(&service);
-            let started = tokio::task::spawn_blocking(move || starting.start()).await.unwrap_or_else(|_| Err(AppError::new(relay_core::error::ErrorCode::Unavailable).because("NDI did not start")));
+            // A missing runtime is not a failed start: the module stays up to say so on its page and in its health.
+            let started = tokio::task::spawn_blocking(move || starting.start()).await;
             if let Ok(mut s) = self.slot.lock() {
                 *s = Some(Arc::clone(&service));
             }
             commands::offer(&host);
-            started
+            started.map(drop).map_err(|_| AppError::new(relay_core::error::ErrorCode::Unavailable).because("NDI did not start"))
         })
     }
 

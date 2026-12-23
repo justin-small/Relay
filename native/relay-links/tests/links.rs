@@ -348,3 +348,17 @@ async fn mark_parity_is_refused_where_the_system_cannot_and_a_missing_port_says_
     }
     link.close().await;
 }
+
+#[tokio::test]
+async fn a_server_that_accepts_and_hangs_up_is_tried_less_and_less_often() {
+    let (l, port) = listener().await;
+    let link = serial::Link::with_backoff(tcp(port), Net::unrouted(), "connections", (Duration::from_millis(50), SOON));
+    let began = std::time::Instant::now();
+    link.start().await;
+    for _ in 0..5 {
+        drop(tokio::time::timeout(SOON, l.accept()).await.unwrap().unwrap());
+    }
+    // 50 + 100 + 200 + 400 ms between the five; starting over each time would take about 200 ms.
+    assert!(began.elapsed() >= Duration::from_millis(700), "{:?}", began.elapsed());
+    link.close().await;
+}

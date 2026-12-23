@@ -59,7 +59,14 @@ pub struct Registry {
     running: Mutex<BTreeSet<&'static str>>,
     /// One lock per module, held while it starts or stops, so two switches of one module never overlap.
     switching: BTreeMap<&'static str, tokio::sync::Mutex<()>>,
+    /// What a module that did not start said about why, until it is switched again.
+    failed: Mutex<BTreeMap<&'static str, Health>>,
 }
+
+/// The longest a module's `start` and `stop` are waited for.
+const START_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+const STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+const NOT_STARTED: &str = "Did not start. Switch it off and on to try again, or check the Relay log.";
 
 /// An id is 2 to 32 lowercase letters, digits and underscores, starting with a letter (Python's `_ID_RE`).
 pub fn valid_id(id: &str) -> bool {
@@ -70,7 +77,7 @@ pub fn valid_id(id: &str) -> bool {
 impl Registry {
     pub fn new(config: Arc<Config>, host: Host) -> Self {
         host.default_store(&config);
-        Self { modules: Vec::new(), config, host, running: Mutex::default(), switching: BTreeMap::new() }
+        Self { modules: Vec::new(), config, host, running: Mutex::default(), failed: Mutex::default(), switching: BTreeMap::new() }
     }
 
     /// Add a module. Fails on a bad or repeated id, or a route prefix that is not a path.
@@ -88,7 +95,10 @@ impl Registry {
         for field in module.secret_settings() {
             self.host.add_secret(m.settings_key, field);
         }
-        module.attach(&self.host);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| module.attach(&self.host))).is_err() {
+            tracing::error!(module = m.id, "module stopped with a fault while being set up");
+            self.host.withdraw_all(m.id);
+        }
         self.switching.insert(m.id, tokio::sync::Mutex::default());
         self.modules.push(module);
         Ok(())
@@ -179,7 +189,28 @@ impl Registry {
             return Ok(());
         }
         let settings = module.clean(&self.host.settings(m.settings_key).unwrap_or_else(|| module.defaults()));
-        module.start(self.host.clone(), settings).await?;
+        self.forget_failure(m.id);
+        // On a task of its own with a limit, so a module that panics or never answers holds up no other.
+        let (starting, host) = (Arc::clone(module), self.host.clone());
+        let mut task = tokio::spawn(async move { starting.start(host, settings).await });
+        let started = match tokio::time::timeout(START_LIMIT, &mut task).await {
+            Ok(Ok(done)) => done,
+            Ok(Err(_)) => Err(AppError::new(ErrorCode::Internal).because("the module stopped with a fault while starting")),
+            Err(_) => {
+                task.abort();
+                Err(AppError::new(ErrorCode::Unavailable).because("the module took too long to start"))
+            }
+        };
+        if let Err(e) = started {
+            // Its own words about why, asked before the clean-up takes them away.
+            let said = module.health();
+            let said = if said.state == HealthState::Error || said.state == HealthState::Warn { said } else { Health::new(HealthState::Error, NOT_STARTED) };
+            if let Ok(mut failed) = self.failed.lock() {
+                failed.insert(m.id, said);
+            }
+            self.stop_and_withdraw(module).await;
+            return Err(e);
+        }
         if let Ok(mut r) = self.running.lock() {
             r.insert(m.id);
         }
@@ -187,13 +218,34 @@ impl Registry {
         Ok(())
     }
 
+    fn forget_failure(&self, id: &str) {
+        if let Ok(mut failed) = self.failed.lock() {
+            failed.remove(id);
+        }
+    }
+
+    async fn stop_and_withdraw(&self, module: &Arc<dyn Module>) {
+        let id = module.manifest().id;
+        let stopping = Arc::clone(module);
+        let mut task = tokio::spawn(async move { stopping.stop().await });
+        match tokio::time::timeout(STOP_LIMIT, &mut task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => tracing::error!(module = id, "module stopped with a fault"),
+            Err(_) => {
+                task.abort();
+                tracing::error!(module = id, "module took too long to stop");
+            }
+        }
+        // Whatever it still offers or listens for goes too: `detach` only runs when Relay stops.
+        self.host.withdraw_all(id);
+    }
+
     async fn stop_one(&self, module: &Arc<dyn Module>) {
         let id = module.manifest().id;
         let was = self.running.lock().is_ok_and(|mut r| r.remove(id));
+        self.forget_failure(id);
         if was {
-            module.stop().await;
-            // Whatever it still offers or listens for goes too: `detach` only runs when Relay stops.
-            self.host.withdraw_all(id);
+            self.stop_and_withdraw(module).await;
             tracing::info!(module = id, "module stopped");
         }
     }
@@ -244,7 +296,8 @@ impl Registry {
         if !self.enabled(module.manifest().id) {
             return Health::new(HealthState::Idle, "Off");
         }
-        let health = module.health();
+        let failed = self.failed.lock().ok().and_then(|f| f.get(module.manifest().id).map(|h| Health::owned(h.state, h.detail.to_string())));
+        let health = failed.unwrap_or_else(|| module.health());
         let mut problem = module.traffic().iter().map(|t| self.host.net().problem(t.id)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
         // A module with a port of its own that is not open (switched on after Relay started, say) looks ready and is not.
         let closed = self.host.using::<ListenerPorts>(LISTENER_PORTS).is_some_and(|ports| {

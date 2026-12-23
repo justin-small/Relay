@@ -131,9 +131,19 @@ impl SecretBox {
     fn file_key(&self, create: bool) -> Option<[u8; 32]> {
         let path = self.dir.join(KEY_FILE);
         match std::fs::read_to_string(&path) {
-            Ok(text) => if let Some(key) = b64d(text.trim()).and_then(|b| <[u8; 32]>::try_from(b).ok()) { return Some(key) } else { tracing::warn!("secret store: {} does not hold a 32-byte key", path.display()) },
+            Ok(text) => {
+                let key = b64d(text.trim()).and_then(|b| <[u8; 32]>::try_from(b).ok());
+                if key.is_none() {
+                    tracing::warn!("secret store: {} does not hold a 32-byte key; it is left as it is", path.display());
+                }
+                return key;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!("secret store: could not read {}: {e}", path.display()),
+            // A key that is there but cannot be read now must not be written over.
+            Err(e) => {
+                tracing::warn!("secret store: could not read {}: {e}", path.display());
+                return None;
+            }
         }
         if !create {
             return None;
@@ -176,10 +186,14 @@ impl SecretBox {
         }
         .map_err(|_| Unavailable("no keyring backend on this computer"))?;
         let label = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
-        if let Ok(got) = entry.get_password() {
-            if let Some(key) = b64d(&got).and_then(|b| <[u8; 32]>::try_from(b).ok()) {
+        // Only "there is no entry" makes a new key: any other failure may be a key that is there and cannot be read now.
+        match entry.get_password() {
+            Ok(got) => {
+                let key = b64d(&got).and_then(|b| <[u8; 32]>::try_from(b).ok()).ok_or(Unavailable("the keyring's entry is not a key"))?;
                 return Ok((key, label));
             }
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => return Err(Unavailable("the keyring could not be read")),
         }
         let key = new_key();
         entry.set_password(&b64e(&key)).map_err(|_| Unavailable("the keyring refused the key"))?;

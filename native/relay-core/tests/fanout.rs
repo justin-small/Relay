@@ -65,3 +65,12 @@ async fn a_reader_is_not_sent_the_same_thing_twice_in_a_row_within_the_window() 
     tokio::time::advance(window).await;
     assert!(sent.wants(&frame("b"), window), "a repeat after the window is a heartbeat");
 }
+
+#[tokio::test]
+async fn a_producer_that_panics_does_not_leave_a_dead_feed() {
+    let fanout: Arc<Fanout<u8, u32>> = Arc::default();
+    let mut rx = fanout.subscribe(1, |_| async { panic!("the producer failed") });
+    assert_eq!(next(&mut rx).await, None);
+    let mut again = fanout.subscribe(1, |out| forever(out, Gone(None)));
+    assert_eq!(next(&mut again).await, Some(7));
+}

@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use relay_core::{net::resolve_v4, Net, UdpOptions};
+use relay_core::{backoff::HEALTHY, net::resolve_v4, Net, UdpOptions};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UdpSocket; // allow-socket: the socket is made by the routed Net
@@ -358,8 +358,12 @@ impl Inner {
                         s.state.last_error.clear();
                     }
                     self.bump();
-                    wait = low;
+                    let up = Instant::now();
                     let why = self.pump(from).await;
+                    // Only a link that stayed up starts the waits over: a server that accepts and hangs up does not.
+                    if up.elapsed() >= HEALTHY {
+                        wait = low;
+                    }
                     self.fail(why);
                     self.drop_channel().await;
                 }

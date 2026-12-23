@@ -41,6 +41,7 @@ pub const US_TIMEZONES: [&str; 7] = ["America/New_York", "America/Chicago", "Ame
 
 const NOT_ALLOWED: &str = "Not allowed";
 const NOT_VALID: &str = "That request is not valid.";
+const SOURCE_UNKNOWN: &str = "Relay cannot listen for that language.";
 const ZONE: &str = "Pick a US time zone.";
 const PASSPHRASE_SHORT: &str = "The backup passphrase needs at least 10 characters.";
 const NOT_SAVED: &str = "The settings could not be saved right now. Try again in a moment.";
@@ -207,6 +208,11 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         return detail(403, NOT_ALLOWED);
     }
 
+    // Refused rather than quietly read as English, which would restart captions and report success with nothing changed.
+    if payload.get("source_language").is_some_and(|v| !v.as_str().is_some_and(relay_core::languages::is_source)) {
+        return detail(400, SOURCE_UNKNOWN);
+    }
+
     let mut updates = Map::new();
     for field in ["audio_lane", "source_language", "default_font_px", "speaking_indicator_vad", "history_lines"] {
         if let Some(v) = payload.get(field) {
@@ -224,7 +230,10 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         updates.insert("timezone".to_owned(), zone.clone());
     }
     for field in ["openai_api_key", "vercel_api_key", "elevenlabs_api_key"] {
-        if let Some(key) = key_of(payload.get(field)) {
+        // Null removes the saved key; an empty box leaves it alone.
+        if payload.get(field).is_some_and(Value::is_null) {
+            updates.insert(field.to_owned(), Value::Null);
+        } else if let Some(key) = key_of(payload.get(field)) {
             updates.insert(field.to_owned(), key);
         }
     }

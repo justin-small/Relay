@@ -448,3 +448,54 @@ async fn a_module_whose_own_port_is_not_open_says_to_restart() {
     let health = registry.describe("demo").expect("the module")["health"].to_string();
     assert!(health.contains("restart Relay"), "{health}");
 }
+
+/// Offers something, then fails to start, one way or the other.
+struct Broken {
+    panics: bool,
+}
+
+impl Module for Broken {
+    fn manifest(&self) -> &Manifest {
+        &MANIFEST
+    }
+    fn routes(&self) -> Router {
+        Router::new()
+    }
+    fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            host.provide(MANIFEST.id, "demo.offer", Arc::new(5_u32));
+            assert!(!self.panics, "start failed");
+            Err(AppError::new(ErrorCode::Unavailable))
+        })
+    }
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn a_module_that_fails_or_panics_while_starting_leaves_nothing_offered() {
+    for (name, panics) in [("fails", false), ("panics", true)] {
+        let dir = folder(name);
+        let config = Arc::new(Config::load(&dir.join("config.json")).expect("config"));
+        let host = Host::new(Shutdown::new());
+        let mut registry = Registry::new(config, host.clone());
+        registry.register(Arc::new(Broken { panics }) as _).expect("register");
+        assert!(registry.set_enabled("demo", true).await.is_err(), "{name}");
+        assert!(!registry.running("demo") && host.using::<u32>("demo.offer").is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_config_file_that_is_not_json_is_never_saved_over() {
+    let dir = folder("broken-config");
+    let path = dir.join("config.json");
+    std::fs::write(&path, r#"{"port": 1}"#).expect("write");
+    let config = Config::load(&path).expect("config");
+    std::fs::write(&path, "{ half typed").expect("write");
+    assert!(config.update(|root| {
+        root.insert("port".into(), json!(2));
+    })
+    .is_err());
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), "{ half typed");
+}

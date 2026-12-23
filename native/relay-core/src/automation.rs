@@ -113,7 +113,12 @@ pub fn clean_rule(raw: &Value, new_id: impl FnOnce() -> String) -> Result<Value,
         if !name_like(&action) {
             return Err("Choose every action.");
         }
-        actions.push(json!({"action": action, "value": text(&step["value"])}));
+        // The command's own limit, and a longer one is refused rather than sent cut short.
+        let value = step["value"].as_str().unwrap_or("").trim();
+        if value.chars().count() > crate::commands::TEXT_MAX {
+            return Err("An action's value can be at most 500 characters.");
+        }
+        actions.push(json!({"action": action, "value": value}));
     }
     let id = text(&raw["id"]);
     let id = if !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric()) { id } else { new_id() };

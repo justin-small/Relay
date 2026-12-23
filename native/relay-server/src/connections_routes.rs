@@ -205,6 +205,14 @@ impl Connections {
         Ok(rows.iter().any(|r| text::same_name(&r.get::<String, _>("name"), name) && Some(r.get::<i64, _>("id")) != except))
     }
 
+    /// The saved MQTT password's sealed text, when this computer cannot open it.
+    async fn unopened(&self, cid: i64) -> Result<Option<String>, Refused> {
+        let row = sqlx::query("select settings from connections where id = ?").bind(cid).fetch_optional(&self.pool).await?;
+        let stored: Value = row.and_then(|r| serde_json::from_str(&r.get::<String, _>("settings")).ok()).unwrap_or(Value::Null);
+        let sealed = stored["mqtt"]["password"].as_str().unwrap_or("");
+        Ok((!sealed.is_empty() && self.settings.secretbox().unseal(sealed, MQTT_SEAL).is_none()).then(|| sealed.to_owned()))
+    }
+
     /// Save a new connection (`cid` None) or change one.
     async fn save(&self, raw: &Value, cid: Option<i64>) -> Result<Value, Refused> {
         let kept = match cid {
@@ -215,7 +223,17 @@ impl Connections {
             None => None,
         };
         let new = clean(raw, &self.classes(), kept.as_deref())?;
-        let packed = self.pack(&new.settings)?;
+        let mut packed = self.pack(&new.settings)?;
+        // A password this computer cannot open reads as empty: a change that gives no new one keeps the sealed text.
+        if let (Some(cid), Settings::Mqtt(m)) = (cid, &new.settings) {
+            if m.password.is_empty() && raw["mqtt"].get("password").is_none() {
+                if let Some(sealed) = self.unopened(cid).await? {
+                    let mut stored: Value = serde_json::from_str(&packed).unwrap_or_else(|_| json!({}));
+                    stored["mqtt"]["password"] = json!(sealed);
+                    packed = sorted(&stored).to_string();
+                }
+            }
+        }
         // Taking the write lock first keeps two operators from both passing the name check.
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if cid.is_none() && sqlx::query("select count(*) n from connections").fetch_one(&mut *tx).await?.get::<i64, _>("n") >= MAX_CONNECTIONS {

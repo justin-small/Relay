@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use relay_core::Net;
+use relay_core::{backoff::HEALTHY, Net};
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use serde_json::{json, Map, Value};
@@ -607,12 +607,14 @@ impl Inner {
         let (inbox, _delivering) = Inbox::open();
         loop {
             self.lock().state.attempts += 1;
+            let began = Instant::now();
             if let Err(e) = self.session(&inbox).await {
                 let mut s = self.lock();
                 s.state.last_error = e.0;
                 s.state.last_error_at = epoch();
             }
-            if self.drop_session().await {
+            // Only a session that stayed up starts the waits over: a broker that accepts and hangs up does not.
+            if self.drop_session().await && began.elapsed() >= HEALTHY {
                 wait = low;
             }
             tokio::time::sleep(wait).await; // allow-sleep: the pause before the next try

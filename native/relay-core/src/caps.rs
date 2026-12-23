@@ -4,8 +4,8 @@
 //! * [`PLAN`] ([`PlanCap`]): today's followed plan, provided by Planning Center while it is on.
 //! * [`PANELS`] ([`PanelDirectory`]): what a panel's press needs of the panel registry, provided by the server while it owns the panels.
 //! * [`SIGNAGE_CONTENT`] ([`SignageContent`]): signage's media library and playlists, provided by signage while it is on.
-//! * [`DIRECTORY`] ([`Directory`]) and [`CHANNELS`] ([`ChannelCatalog`]): teams, positions and audio channels by ref. Neither has a Rust
-//!   implementation yet, so a module that asks gets `None` and keeps what was typed, as Python does while the directory is empty.
+//! * [`DIRECTORY`] ([`Directory`]) and [`CHANNELS`] ([`ChannelCatalog`]): teams, positions and audio channels by ref. A module that
+//!   asks while nothing provides one gets `None` and keeps what was typed.
 
 use std::collections::HashMap;
 use std::sync::Arc;
