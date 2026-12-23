@@ -29,6 +29,10 @@
 /* The page scripts and viewer.css still say --line, --dim and --accent: they follow the tokens. */
 html[data-preset][data-theme]{--line:var(--border);--dim:var(--muted);--accent:var(--primary);--btn-bg:var(--card);--btn-active:var(--hover);--card-bg:var(--card);
   --inset:color-mix(in srgb,var(--fg) 4%,var(--card))}
+/* In dark mode a menu or dialog is lifted by a lighter surface, not a shadow. Light keeps the card. */
+html{--surface-menu:var(--card);--surface-dialog:var(--card);--edge-lift:0 0 #0000}
+html[data-theme=dark]{--surface-menu:color-mix(in oklab,var(--card),#fff 3%);--surface-dialog:color-mix(in oklab,var(--card),#fff 5%);
+  --edge-lift:inset 0 1px 0 #ffffff0f}
 /* A rack unit on the Racks page (#706), and the two cable label sheets (#825): sizes of the printed stock. */
 :root{--rk-u:28px;--rk-port:12px;
   --nk-5160-w:2.625in;--nk-5160-h:1in;--nk-5160-gap:0.125in;--nk-5160-top:0.5in;--nk-5160-left:0.1875in;

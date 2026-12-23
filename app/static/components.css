@@ -15,6 +15,11 @@ button,.btn,.btnlink{display:inline-block;min-height:var(--ctl-h);padding:6px 13
   font:inherit;font-size:var(--fs-base);line-height:20px;font-weight:500;border-radius:var(--r-ctl);border:1px solid var(--border);
   background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none;
   transition:background-color .15s,color .15s,border-color .15s,transform .1s}
+/* Fast clicks on a control must not highlight its label or what sits beside it. */
+button,.btn,.btnlink,summary,.switch{-webkit-user-select:none;user-select:none}
+/* Trim the font's own space above and below a button's label, so its padding is what shows and the label sits centred.
+   Buttons only: they centre their content at any height, a .btn link does not. */
+button:not(.link,.sort){text-box:trim-both cap alphabetic}
 button:hover,.btn:hover,.btnlink:hover{background:var(--hover);color:var(--hover-fg)}
 button:active{transform:translateY(1px)}
 /* Primary: the preset's colour, ringed in the text colour so it reads on every preset (Justin, #463 option B). */
@@ -69,6 +74,8 @@ small{font-size:var(--fs-xs)}
 code,kbd{font-family:var(--mono)}
 
 /* ---------- badges and pills ---------- */
+/* Digits of one width, so counts and timers do not shift as they change. */
+table,.badge,.pill,.spill,.count{font-variant-numeric:tabular-nums}
 .badge{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:var(--r-pill);padding:1px 9px;font-size:var(--fs-xs);font-weight:600}
 .badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 35%,transparent)}
 .badge.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 35%,transparent)}
@@ -182,20 +189,20 @@ th[aria-sort=ascending] .sort,th[aria-sort=descending] .sort{color:var(--fg);fon
 /* ---------- shared port, channel and route pickers (#546), built by relay-ui.js ---------- */
 .pk-btn{display:flex;align-items:center;gap:var(--sp-2);width:100%;text-align:left}
 .pk-val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-dialog.ask{width:min(420px,calc(100vw - var(--sp-4)));background:var(--card);color:var(--fg);border:1px solid var(--border);
-  border-radius:var(--r);box-shadow:var(--shadow-pop);padding:var(--sp-4)}
+dialog.ask{width:min(420px,calc(100vw - var(--sp-4)));background:var(--surface-dialog);color:var(--fg);border:1px solid var(--border);
+  border-radius:var(--r);box-shadow:var(--shadow-pop),var(--edge-lift);padding:var(--sp-4);overscroll-behavior:contain}
 dialog.ask::backdrop{background:var(--scrim)}
 dialog.ask input{width:100%}
 dialog.ask p{white-space:pre-line;overflow-wrap:anywhere}
 .pk-veil{position:fixed;inset:0;background:var(--scrim);z-index:30}
-.pk-drawer{position:fixed;top:0;right:0;bottom:0;width:min(640px,100vw);z-index:31;background:var(--card);border-left:1px solid var(--border);
-  box-shadow:var(--shadow-pop);display:flex;flex-direction:column;padding:var(--sp-4);gap:var(--sp-3)}
+.pk-drawer{position:fixed;top:0;right:0;bottom:0;width:min(640px,100vw);z-index:31;background:var(--surface-dialog);border-left:1px solid var(--border);
+  box-shadow:var(--shadow-pop),var(--edge-lift);display:flex;flex-direction:column;padding:var(--sp-4);gap:var(--sp-3)}
 .pk-veil[hidden],.pk-drawer[hidden]{display:none}
 .pk-dh{display:flex;justify-content:space-between;align-items:center;font-size:var(--fs-lg)}
 .pk-tools{display:flex;gap:var(--sp-2);flex-wrap:wrap}.pk-tools input{flex:1 1 160px}
 .pk-tools .seg{max-width:100%;overflow-x:auto}
 .pk-split{flex:1;min-height:0;display:grid;grid-template-columns:200px 1fr;gap:var(--sp-3)}
-.pk-side,.pk-body{overflow:auto;display:flex;flex-direction:column;gap:2px}
+.pk-side,.pk-body{overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:2px}
 .pk-side{border-right:1px solid var(--border);padding-right:var(--sp-2)}
 .pk-gb,.pk-row{display:flex;align-items:center;gap:var(--sp-2);width:100%;text-align:left;border-color:transparent;background:none}
 .pk-gb{justify-content:space-between;min-height:var(--ctl-h-sm);padding:3px 8px;font-size:var(--fs-md)}
@@ -244,9 +251,22 @@ dialog.ask p{white-space:pre-line;overflow-wrap:anywhere}
 
 /* Device illustrations are reference material, separate from live controls. */
 .device-art{display:block;width:100%;height:auto;max-height:calc(var(--ctl-h)*5);object-fit:contain;margin:var(--sp-3) auto}
+/* Each card takes two of the gallery's rows, so pictures and names line up across a row whatever their length. */
 .device-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--sbw)),1fr));gap:var(--sp-3);margin-block:var(--sp-4)}
-.device-gallery a{display:grid;grid-template-rows:auto 1fr;gap:var(--sp-3);min-width:0;padding:var(--sp-4);background:var(--bg);border:thin solid var(--border);border-radius:var(--r);color:var(--fg);text-decoration:none;overflow-wrap:anywhere}
-.device-gallery a:is(:hover,:focus-visible){border-color:var(--muted);background:var(--hover)}
-.device-gallery .device-art{height:calc(var(--ctl-h)*3);margin:0}
-.device-gallery span{align-self:end;font-size:var(--fs-md);font-weight:600}
+@scope (.device-gallery){
+  :scope a{display:grid;grid-row:span 2;grid-template-rows:subgrid;gap:var(--sp-3);min-width:0;padding:var(--sp-4);background:var(--bg);border:thin solid var(--border);border-radius:var(--r);color:var(--fg);text-decoration:none;overflow-wrap:anywhere}
+  :scope a:is(:hover,:focus-visible){border-color:var(--muted);background:var(--hover)}
+  :scope .device-art{height:calc(var(--ctl-h)*3);margin:0}
+  :scope span{align-self:end;font-size:var(--fs-md);font-weight:600}
+}
 td>.device-art{width:calc(var(--ctl-h)*3);max-width:100%;height:var(--ctl-h);object-position:left;margin:var(--sp-1) 0 0}
+
+/* A dialog or drawer eases in from where it was opened, with no script. */
+@media(prefers-reduced-motion:no-preference){
+  dialog.ask,.pk-drawer,.pk-veil{transition:opacity .15s ease-out,translate .15s ease-out}
+  @starting-style{
+    dialog.ask[open]{opacity:0;translate:0 var(--sp-2)}
+    .pk-drawer{opacity:0;translate:var(--sp-4) 0}
+    .pk-veil{opacity:0}
+  }
+}

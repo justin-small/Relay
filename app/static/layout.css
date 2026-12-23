@@ -69,7 +69,7 @@
 .rl-top .rl-mini{top:auto;bottom:-44px}
 .rl-pal{position:absolute;top:0;right:0;bottom:0;z-index:9;width:0;overflow:hidden;transition:width .2s ease-out;background:color-mix(in srgb,var(--rl-card) 94%,transparent);backdrop-filter:blur(6px);border-left:1px solid var(--rl-line)}
 .rl-pal.rl-open{width:min(280px,80vw)}
-.rl-palin{width:min(280px,80vw);height:100%;overflow:auto;padding:10px;box-sizing:border-box}
+.rl-palin{width:min(280px,80vw);height:100%;overflow:auto;overscroll-behavior:contain;padding:10px;box-sizing:border-box}
 .rl-editing:not(.rl-inline) .rl-stage{padding-right:min(292px,82vw)}
 .rl-inline .rl-body{display:grid;grid-template-columns:minmax(0,1fr) 240px}
 .rl-inline .rl-pal{position:static;width:auto}

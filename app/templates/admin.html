@@ -23,7 +23,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% macro sub(id, title) %}<li><a href="#{{ id }}" data-page="{{ id }}"><span class="nl">{{ title }}</span></a></li>{% endmacro %}
 <div class="app">
 <aside id="aside"><div class="sbin">
-  <div class="sbhead"><h1 class="brand"><span class="lk">{% include "_lockup.svg" %}</span><span class="mk">{% include "_mark.svg" %}</span></h1></div>
+  <div class="sbhead"><h1 class="brand" translate="no"><span class="lk">{% include "_lockup.svg" %}</span><span class="mk">{% include "_mark.svg" %}</span></h1></div>
   <nav id="nav" class="nav sbscroll" aria-label="Settings areas">
     {% if 'session.control' in perms %}<div class="qc"><button type="button" class="go" id="goBtn" data-tip="Start stream"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3l8 5-8 5z"/></svg><span class="nl">Start stream</span></button>{% if 'alerts.view' in perms %}<a class="inb" href="#alerts" data-tip="Alerts" aria-label="Alerts"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14h3"/></svg></a>{% endif %}</div>{% endif %}
     {% if 'session.view' in perms or 'audio.manage' in perms or 'targets.manage' in perms or 'blocklist.manage' in perms or 'overlays.view' in perms or 'recordings.view' in perms %}

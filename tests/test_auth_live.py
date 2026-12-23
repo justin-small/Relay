@@ -184,7 +184,7 @@ with Live() as relay:
             if role == "member":
                 check("member: /admin sends it to its home page", r.status_code == 303 and r.headers["location"] == "/home", r.status_code)
             else:
-                check(f"{role}: the admin page opens", r.status_code == 200 and '<h1 class="brand">' in r.text, r.status_code)
+                check(f"{role}: the admin page opens", r.status_code == 200 and '<h1 class="brand"' in r.text, r.status_code)
 
     with section("pages and config fields, by role"):
         eq("/admin/flash signed out: the sign-in form", 'action="/admin/login"' in relay.anonymous().get("/admin/flash").text, True)
