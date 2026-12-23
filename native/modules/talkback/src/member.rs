@@ -46,7 +46,10 @@ pub(crate) async fn follow(service: &Arc<Service>, user: i64, lane: &str, header
     if lane.is_empty() || !service.shared.host.user_can(user, PERMISSION).await {
         return detail(404, feed::NO_LANE);
     }
-    let reader = Reader::Member { user, mark, changes, looked: Instant::now() };
+    let mut asked = Request::new(axum::body::Body::empty());
+    asked.headers_mut().clone_from(headers);
+    let session = service.shared.host.session(&asked.into_parts().0).await.map(|(_, key)| key);
+    let reader = Reader::Member { user, session, mark, changes, looked: Instant::now() };
     feed::serve(service, &service.lanes_of(user), Some(lane), headers, reader)
 }
 
@@ -71,7 +74,8 @@ async fn stream(State(c): State<Ctx>, req: Request) -> Response {
         Err(r) => return r,
     };
     let wanted = parts.uri.query().unwrap_or("").split('&').find_map(|p| p.strip_prefix("lane="));
-    let reader = Reader::Member { user: who.id, mark: before.mark(who.id), changes, looked: Instant::now() };
+    let session = c.host.session(&parts).await.map(|(_, key)| key);
+    let reader = Reader::Member { user: who.id, session, mark: before.mark(who.id), changes, looked: Instant::now() };
     feed::serve(&c.service, &c.service.lanes_of(who.id), wanted, &parts.headers, reader)
 }
 

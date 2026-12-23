@@ -6,7 +6,7 @@
   let ws = null, pc = null, mic = null, players = [], blocked = false, iceErrors = [], channels = [], seq = 0, beat = 0, wantOpen = false, retry = 0, pending = {};
   // Audio: whether it was connected (so it comes back by itself), one build at a time, and what the last build asked for.
   let wantAudio = false, building = false, again = false, built = "", failures = 0, rebuild = 0, reconnect = 0;
-  let pressed = false, results = {};
+  let pressed = false, results = {}, pinger = 0;
   // Talk waits for Relay to say the microphone is in the rooms; `micRefused` leaves listening on by itself.
   let talkReady = false, micRefused = false, talkFails = 0;
   const say = (t, bad) => { $("msg").textContent = t || ""; $("msg").className = bad ? "bad" : ""; };
@@ -59,6 +59,8 @@
     sock.onopen = () => send({ type: "hello", credential: cred });
     sock.onmessage = (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      // Relay drops a socket that says nothing, so a phone with nothing to say pings.
+      if (m.type === "welcome") { clearInterval(pinger); pinger = setInterval(() => send({ type: "ping" }), 25000); }
       if (m.type === "welcome") { retry = 0; channels = m.channels || []; if (m.credential) put(KEY, m.credential);
         $("prod").textContent = m.production || "Remote crew"; draw(); show(true);
         if (wantAudio) build(); else say("Connected. Choose channels, then Connect audio."); }
@@ -73,7 +75,7 @@
     };
     sock.onclose = (ev) => {
       if (ws !== sock) return;
-      ws = null; clearTimeout(rebuild); teardown();
+      ws = null; clearTimeout(rebuild); clearInterval(pinger); teardown();
       if (pending.abort) pending.abort(new Error("Disconnected."));
       if (ev.code === 4401 || ev.code === 4403) { wantAudio = false; put(KEY, ""); show(false); return say("Sign in again.", true); }
       if (ev.code === 4409) { wantOpen = false; return say("The intercom is open in another tab. Reload to use it here.", true); }

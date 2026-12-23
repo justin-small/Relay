@@ -65,7 +65,9 @@
   }
 
   function fail(e) {
-    const box = $('icErr') || $('icPhonesErr');
+    // Both pages have a box: write to the one the operator is looking at.
+    const phones = $('icPhonesErr');
+    const box = phones && !phones.closest('.page').hidden ? phones : $('icErr') || phones;
     if (!box) return;
     box.textContent = e.message;
     box.hidden = false;
@@ -82,6 +84,7 @@
   const MODES = { preempt: 'Pre-empt', party: 'Party line', queue: 'One at a time' };
   let editing = null;      // the channel being edited: { id, version, members: [...] }
   let people = [];
+  let labelDirty = false;  // typed or filled in, and not saved yet
 
   function cell(text) { const td = document.createElement('td'); td.textContent = text; return td; }
 
@@ -130,7 +133,7 @@
     try { renderChannels((await api('/api/admin/intercom/channels')).channels); } catch (e) { /* as above */ }
     try {
       const p = await api('/api/admin/intercom/production');
-      if (document.activeElement !== $('icLabel')) $('icLabel').value = p.label;
+      if (!labelDirty && document.activeElement !== $('icLabel')) $('icLabel').value = p.label;
       $('icLabelPlan').hidden = !p.plan_available;
     } catch (e) { /* as above */ }
   }
@@ -294,12 +297,17 @@
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ label: $('icLabel').value })
       });
       $('icLabel').value = r.label;
+      labelDirty = false;
     } catch (e) { fail(e); }
   });
 
   $('icLabelPlan').addEventListener('click', async function () {
-    try { $('icLabel').value = (await api('/api/admin/intercom/production/plan')).label; } catch (e) { fail(e); }
+    try {
+      $('icLabel').value = (await api('/api/admin/intercom/production/plan')).label;
+      labelDirty = true;
+    } catch (e) { fail(e); }
   });
+  $('icLabel').addEventListener('input', function () { labelDirty = true; });
 
   async function refresh() {
     try { render(await api('/api/admin/intercom')); } catch (e) { /* the admin page reports lost sessions */ }

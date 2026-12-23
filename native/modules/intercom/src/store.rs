@@ -113,14 +113,16 @@ pub async fn log_event(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, kind: &str,
     Ok(())
 }
 
-/// The log from `since` (UTC ISO) on, newest first, with the names the page and the export show.
-pub async fn events_since(pool: &SqlitePool, since: &str, limit: i64) -> Result<Vec<Value>> {
+/// The log from `since` (UTC ISO) on, newest first, with the names the page and the export show. `kind` is the start of
+/// the kinds wanted (empty for all), matched before `limit` cuts the list.
+pub async fn events_since(pool: &SqlitePool, since: &str, kind: &str, limit: i64) -> Result<Vec<Value>> {
     let rows = sqlx::query(
         "select e.at, e.kind, e.detail, u.name as user, d.name as device, c.name as channel, a.name as actor from intercom_events e \
          left join users u on u.id = e.user_id left join intercom_devices d on d.id = e.device_id left join intercom_channels c on c.id = e.channel_id \
-         left join users a on a.id = e.actor_id where e.at >= ? order by e.id desc limit ?",
+         left join users a on a.id = e.actor_id where e.at >= ?1 and substr(e.kind, 1, length(?2)) = ?2 order by e.id desc limit ?3",
     )
     .bind(since)
+    .bind(kind)
     .bind(limit.clamp(1, 50000))
     .fetch_all(pool)
     .await?;
@@ -133,6 +135,12 @@ pub async fn events_since(pool: &SqlitePool, since: &str, limit: i64) -> Result<
                    "actor": r.get::<Option<String>, _>("actor").unwrap_or_default(), "detail": detail})
         })
         .collect())
+}
+
+/// Close the sessions still open from a run that ended without closing them.
+pub async fn close_stale_sessions(pool: &SqlitePool) -> Result<()> {
+    sqlx::query(sqlx::AssertSqlSafe(format!("update intercom_sessions set ended_at = {NOW}, end_reason = 'restart' where ended_at is null"))).execute(pool).await?;
+    Ok(())
 }
 
 /// Delete log rows older than `days`. Returns how many went.

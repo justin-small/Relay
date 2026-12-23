@@ -45,6 +45,7 @@ async function open(t, stored = { [CRED]: "c".repeat(43) }) {
 }
 async function welcome(p, extra = {}) {
   p.socket().hear({ type: "welcome", channels: [{ ...channel }], activity: {}, production: "", ...extra });
+  p.socket().hear({ type: "pong" });   // the page pings as it is welcomed
   await settle();
 }
 const tokens = (p) => p.socket().sent.filter((m) => m.type === "token").length;
@@ -178,6 +179,18 @@ describe("joining a channel", () => {
     await welcome(p);
     assert.equal(p.sockets.length, 2);
     assert.equal(tokens(p), 1);
+  });
+});
+
+describe("a link that dies without closing", () => {
+  it("is taken for dead 8 s after a ping nothing answers, and reconnected", async (t) => {
+    const p = await joined(t);
+    t.mock.timers.tick(25000);           // the next ping
+    t.mock.timers.tick(8000);
+    assert.equal(p.$("icLocal").textContent, "Local: offline");
+    t.mock.timers.tick(1000);
+    await settle();
+    assert.equal(p.sockets.length, 2);
   });
 });
 

@@ -89,6 +89,14 @@ fn the_same_person_is_matched_and_two_people_are_not() {
 }
 
 #[test]
+fn a_damaged_model_is_reported_in_a_fixed_sentence() {
+    let path = std::env::temp_dir().join(format!("relay-voice-damaged-{}.onnx", std::process::id()));
+    std::fs::write(&path, b"not a model").expect("write");
+    assert_eq!(Model::load(&path).expect_err("damaged"), "The voice model could not be read. Download it again.");
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
 fn speech_too_short_makes_no_print() {
     let m = model();
     assert!(m.embed(&clip("1272_0.flac")[..16_000]).is_none());

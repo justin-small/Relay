@@ -11,6 +11,7 @@ use common::{with_live_fake, Fake, Rig};
 use futures_util::{SinkExt, StreamExt};
 use relay_core::Module;
 use relay_module_intercom::livekit::{identity, room_name};
+use relay_module_intercom::Intercom;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -327,6 +328,103 @@ async fn signing_a_phone_out_hangs_up_on_it_and_takes_it_out_of_the_room() {
     let mut again = s.connect().await;
     say(&mut again, json!({"type": "hello", "credential": s.ada.1})).await;
     assert_eq!(closed_with(&mut again).await, 4403, "dead, and the phone is told it was signed out so it does not sign itself in again");
+}
+
+#[tokio::test]
+async fn an_account_signed_out_everywhere_is_taken_out_of_the_room_too() {
+    let s = site().await;
+    let (mut ws, _) = s.phone(&s.ada).await;
+    s.joined(1, s.ada.0, false);
+    s.rig.host.announce(relay_core::caps::USER_SIGNED_OUT, "1");
+    assert_eq!(closed_with(&mut ws).await, 4403);
+    eventually("out of the room", || s.fake.participant(&s.room, &identity(1, s.ada.0)).is_none()).await;
+}
+
+#[tokio::test]
+async fn an_account_that_lost_the_permission_is_hung_up_on_and_not_let_back() {
+    let s = site().await;
+    let (mut ws, _) = s.phone(&s.ada).await;
+    s.rig.barred.lock().unwrap().insert(1);
+    // Seen on the watchdog's next pass, which may be a few seconds off.
+    let code = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(frame))) => break frame.map_or(1005, |f| u16::from(f.code)),
+                Some(Ok(_)) => {}
+                _ => break 1006,
+            }
+        }
+    })
+    .await
+    .expect("hung up");
+    assert_eq!(code, 4403);
+    let mut again = s.connect().await;
+    say(&mut again, json!({"type": "hello", "credential": s.ada.1})).await;
+    assert_eq!(closed_with(&mut again).await, 4403);
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_channels_never_tells_a_phone_it_has_none() {
+    let s = site().await;
+    let (mut ws, _) = s.phone(&s.ada).await;
+    sqlx::query("alter table intercom_user_choices rename to intercom_unreadable").execute(&s.rig.pool).await.unwrap();
+
+    let (code, _) = s.rig.admin(Method::PUT, "/api/admin/intercom/production", Some(json!({"label": "Sunday"}))).await;
+    assert_eq!(code, 200);
+    say(&mut ws, json!({"type": "ping"})).await;
+    loop {
+        match next(&mut ws).await {
+            Got::Json(v) if v["type"] == "pong" => break,
+            Got::Json(v) => assert_ne!(v["type"], "config", "{v}"),
+            other => panic!("closed: {other:?}"),
+        }
+    }
+    let mut new = s.connect().await;
+    say(&mut new, json!({"type": "hello", "credential": s.ben.1})).await;
+    assert_eq!(closed_with(&mut new).await, 1013, "try again, not a welcome with nothing in it");
+}
+
+#[tokio::test]
+async fn a_session_left_open_by_a_crash_is_closed_at_the_next_start() {
+    let s = site().await;
+    let (_ws, _) = s.phone(&s.ada).await;
+    let open = "select count(*) from intercom_sessions where ended_at is null";
+    assert_eq!(sqlx::query_scalar::<_, i64>(open).fetch_one(&s.rig.pool).await.unwrap(), 1);
+    // A second start on the same database, with the first never stopped, is what follows a crash.
+    let folder = common::folder();
+    let module = Intercom::new().with_signal_port(1).with_key_folder(folder.clone());
+    let again = common::rig_on(s.rig.pool.clone(), module, folder).await;
+    assert_eq!(sqlx::query_scalar::<_, i64>(open).fetch_one(&again.pool).await.unwrap(), 0);
+    let why: String = sqlx::query_scalar("select end_reason from intercom_sessions").fetch_one(&again.pool).await.unwrap();
+    assert_eq!(why, "restart");
+}
+
+#[tokio::test]
+async fn a_quiet_phone_that_pings_is_kept_and_a_silent_one_is_dropped() {
+    let folder = common::folder();
+    let limit = Duration::from_millis(600);
+    let module = Intercom::new().with_signal_port(1).with_key_folder(folder.clone()).with_idle_limit(limit);
+    let rig = common::rig_on(common::pool().await, module, folder).await;
+    rig.channel("Main", "party", 4, &[(1, true, true, 1), (2, false, true, 5)]).await;
+    let (ada, ben) = (rig.phone(1).await, rig.phone(2).await);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/intercom/ws", listener.local_addr().unwrap());
+    let router = rig.module.routes();
+    tokio::spawn(async move { axum::serve(listener, router).await.ok() });
+    let mut sockets = Vec::new();
+    for credential in [&ada.1, &ben.1] {
+        let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+        say(&mut ws, json!({"type": "hello", "credential": credential})).await;
+        assert!(until(&mut ws, "welcome").await.is_ok());
+        sockets.push(ws);
+    }
+    let (mut quiet, mut silent) = (sockets.remove(0), sockets.remove(0));
+    for _ in 0..8 {
+        tokio::time::sleep(limit / 4).await; // allow-sleep: the phone stays on for twice the limit, pinging
+        say(&mut quiet, json!({"type": "ping"})).await;
+        assert!(until(&mut quiet, "pong").await.is_ok(), "still on");
+    }
+    closed_with(&mut silent).await;
 }
 
 #[tokio::test]

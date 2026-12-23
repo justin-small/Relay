@@ -93,6 +93,9 @@ impl Authorizer for Board {
             (!self.off.lock().unwrap().contains(&id)).then(|| relay_core::access::Caller { id, permissions, ..Default::default() })
         })
     }
+    fn session<'a>(&'a self, r: &'a Parts) -> BoxFuture<'a, Option<(i64, String)>> {
+        Box::pin(async move { Some((self.caller(r).await?.id, r.headers.get("x-session")?.to_str().ok()?.to_owned())) })
+    }
     fn user_can<'a>(&'a self, id: i64, _permission: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move { !self.off.lock().unwrap().contains(&id) })
     }
@@ -120,6 +123,10 @@ struct FakeSession {
     bus_lane: usize,
     /// The session's connection has failed.
     failed: AtomicBool,
+    /// A state other than connected and failed: connecting, or reconnecting.
+    phase: Mutex<Option<&'static str>>,
+    /// It has given up and will not try again.
+    fatal: AtomicBool,
 }
 
 impl FakeSession {
@@ -143,10 +150,13 @@ impl FakeSession {
 impl Session for FakeSession {
     fn health(&self) -> Value {
         let s = *self.audio_s.lock().unwrap();
-        json!({"name": "talkback", "state": "connected", "reconnects": self.reconnects.load(Ordering::SeqCst), "audio_s": s, "price_per_hour": 3600.0, "cost_usd": s})
+        json!({"name": "talkback", "state": "connected", "reconnects": self.reconnects.load(Ordering::SeqCst), "audio_s": s, "price_per_hour": 3600.0, "cost_usd": s, "fatal": self.fatal.load(Ordering::SeqCst)})
     }
     fn state(&self) -> (&'static str, Option<String>) {
-        if self.failed.load(Ordering::SeqCst) { ("error", Some("The transcription socket dropped.".to_owned())) } else { ("connected", None) }
+        if self.failed.load(Ordering::SeqCst) {
+            return ("error", Some("The transcription socket dropped.".to_owned()));
+        }
+        (self.phase.lock().unwrap().unwrap_or("connected"), None)
     }
     fn audio(&self) -> Value {
         json!({"running": !self.stopped.load(Ordering::SeqCst), "device": "Lane", "rms_dbfs": -20.0})
@@ -231,6 +241,8 @@ impl Transcription for Service {
                 stopped: AtomicBool::new(false),
                 bus_lane: request.lane,
                 failed: AtomicBool::new(false),
+                phase: Mutex::new(None),
+                fatal: AtomicBool::new(false),
             });
             self.sessions.lock().unwrap().push(Arc::clone(&s));
             Ok(s as Arc<dyn Session>)
@@ -308,6 +320,114 @@ async fn a_panel_talks_into_a_lane() {
     assert_eq!(r.service.fed.load(Ordering::SeqCst).min(9600), 9600, "both chunks were heard");
     wait_until(|| r.service.last().stopped.load(Ordering::SeqCst)).await;
     assert_eq!(send(PANEL_KEY, "a", 0, false).await, StatusCode::CONFLICT, "a press cannot be played again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panel_is_told_when_its_words_are_not_being_heard() {
+    let r = rig();
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(Panels))));
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    r.start_module().await;
+    let app = r.module.routes();
+    let send = |seq: u64| {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/talkback/_panel/talk")
+            .header("x-panel", PANEL)
+            .header("x-talk-key", PANEL_KEY)
+            .header("x-talk-id", "c".repeat(32))
+            .header("x-talk-seq", seq)
+            .header("x-talk-lane", "talkback");
+        let app = app.clone();
+        async move { app.oneshot(req.body(Body::from(vec![0; 4800])).unwrap()).await.unwrap().status() }
+    };
+    assert_eq!(send(0).await, StatusCode::OK);
+    r.service.last().failed.store(true, Ordering::SeqCst);
+    assert_eq!(send(1).await, StatusCode::CONFLICT);
+    wait_until(|| r.service.last().stopped.load(Ordering::SeqCst)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_let_go_while_the_session_is_still_connecting_keeps_its_words() {
+    let r = rig();
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(Panels))));
+    r.settings(json!({"lane": 3, "backend": "tbfake"}));
+    r.start_module().await;
+    let app = r.module.routes();
+    let send = |seq: u64, end: bool| {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/talkback/_panel/talk")
+            .header("x-panel", PANEL)
+            .header("x-talk-key", PANEL_KEY)
+            .header("x-talk-id", "d".repeat(32))
+            .header("x-talk-seq", seq)
+            .header("x-talk-lane", "talkback");
+        if end {
+            req = req.header("x-talk-end", "1");
+        }
+        let app = app.clone();
+        async move { app.oneshot(req.body(Body::from(vec![0; 4800])).unwrap()).await.unwrap().status() }
+    };
+    assert_eq!(send(0, false).await, StatusCode::OK);
+    let session = r.service.last();
+    *session.phase.lock().unwrap() = Some("connecting");
+    assert_eq!(send(1, true).await, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await; // allow-sleep: shows the session is not stopped while it connects
+    assert!(!session.stopped.load(Ordering::SeqCst), "kept open for the words waiting on it");
+    assert!(r.service.fed.load(Ordering::SeqCst) >= 9600, "both chunks were handed over");
+    *session.phase.lock().unwrap() = None;
+    wait_until(|| session.stopped.load(Ordering::SeqCst)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_lane_whose_session_gave_up_is_started_again_every_two_minutes() {
+    let s = scheduled(0, 0, false);
+    s.set(vec![service_window(T0, T0 + 3600, "Sunday Service")]);
+    s.at(T0).await;
+    let give_up = || {
+        let session = s.rig.service.last();
+        session.failed.store(true, Ordering::SeqCst);
+        session.fatal.store(true, Ordering::SeqCst);
+    };
+    give_up();
+    s.at(T0 + 5).await;
+    assert_eq!((s.sessions(), s.running()), (2, true), "started again");
+    give_up();
+    s.at(T0 + 60).await;
+    assert_eq!(s.sessions(), 2, "not again so soon");
+    s.at(T0 + 125).await;
+    assert_eq!(s.sessions(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_is_told_while_the_session_is_reconnecting() {
+    let (r, addr) = feed_rig().await;
+    let mut v = Viewer::open(addr, "", None).await;
+    v.through("state").await;
+    *r.service.last().phase.lock().unwrap() = Some("reconnecting");
+    assert_eq!(v.through("state").await.pop().unwrap()["listening"], json!(false));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_a_browser_out_closes_its_open_stream_and_leaves_the_others() {
+    let r = three_lanes().await;
+    assert_eq!(put_members(&r, "camera", &[1]).await, StatusCode::OK);
+    let addr = serve_routes(&r).await;
+    let open = |session: &'static str| async move {
+        let headers = format!("x-user: 1\r\nx-session: {session}\r\nConnection: close\r\n");
+        Viewer::get(addr, "/talkback/member/stream?lane=camera", &headers).await
+    };
+    let (mut shared, mut phone) = (open("shared").await, open("phone").await);
+    assert_eq!((shared.status, phone.status), (200, 200));
+    shared.through("state").await;
+    phone.through("state").await;
+    r.host.announce(relay_core::caps::SESSION_ENDED, "shared");
+    tokio::time::timeout(std::time::Duration::from_secs(3), async { while shared.next().await.is_some() {} }).await.expect("closed");
+    r.service.on(4).say("Still going");
+    assert_eq!(phone.through("line").await.pop().unwrap()["text"], "Still going");
+    r.module.stop().await;
 }
 
 async fn wait_until(mut done: impl FnMut() -> bool) {

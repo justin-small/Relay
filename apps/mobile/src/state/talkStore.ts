@@ -281,9 +281,10 @@ export const useTalkStore = create<TalkState>((set, get) => {
         if (data.credential) void SecureStore.setItemAsync(CREDENTIAL, data.credential);
         set({ status: "online", channels: data.channels ?? [], activity: data.activity ?? {}, note: null });
         clearInterval(pinger);
-        // The outside engine connects its own audio after this, and needs no ping.
-        if (remote) break;
+        // Relay drops a socket that says nothing, inside or out.
         pinger = setInterval(() => send({ type: "ping" }), 25_000);
+        // The outside engine connects its own audio after this.
+        if (remote) break;
         syncRooms();
         break;
       case "config":

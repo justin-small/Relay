@@ -32,6 +32,8 @@ use crate::settings::LaneSettings;
 
 /// How often the schedule is read.
 pub const TICK: Duration = Duration::from_secs(5);
+/// How often a lane whose session gave up is tried again: a refused key stays refused until somebody changes it.
+const RETRY_S: i64 = 120;
 /// How far ahead services are read, for the next start shown on the panel.
 const LOOKAHEAD_S: i64 = 12 * 3600;
 
@@ -95,6 +97,8 @@ pub struct Memory {
     pub was_active: bool,
     /// The lane was already listening when this stretch opened, so the operator started it and the schedule leaves it alone.
     pub manual: bool,
+    /// When a lane whose session had given up was last started again.
+    pub retried: Option<i64>,
 }
 
 /// What to do with a lane now.
@@ -224,7 +228,25 @@ impl Service {
             };
             let windows = (cap.0)(now - e.stop_min * 60 - 60, now + LOOKAHEAD_S);
             let all = spans(&windows, e.lead_min, e.stop_min);
-            let running = lane.running();
+            let mut running = lane.running();
+            // A lane the schedule holds whose session gave up (a refused key, say) is started again, at most every RETRY_S.
+            if lane.gave_up() && current(&all, now).is_some() {
+                let again = {
+                    let mut m = follower.memory.lock().unwrap_or_else(PoisonError::into_inner);
+                    m.get_mut(&id).is_some_and(|mem| {
+                        let due = mem.owned_until.is_some() && mem.retried.is_none_or(|at| now - at >= RETRY_S);
+                        if due {
+                            mem.retried = Some(now);
+                            mem.owned_until = None;
+                        }
+                        due
+                    })
+                };
+                if again {
+                    lane.stop().await;
+                    running = false;
+                }
+            }
             let (action, mut mem) = {
                 let mut m = follower.memory.lock().unwrap_or_else(PoisonError::into_inner);
                 let mem = m.entry(id.clone()).or_default();

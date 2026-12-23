@@ -171,10 +171,15 @@
     const ws = new root.WebSocket(WS_URL);
     st.ws = ws;
     ws.onopen = function () { ws.send(JSON.stringify({ type: 'hello', credential: cred })); };
-    ws.onmessage = function (ev) { let m; try { m = JSON.parse(ev.data); } catch (e) { return; } onMessage(m); };
+    ws.onmessage = function (ev) {
+      if (st.ws !== ws) return;
+      heard();
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; } onMessage(m);
+    };
     ws.onclose = function (ev) {
       if (st.ws !== ws) return;
       st.ws = null;
+      heard();
       setOnline(false);
       if (ev.code === 4409) return stop('elsewhere');              // taking it back would only take it from the other tab
       if (ev.code === 4403) { setCred(''); off(true); return stop('out'); }
@@ -275,8 +280,25 @@
 
   function startPing() {
     clearInterval(st.pinger);
-    st.pinger = root.setInterval(function () { st.pingAt = root.performance.now(); send({ type: 'ping' }); }, 25000);
-    st.pingAt = root.performance.now(); send({ type: 'ping' });
+    st.pinger = root.setInterval(ping, 25000);
+    ping();
+  }
+  // A link that has died without closing answers nothing: give each ping 8 s before taking the socket for dead.
+  function ping() {
+    st.pingAt = root.performance.now();
+    send({ type: 'ping' });
+    if (!st.dead) st.dead = root.setTimeout(dead, 8000);
+  }
+  function heard() { clearTimeout(st.dead); st.dead = null; }
+  function dead() {
+    st.dead = null;
+    const ws = st.ws;
+    if (!ws) return;
+    st.ws = null;                    // its close may be minutes coming: nothing more is taken from it
+    ws.close();
+    clearInterval(st.pinger);
+    setOnline(false);
+    later();
   }
 
   // ---- rooms
@@ -490,8 +512,13 @@
   }
   // The end of a hold: only what started it ends it, and never a latch. With no argument, whatever is holding.
   function letGo(hold) { if (!st.latched && st.hold !== null && (hold === undefined || st.hold === hold)) release(); }
-  function startBeat() { stopBeat(); st.beat = root.setInterval(function () { send({ type: 'talk.beat' }); }, 2000); }
-  function stopBeat() { clearInterval(st.beat); st.beat = null; }
+  // While talking the link is checked every 10 s, so a dead one does not leave "Talking" on screen.
+  function startBeat() {
+    stopBeat();
+    st.beat = root.setInterval(function () { send({ type: 'talk.beat' }); }, 2000);
+    st.talkPing = root.setInterval(ping, 10000);
+  }
+  function stopBeat() { clearInterval(st.beat); clearInterval(st.talkPing); st.beat = null; }
 
   // ---- drawing
   function shown(id) {

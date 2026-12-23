@@ -106,6 +106,59 @@ impl Rig {
 }
 
 #[tokio::test]
+async fn no_exported_cell_starts_a_formula_quoted_or_not() {
+    let r = rig().await;
+    let mut names = Vec::new();
+    for start in ["=", "+", "-", "@"] {
+        for inside in ["", ",", "\"", "\n"] {
+            names.push(format!("{start}a{inside}b"));
+        }
+    }
+    for name in &names {
+        store::note(&r.pool, "test", None, None, None, &json!({})).await.unwrap();
+        sqlx::query("update users set name = ? where id = 1").bind(name).execute(&r.pool).await.unwrap();
+        sqlx::query("update intercom_events set user_id = 1 where id = (select max(id) from intercom_events)").execute(&r.pool).await.unwrap();
+        let req = Request::builder().uri("/api/admin/intercom/events.csv?hours=24").header("x-user", "1").header("x-perms", ADMIN).body(Body::empty()).unwrap();
+        let body = r.module.routes().oneshot(req).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+        let cells = cells(&String::from_utf8_lossy(&body));
+        assert!(cells.iter().any(|c| c.ends_with(name.as_str())), "{name:?} is in the export");
+        assert!(cells.iter().all(|c| !c.starts_with(['=', '+', '-', '@'])), "{cells:?}");
+    }
+}
+
+/// Every cell of a CSV, unquoted, as a spreadsheet reads it.
+fn cells(text: &str) -> Vec<String> {
+    let (mut out, mut cell, mut quoted) = (Vec::new(), String::new(), false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' | '\n' | '\r' if !quoted => out.push(std::mem::take(&mut cell)),
+            c => cell.push(c),
+        }
+    }
+    out.push(cell);
+    out
+}
+
+#[tokio::test]
+async fn the_kind_filter_looks_past_the_cut_and_a_cut_list_says_so() {
+    let r = rig().await;
+    store::note(&r.pool, "signed_in", None, None, None, &json!({})).await.unwrap();
+    for _ in 0..501 {
+        store::note(&r.pool, "noise", None, None, None, &json!({})).await.unwrap();
+    }
+    let (_, all) = r.admin(Method::GET, "/api/admin/intercom/events?hours=24", None).await;
+    assert_eq!((all["events"].as_array().unwrap().len(), all["more"].clone()), (500, json!(true)));
+    let (_, some) = r.admin(Method::GET, "/api/admin/intercom/events?hours=24&kind=signed", None).await;
+    assert_eq!((some["events"].as_array().unwrap().len(), some["more"].clone()), (1, json!(false)), "{some}");
+}
+
+#[tokio::test]
 async fn the_tables_are_pythons_and_recorded_once() {
     let r = rig().await;
     let versions: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = 'intercom' order by version").fetch_all(&r.pool).await.unwrap();

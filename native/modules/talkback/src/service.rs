@@ -1202,13 +1202,22 @@ impl Lane {
     }
 
     // -- status ---------------------------------------------------------------------------------------------------
-    /// Whether what is said on this lane is being written down now: it is running and its session has not failed.
+    /// Whether what is said on this lane is being written down now: it is running and its session is neither connecting nor failed.
     pub fn listening(&self) -> bool {
         let (running, session) = {
             let st = self.lock();
             (st.running, st.session.clone())
         };
-        running && session.is_some_and(|s| s.state().0 != "error")
+        running && session.is_some_and(|s| !matches!(s.state().0, "error" | "connecting" | "reconnecting"))
+    }
+
+    /// Running, on a session that will not try again: only a new one can hear.
+    pub(crate) fn gave_up(&self) -> bool {
+        let (running, session) = {
+            let st = self.lock();
+            (st.running, st.session.clone())
+        };
+        running && session.is_some_and(|s| s.health()["fatal"] == true)
     }
 
     fn billed(&self) -> Value {
@@ -1519,6 +1528,17 @@ impl Service {
             Arc::new(move |id: &str| {
                 if let (Some(me), Ok(id)) = (me.upgrade(), id.parse::<i64>()) {
                     me.access.signed_out(id);
+                }
+            }),
+        );
+        // One browser signed out: what that sign-in was reading stops, and the account's others go on.
+        let me = Arc::downgrade(self);
+        self.shared.host.listen(
+            KEY,
+            relay_core::caps::SESSION_ENDED,
+            Arc::new(move |key: &str| {
+                if let Some(me) = me.upgrade() {
+                    me.access.session_ended(key);
                 }
             }),
         );

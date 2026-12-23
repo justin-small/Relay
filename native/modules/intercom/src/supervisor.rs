@@ -27,6 +27,9 @@ pub const TCP_PORT: u16 = 7881;
 pub const UDP_PORT: u16 = 7882;
 const LOG_LINES: usize = 50;
 const GIVE_UP_AFTER: usize = 5;
+const PID_FILE: &str = "livekit.pid";
+/// A failed download is tried this many times less often than a busy port: at most every five minutes.
+const DOWNLOAD_SLOWER: u32 = 30;
 /// Where `brew install livekit` puts the binary (Apple silicon, then Intel). An app opened from Finder has neither on its `PATH`.
 pub const HOMEBREW: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin", "/usr/local/bin"] } else { &[] };
 const NOT_INSTALLED: &str = "livekit-server is not installed. Install it (on a Mac: brew install livekit), then press Restart LiveKit.";
@@ -100,14 +103,10 @@ pub struct Supervisor {
     restarted: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
-/// A job that kills what is in it when its last handle closes, which Windows does when Relay's process goes for any reason.
+/// Tie the process to a job that ends it with Relay ([`relay_core::child`]).
 #[cfg(windows)]
-pub fn tie_to_this_process(child: &Child) -> Option<win32job::Job> {
-    let mut limits = win32job::ExtendedLimitInfo::new();
-    limits.limit_kill_on_job_close();
-    let job = win32job::Job::create_with_limit_info(&limits).ok()?;
-    job.assign_process(child.raw_handle()? as isize).ok()?;
-    Some(job)
+pub fn tie_to_this_process(child: &Child) -> Option<relay_core::child::Job> {
+    relay_core::child::job_for(child.raw_handle()? as isize)
 }
 
 /// The binary to run. A path that was given and is not a file is no binary: nothing else is run in its place.
@@ -306,8 +305,14 @@ impl Supervisor {
 
     async fn run(self: Arc<Self>) {
         let mut starts: VecDeque<Instant> = VecDeque::new();
+        // Tries in a row that never got as far as a process: a busy port, no route, a failed download. Those pass, so they are
+        // tried again for ever and do not count towards giving up.
+        let mut blocked = 0;
         loop {
-            let Some(binary) = self.obtain().await else { return };
+            let Some(binary) = self.obtain().await else {
+                self.wait_blocked(&mut blocked, DOWNLOAD_SLOWER).await;
+                continue;
+            };
             while starts.front().is_some_and(|t| t.elapsed() > self.timing.give_up_window) {
                 starts.pop_front();
             }
@@ -319,7 +324,11 @@ impl Supervisor {
                 let wait = self.timing.backoff.get((starts.len() - 1).min(self.timing.backoff.len().saturating_sub(1))).copied().unwrap_or_default();
                 tokio::time::sleep(wait).await;
             }
-            let Some(mut child) = self.launch(&binary).await else { return };
+            let Some(mut child) = self.launch(&binary).await else {
+                self.wait_blocked(&mut blocked, 1).await;
+                continue;
+            };
+            blocked = 0;
             starts.push_back(Instant::now());
             #[cfg(windows)]
             let _job = {
@@ -341,6 +350,17 @@ impl Supervisor {
                 () = self.restart.notified() => starts.clear(),
             }
             child.kill().await.ok();
+        }
+    }
+
+    /// The back-off's next step (times `slower`), cut short by Restart.
+    async fn wait_blocked(&self, tries: &mut usize, slower: u32) {
+        let backoff = &self.timing.backoff;
+        let step = backoff.get((*tries).min(backoff.len().saturating_sub(1))).copied().unwrap_or(Duration::from_secs(10));
+        *tries = tries.saturating_add(1);
+        tokio::select! {
+            () = tokio::time::sleep(step.saturating_mul(slower)) => {}
+            () = self.restart.notified() => *tries = 0,
         }
     }
 
@@ -378,6 +398,9 @@ impl Supervisor {
                 return None;
             }
         };
+        // A LiveKit left by a Relay that was killed still holds the ports.
+        let left = self.folder.join(PID_FILE);
+        tokio::task::spawn_blocking(move || relay_core::child::end_leftover(&left)).await.ok();
         if let Some(busy) = busy_port(self.host.net(), self.signal_port, &node_ip).await {
             self.set(State::Error, &busy);
             return None;
@@ -416,6 +439,10 @@ impl Supervisor {
             return None;
         };
         lock(&self.inner).started = Some(Instant::now());
+        if let Some(pid) = child.id() {
+            let file = self.folder.join(PID_FILE);
+            tokio::task::spawn_blocking(move || relay_core::child::remember(&file, pid)).await.ok();
+        }
         if let Some(out) = child.stdout.take() {
             self.follow(out, secret.clone());
         }

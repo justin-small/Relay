@@ -185,7 +185,10 @@ impl std::fmt::Debug for Model {
 impl Model {
     /// Read the ONNX file at `path`. The error is a sentence for the panel.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let bad = |e: TractError| format!("The voice model could not be read: {e}");
+        let bad = |e: TractError| {
+            tracing::warn!("talkback: the voice model could not be read: {e}");
+            "The voice model could not be read. Download it again.".to_owned()
+        };
         let mut model = tract_onnx::onnx().model_for_path(path).map_err(bad)?;
         let t = model.symbols.sym("T");
         model.set_input_fact(0, f32::fact([1.to_dim(), t.to_dim(), BANDS.to_dim()]).into()).map_err(bad)?;

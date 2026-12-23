@@ -14,7 +14,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use relay_core::access::Peer;
+use relay_core::access::{client_ip, Peer};
 use relay_core::gate::gate;
 use relay_core::lanes::{LanesCap, LANES as LANES_CAP};
 use relay_core::remote::{IntercomCap, INTERCOM};
@@ -108,22 +108,28 @@ async fn page(kind: &'static str, text: &'static str) -> Response {
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-store")], text).into_response()
 }
 
-/// The address a request came from, behind the tunnel the one Cloudflare names.
+/// The address a request came from, for the sign-in limit ([`client_ip`]: a forwarded address is believed only from this computer).
 fn client(parts: &Parts) -> String {
-    let named = parts.headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
-    named.map_or_else(|| parts.extensions.get::<Peer>().map_or_default(|p| p.0.to_string()), str::to_owned)
+    parts.extensions.get::<Peer>().map_or_default(|p| client_ip(p.0, &parts.headers).to_string())
 }
 
 async fn sign_in(State(c): State<Ctx>, parts: Parts, raw: Bytes) -> Response {
-    let slow = c.limiter.lock().unwrap_or_else(PoisonError::into_inner).slow(&client(&parts), Instant::now());
-    if slow {
-        return error(StatusCode::TOO_MANY_REQUESTS, "Too many tries. Wait 10 minutes.");
+    let refused = || error(StatusCode::TOO_MANY_REQUESTS, "Too many tries. Wait 10 minutes.");
+    let slow = |key: &str| c.limiter.lock().unwrap_or_else(PoisonError::into_inner).slow(key, Instant::now());
+    if slow(&client(&parts)) {
+        return refused();
+    }
+    // The account is limited too, so tries from many addresses at one password count together.
+    let data = body(&raw);
+    if let Some(name) = data["username"].as_str() {
+        if slow(&format!("user {}", relay_core::text::fold(name))) {
+            return refused();
+        }
     }
     let running = match c.on() {
         Ok(r) => r,
         Err(response) => return response,
     };
-    let data = body(&raw);
     let text = |k: &str| data[k].as_str().unwrap_or("");
     let no = || error(StatusCode::FORBIDDEN, NO);
     let Some(auth) = c.host.authorizer() else { return no() };

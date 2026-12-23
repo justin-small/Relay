@@ -135,6 +135,9 @@ async fn since_iso(pool: &SqlitePool, modifier: &str) -> Result<String, Invalid>
     Ok(sqlx::query_scalar("select strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)").bind(modifier).fetch_one(pool).await?)
 }
 
+/// The most log rows the page is sent.
+const EVENTS_SHOWN: i64 = 500;
+
 async fn events_list(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response {
     let pool = match pool(&ctx) {
         Ok(p) => p,
@@ -146,10 +149,12 @@ async fn events_list(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response 
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    match store::events_since(&pool, &from, 1000).await {
-        Ok(rows) => {
-            let rows: Vec<Value> = rows.into_iter().filter(|r| kind.is_empty() || r["kind"].as_str().is_some_and(|k| k.starts_with(&kind))).take(500).collect();
-            Json(json!({"events": rows, "hours": hours})).into_response()
+    match store::events_since(&pool, &from, &kind, EVENTS_SHOWN + 1).await {
+        Ok(mut rows) => {
+            let shown = usize::try_from(EVENTS_SHOWN).unwrap_or(usize::MAX);
+            let more = rows.len() > shown;
+            rows.truncate(shown);
+            Json(json!({"events": rows, "hours": hours, "more": more})).into_response()
         }
         Err(e) => fail(e),
     }
@@ -158,8 +163,9 @@ async fn events_list(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response 
 /// A CSV cell a spreadsheet will not run as a formula.
 fn cell(v: &Value) -> String {
     let text = v.as_str().map_or_else(|| compact(v), str::to_owned);
-    let text = if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text };
-    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text }
+    // The guard looks at the text itself: a quoted cell starts with a quote.
+    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text };
+    if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
 }
 
 /// JSON with sorted keys and no spaces (`json.dumps(sort_keys=True, separators=(",", ":"))`).
@@ -182,7 +188,7 @@ async fn events_csv(State(ctx): State<Ctx>, RawQuery(q): RawQuery) -> Response {
     };
     let (modifier, _) = since(query_of(&q, "hours").as_deref());
     let rows = match since_iso(&pool, &modifier).await {
-        Ok(from) => store::events_since(&pool, &from, 50000).await,
+        Ok(from) => store::events_since(&pool, &from, "", 50000).await,
         Err(e) => Err(e),
     };
     let rows = match rows {
@@ -732,7 +738,12 @@ async fn mute_channel(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts,
 
 async fn mute_user(State(ctx): State<Ctx>, Path(id): Path<i64>, parts: Parts, body: Body) -> Response {
     let (pool, Some(phones)) = (match pool(&ctx) { Ok(p) => p, Err(r) => return r }, ctx.live()) else { return error(503, "The intercom is starting.") };
-    match sqlx::query_scalar::<_, i64>("select count(*) from users where id = ?").bind(id).fetch_one(&pool).await {
+    let (sql, row) = if crate::panels::is_panel(id) {
+        ("select count(*) from intercom_panels where n = ?", id - crate::panels::BASE)
+    } else {
+        ("select count(*) from users where id = ?", id)
+    };
+    match sqlx::query_scalar::<_, i64>(sql).bind(row).fetch_one(&pool).await {
         Ok(0) => return error(404, "That user does not exist."),
         Ok(_) => {}
         Err(e) => return fail(e.into()),

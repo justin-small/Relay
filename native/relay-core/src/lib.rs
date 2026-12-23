@@ -9,6 +9,7 @@ pub mod automation;
 pub mod backoff;
 pub mod bench;
 pub mod caps;
+pub mod child;
 pub mod commands;
 pub mod gate;
 pub mod gear;

@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
@@ -41,6 +41,9 @@ pub const CODE_TRY_AGAIN: u16 = 1013;
 const QUEUE: usize = 256;
 /// The longest one message to a phone may take to leave, so a half-open connection cannot hold its task.
 pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether an account may still use the intercom.
+pub type MayUse = Arc<dyn Fn(i64) -> BoxFuture<'static, bool> + Send + Sync>;
 
 /// What another task asks a socket's own task to do.
 #[derive(Debug)]
@@ -119,6 +122,8 @@ pub struct Presence {
     changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Whether the link that lets crew in from outside is up; `None` while nothing provides one (#873).
     remote: Mutex<Option<bool>>,
+    may_use: OnceLock<MayUse>,
+    idle: OnceLock<Duration>,
     /// Caption panels that asked and are not paired yet.
     pub panels: crate::panels::Pending,
 }
@@ -142,6 +147,8 @@ impl Presence {
             start: std::time::Instant::now(),
             changed: Mutex::default(),
             remote: Mutex::default(),
+            may_use: OnceLock::new(),
+            idle: OnceLock::new(),
             panels: crate::panels::Pending::default(),
         });
         me.arbiter.bind(Arc::new(Fx(Arc::downgrade(&me))));
@@ -150,6 +157,33 @@ impl Presence {
 
     pub fn on_change(&self, f: Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.changed) = Some(f);
+    }
+
+    /// Ask `f` whether an account may still use the intercom, at sign-in and in [`Self::check_permitted`].
+    pub fn require(&self, f: MayUse) {
+        self.may_use.set(f).ok();
+    }
+
+    /// How long a phone may say nothing, when not [`IDLE`].
+    pub fn idle_after(&self, limit: Duration) {
+        self.idle.set(limit).ok();
+    }
+
+    /// A panel has no account, so nothing to ask about.
+    async fn permitted(&self, user_id: i64) -> bool {
+        match self.may_use.get() {
+            Some(f) if !crate::panels::is_panel(user_id) => f(user_id).await,
+            _ => true,
+        }
+    }
+
+    /// Hang up on phones whose account lost the permission. Remote phones are checked by their own hooks too.
+    pub async fn check_permitted(&self) {
+        for conn in self.connected() {
+            if !self.permitted(conn.user_id).await {
+                self.drop_device(conn.device_id, CODE_SIGNED_OUT, "signed_out");
+            }
+        }
     }
 
     fn now(&self) -> f64 {
@@ -222,8 +256,15 @@ impl Presence {
     // ---------------------------------------------------------------- the account and phone hooks
     /// A password change or reset, a turned-off or deleted account, sign out everywhere.
     pub async fn user_signed_out(&self, user_id: i64) {
-        devices::revoke_user(&self.pool, user_id, None, "account").await.ok();
+        let gone = devices::revoke_user(&self.pool, user_id, None, "account").await.unwrap_or_else(|e| {
+            tracing::warn!("intercom: an account's phones could not be signed out: {}", e.text);
+            Vec::new()
+        });
         self.drop_user(user_id);
+        // By id: the account still has its channels, so only this takes each phone out of LiveKit.
+        for device in gone {
+            self.revoked(device, user_id).await;
+        }
         self.rooms.remove_user(user_id).await;
     }
 
@@ -285,7 +326,11 @@ impl Presence {
             let text = match cache.entry(conn.user_id) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    let channels = devices::phone_config(&self.pool, conn.user_id).await.unwrap_or_default();
+                    // A read that failed says nothing about their channels: they keep what they have.
+                    let Ok(channels) = devices::phone_config(&self.pool, conn.user_id).await else {
+                        tracing::warn!("intercom: a phone's channels could not be read");
+                        continue;
+                    };
                     e.insert(json!({"type": "config", "production": label, "channels": channels}).to_string().into())
                 }
             };
@@ -443,9 +488,13 @@ impl Presence {
             hooks.opened(conn.phone()).await;
         }
         let mut reason = "closed";
-        let welcome = self.welcome(&auth).await;
-        if Self::send(&mut ws, Message::Text(welcome.to_string().into())).await {
-            reason = self.run(&conn, &mut ws, &mut rx).await;
+        match self.welcome(&auth).await {
+            Some(welcome) => {
+                if Self::send(&mut ws, Message::Text(welcome.to_string().into())).await {
+                    reason = self.run(&conn, &mut ws, &mut rx).await;
+                }
+            }
+            None => Self::close(&mut ws, CODE_TRY_AGAIN, "try_again").await,
         }
         let current = {
             let mut all = lock(&self.conns);
@@ -497,6 +546,12 @@ impl Presence {
                 got = None;
             }
         }
+        if let (None, Some(auth)) = (hooks, &got) {
+            if !self.permitted(auth.user_id).await {
+                Self::close(ws, CODE_SIGNED_OUT, "signed_out").await;
+                return None;
+            }
+        }
         // A panel that is not paired yet waits to be added to a channel; that is not somebody guessing.
         if got.is_none() && hooks.is_none() {
             if let Some((panel, key)) = data.as_ref().and_then(|d| d["credential"].as_str()).and_then(crate::panels::parts) {
@@ -520,8 +575,9 @@ impl Presence {
         got
     }
 
-    async fn welcome(&self, auth: &devices::Authenticated) -> Value {
-        let channels = devices::phone_config(&self.pool, auth.user_id).await.unwrap_or_default();
+    /// `None` when the channels cannot be read: an empty list would take the phone out of all of them.
+    async fn welcome(&self, auth: &devices::Authenticated) -> Option<Value> {
+        let channels = devices::phone_config(&self.pool, auth.user_id).await.ok()?;
         let label = store::production(&self.pool).await.unwrap_or_default();
         let activity: serde_json::Map<String, Value> = channels.iter().filter_map(|c| c["id"].as_i64()).map(|id| (id.to_string(), self.activity(id))).collect();
         let mut out = json!({"type": "welcome", "device": {"id": auth.device_id, "name": auth.name}, "org_id": 1, "production": label,
@@ -532,7 +588,7 @@ impl Presence {
         if let Some(fresh) = &auth.fresh {
             out["credential"] = json!(fresh); // the phone replaces what it holds
         }
-        out
+        Some(out)
     }
 
     /// Read the phone and answer it until the socket ends. Returns why.
@@ -545,7 +601,7 @@ impl Presence {
                     Self::close(ws, code, reason).await;
                     return if conn.hooks.is_some() { reason } else { "closed" };
                 }
-                got = tokio::time::timeout(IDLE, ws.recv()) => {
+                got = tokio::time::timeout(self.idle.get().copied().unwrap_or(IDLE), ws.recv()) => {
                     let text = match got {
                         Err(_) => {
                             Self::close(ws, CODE_TIMEOUT, "timeout").await;

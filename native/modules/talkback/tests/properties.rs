@@ -193,7 +193,7 @@ quickcheck! {
         let (lead, delay) = (i64::from(lead) % 5, i64::from(delay) % 5);
         let now = i64::from(now);
         let inside = windows.iter().any(|w| w.start - lead * 60 <= now && now < w.stop + delay * 60);
-        let mut mem = Memory { owned_until: memory.0.map(i64::from), names: Vec::new(), held: memory.2.map(i64::from), was_active: memory.1, manual: memory.3 };
+        let mut mem = Memory { owned_until: memory.0.map(i64::from), names: Vec::new(), held: memory.2.map(i64::from), was_active: memory.1, manual: memory.3, retried: None };
         let before = mem.clone();
         match decide(&spans(&windows, lead, delay), now, running, also_stop, &mut mem) {
             Action::Start { until } => inside && !running && until > now,

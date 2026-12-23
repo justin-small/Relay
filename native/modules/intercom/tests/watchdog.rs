@@ -50,7 +50,10 @@ fn app_and_database_cards() {
     assert_eq!(app(Some(400.0), 10.0, None), Level::Warn);
     assert_eq!(app(Some(400.0), 15.0, None), Level::Error);
     assert_eq!(app(None, 0.0, None), Level::Idle);
-    let db = |write, wal, age| wd::eval_db(&t, write, wal, age);
+    let db = |write, wal, age| wd::eval_db(&t, write, wal, age, false);
+    assert_eq!(wd::eval_db(&t, Some(3.0), Some(1.0), None, false).state, Level::Warn, "after the first day a missing backup is said");
+    let first_day = wd::eval_db(&t, Some(3.0), Some(1.0), None, true);
+    assert_eq!(first_day.state, Level::Ok, "no backup is due on the first day: {}", first_day.detail);
     assert_eq!(db(Some(3.0), Some(1.0), Some(2.0)).state, Level::Ok);
     assert_eq!(db(Some(80.0), Some(1.0), Some(2.0)).state, Level::Warn);
     assert_eq!(db(Some(3.0), Some(100.0), Some(2.0)).state, Level::Warn);

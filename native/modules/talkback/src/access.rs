@@ -123,7 +123,11 @@ pub struct Members {
     dropped: u64,
     /// How many times each account has had all its sign-ins ended.
     signed_out: HashMap<i64, u64>,
+    /// The browser sign-ins lately ended, by their key: the newest [`ENDED_KEPT`], far more than end while one stream wakes.
+    ended_sessions: VecDeque<String>,
 }
+
+const ENDED_KEPT: usize = 256;
 
 impl Members {
     /// What [`Members::ended`] compares for `user`: take it before checking who they are.
@@ -134,6 +138,11 @@ impl Members {
     /// Whether `user` was signed out, or everyone dropped, since `mark` was taken.
     pub fn ended(&self, user: i64, mark: (u64, u64)) -> bool {
         self.mark(user) != mark
+    }
+
+    /// Whether the browser sign-in named `key` has ended.
+    pub fn session_over(&self, key: &str) -> bool {
+        self.ended_sessions.iter().any(|k| k == key)
     }
 }
 
@@ -258,6 +267,16 @@ impl Access {
     /// Every sign-in of `user` has ended: their open streams stop.
     pub fn signed_out(&self, user: i64) {
         self.members.send_modify(|m| *m.signed_out.entry(user).or_default() += 1);
+    }
+
+    /// One browser sign-in has ended: the streams it opened stop.
+    pub fn session_ended(&self, key: &str) {
+        self.members.send_modify(|m| {
+            m.ended_sessions.push_back(key.to_owned());
+            if m.ended_sessions.len() > ENDED_KEPT {
+                m.ended_sessions.pop_front();
+            }
+        });
     }
 
     pub fn watch_members(&self) -> watch::Receiver<Members> {

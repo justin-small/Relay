@@ -45,6 +45,57 @@ async fn hello(url: &str, key: &str) -> Option<Value> {
 }
 
 #[tokio::test]
+async fn the_live_pages_mute_reaches_a_talking_panel() {
+    let (rig, _fake) = with_live_fake().await;
+    rig.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(OnePanel))));
+    rig.host.provide("core", PANEL_CERT, Arc::new(PanelCert { fingerprint: Box::new(|| vec!["AA"; 32].join(":")), port: Box::new(|| 8443) }));
+    let channel = rig.channel("Stage", "party", 4, &[]).await;
+    let path = format!("/api/admin/intercom/channels/{channel}");
+    let (_, view) = rig.admin(Method::GET, &path, None).await;
+    let panels = json!([{"panel": "panel-1", "code": pairing_code(&"aa".repeat(32), KEY), "can_talk": true, "can_listen": true}]);
+    // A panel is in the waiting list once it has said hello.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/intercom/ws", listener.local_addr().unwrap());
+    let router = rig.module.routes();
+    tokio::spawn(async move { axum::serve(listener, router).await.ok() });
+    assert_eq!(hello(&url, KEY).await, None);
+    let save = json!({"version": view["channel"]["version"], "name": "Stage", "mode": "party", "max_talkers": 4, "latch_seconds": 30, "members": [], "panels": panels});
+    let (status, saved) = rig.admin(Method::PUT, &path, Some(save)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    ws.send(Message::Text(json!({"type": "hello", "credential": format!("panel:panel-1:{KEY}")}).to_string().into())).await.unwrap();
+    until(&mut ws, "welcome").await;
+    ws.send(Message::Text(json!({"type": "talk.request", "channels": [channel], "seq": 1}).to_string().into())).await.unwrap();
+    until(&mut ws, "talk.granted").await;
+
+    let (_, live) = rig.admin(Method::GET, "/api/admin/intercom/live", None).await;
+    let row = &live["connected"][0];
+    assert_eq!((row["panel"].clone(), row["phone"].clone()), (json!(true), json!("Caption panel")));
+    let mute = format!("/api/admin/intercom/live/users/{}/mute", row["user_id"]);
+    assert_eq!(rig.admin(Method::POST, &mute, Some(json!({"on": true}))).await.0, StatusCode::OK);
+    until(&mut ws, "talk.released").await;
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// The next message of this type.
+async fn until(ws: &mut Ws, kind: &str) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        loop {
+            if let Message::Text(t) = ws.next().await.expect("open").expect("message") {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] == kind {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {kind}"))
+}
+
+#[tokio::test]
 async fn a_panel_is_added_by_its_code_and_then_signs_in_to_its_channel() {
     let (rig, _fake) = with_live_fake().await;
     rig.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(OnePanel))));

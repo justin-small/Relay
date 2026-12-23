@@ -75,6 +75,8 @@ pub struct Tunnel {
     inner: Arc<Mutex<Inner>>,
     net: Net,
     backoff: Arc<Vec<Duration>>,
+    /// Where the running cloudflared is written down, so the next start can end one a killed Relay left.
+    pid_file: Option<Arc<PathBuf>>,
 }
 
 fn now() -> u64 {
@@ -83,12 +85,18 @@ fn now() -> u64 {
 
 impl Tunnel {
     pub fn new(net: Net) -> Self {
-        Self::with_backoff(net, BACKOFF.to_vec())
+        Self::with_backoff(net, BACKOFF.to_vec()).remembering(relay_core::paths::state_dir().join("cloudflared.pid"))
+    }
+
+    #[must_use]
+    pub fn remembering(mut self, file: PathBuf) -> Self {
+        self.pid_file = Some(Arc::new(file));
+        self
     }
 
     pub fn with_backoff(net: Net, backoff: Vec<Duration>) -> Self {
         let inner = Inner { state: State::Off, connections: BTreeSet::new(), since: now(), token: String::new(), task: None };
-        Self { inner: Arc::new(Mutex::new(inner)), net, backoff: Arc::new(backoff) }
+        Self { inner: Arc::new(Mutex::new(inner)), net, backoff: Arc::new(backoff), pid_file: None }
     }
 
     pub fn state(&self) -> State {
@@ -178,6 +186,9 @@ impl Tunnel {
     }
 
     async fn once(&self, binary: &Path, token: &str) {
+        if let Some(file) = self.pid_file.clone() {
+            tokio::task::spawn_blocking(move || relay_core::child::end_leftover(&file)).await.ok();
+        }
         let mut command = Command::new(binary);
         command
             .args(["tunnel", "--no-autoupdate", "--loglevel", "info"])
@@ -197,6 +208,11 @@ impl Tunnel {
                 return;
             }
         };
+        #[cfg(windows)]
+        let _job = child.raw_handle().and_then(|h| relay_core::child::job_for(h as isize));
+        if let (Some(file), Some(pid)) = (self.pid_file.clone(), child.id()) {
+            tokio::task::spawn_blocking(move || relay_core::child::remember(&file, pid)).await.ok();
+        }
         if let Some(stderr) = child.stderr.take() {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {

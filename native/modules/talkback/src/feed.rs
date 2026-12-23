@@ -119,7 +119,8 @@ pub(crate) enum Reader {
     /// A guest's token, and word of tokens being dropped.
     Guest { token: TokenId, revoked: watch::Receiver<u64> },
     /// A signed-in member: their account, what [`Members::mark`] said before they were checked, and when their account was last looked at.
-    Member { user: i64, mark: (u64, u64), changes: watch::Receiver<Members>, looked: Instant },
+    /// `session` names the browser sign-in that opened it, when one did.
+    Member { user: i64, session: Option<String>, mark: (u64, u64), changes: watch::Receiver<Members>, looked: Instant },
 }
 
 /// Why a waiting feed woke.
@@ -137,9 +138,9 @@ impl Open {
     async fn allowed(&mut self, look: bool) -> bool {
         match &mut self.reader {
             Reader::Guest { token, .. } => self.service.access.may(token, self.lane.id(), Instant::now()),
-            Reader::Member { user, mark, changes, looked } => {
+            Reader::Member { user, session, mark, changes, looked } => {
                 let user = *user;
-                if changes.borrow().ended(user, *mark) || !self.service.members().get(self.lane.id()).is_some_and(|m| m.contains(&user)) {
+                if changes.borrow().ended(user, *mark) || session.as_deref().is_some_and(|k| changes.borrow().session_over(k)) ||!self.service.members().get(self.lane.id()).is_some_and(|m| m.contains(&user)) {
                     return false;
                 }
                 if !look && looked.elapsed() < RECHECK {

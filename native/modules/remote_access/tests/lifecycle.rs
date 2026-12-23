@@ -292,6 +292,16 @@ async fn enroll_check_in_run_the_tunnel_and_release() {
     assert_eq!((tunnel.state(), tunnel.connections()), (State::Connected, 2));
     tunnel.stop().await;
 
+    // A cloudflared left by a Relay that was killed is ended before another is started.
+    let pid_file = dir.join("cloudflared.pid");
+    let mut left = tokio::process::Command::new("sleep").arg("30").spawn().unwrap();
+    relay_core::child::remember(&pid_file, left.id().unwrap());
+    let next = Tunnel::with_backoff(Net::unrouted(), vec![Duration::from_millis(50)]).remembering(pid_file.clone());
+    next.start("tok");
+    tokio::time::timeout(Duration::from_secs(4), left.wait()).await.expect("the leftover is ended").unwrap();
+    until("the new one to be written down", || std::fs::read_to_string(&pid_file).is_ok_and(|s| s.contains("cloudflared"))).await;
+    next.stop().await;
+
     // With no cloudflared the tunnel says so instead of retrying forever.
     std::env::set_var("RELAY_CLOUDFLARED", dir.join("nope"));
     tunnel.start("tok");
