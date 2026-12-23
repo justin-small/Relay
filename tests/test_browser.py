@@ -188,6 +188,18 @@ try:
                 eq(f"{role}: no script error while signing in", seen["errors"], [])
                 page.close()
 
+            if role == "owner":
+                with section("the panel says when it has lost Relay, and tries its first load again"):
+                    page = ctx.new_page()
+                    failed = []
+                    page.route("**/api/admin/state", lambda route: route.continue_() if failed else (failed.append(1), route.abort()))
+                    page.route("**/api/admin/status/stream", lambda route: route.fulfill(status=503, body=""))
+                    page.goto(relay.admin_url + "/admin")
+                    page.wait_for_function("() => document.getElementById('pillTxt').textContent === 'NOT CONNECTED'", timeout=5000)
+                    page.wait_for_function("() => document.getElementById('font').value !== ''", timeout=5000)
+                    check("the first load failed once and was tried again", failed == [1])
+                    page.close()
+
             if "admin.open" not in allowed:
                 with section(f"{role}: kept out of the operator panel"):
                     page, r, seen = visit(ctx, "/admin")

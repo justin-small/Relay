@@ -811,10 +811,11 @@
 
   async function schedToggle(item, on) {
     try {
-      const body = await api('/api/admin/schedules/' + encodeURIComponent(item.id), {
+      // Only the switch: the rest of this page's copy may be older than what someone else has saved since.
+      const body = await api('/api/admin/schedules/' + encodeURIComponent(item.id) + '/enabled', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.assign({}, item, { enabled: on }))
+        body: JSON.stringify({ enabled: on })
       });
       renderSchedules(body);
     } catch (e) { alertMsg(e.message); loadSchedules(); }
@@ -917,7 +918,7 @@
     sel.onchange = async function () {
       try {
         renderSchedules(await api('/api/admin/schedules-cue', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cue: sel.value }) }));
-      } catch (e) { loadSchedules(); }
+      } catch (e) { alertMsg(e.message); loadSchedules(); }
     };
   }
 
@@ -2278,11 +2279,11 @@
       if (mayPress && mayPress.checked !== !!row.buttons) out.buttons = mayPress.checked;
       if (mayTalk && mayTalk.checked !== !!row.talk) out.talk = mayTalk.checked;
       if (!Object.keys(out).length) { closeDrawer(); return; }
-      save.disabled = true;
       if (out.rotation !== undefined && row.online
           && !(await relayUI.confirm('Turning the screen restarts ' + row.name + '. Its captions stop for about half a minute.'))) {
         return;
       }
+      save.disabled = true;
       try {
         await post('/api/admin/panels/' + row.id, out);
         okMsg('Saved ' + (out.name !== undefined ? (out.name || row.name) : row.name) + '.');
@@ -2929,8 +2930,11 @@
         ? 'Recording: ' + (l.m === null ? '—' : l.m) + ' LUFS momentary, peak ' + l.pk + ' dBFS, ' + st.rows + ' seconds saved.'
         : 'Recording, waiting for sound on the stream mix.'));
     }
+    let listed = '';
     function sessions(list, keep) {
-      const sel = $('mrSessions'); sel.textContent = '';
+      const sel = $('mrSessions'), now = JSON.stringify(list);
+      if (now === listed || (listed && document.activeElement === sel)) return;   // an open list is not redrawn under the operator
+      listed = now; sel.textContent = '';
       list.forEach(function (s) {
         const o = document.createElement('option'); o.value = s.id;
         o.textContent = (s.started ? new Date(s.started * 1000).toLocaleString() : s.id) + ' · ' + s.seconds + ' s';
@@ -2986,7 +2990,10 @@
     setInterval(async function () {
       const pg = document.getElementById('audio-mix');
       if (document.hidden || !pg || pg.closest('[hidden]')) return;
-      try { state((await api('/api/admin/mixreport')).status); } catch (e) { /* the next tick tries again */ }
+      try {
+        const r = await api('/api/admin/mixreport');
+        state(r.status); sessions(r.sessions, $('mrSessions').value);
+      } catch (e) { /* the next tick tries again */ }
     }, 3000);
   })();
 
@@ -3016,8 +3023,11 @@
     function figures(m) {
       return [m.name + (m.calibrated ? '' : ' (not calibrated)'), num(m.leq_a), num(m.leq_c), num(m.max_a), String(m.over_warn_s), String(m.over_limit_s)];
     }
+    let listed = '';
     function sessions(list) {
-      const sel = $('lvSessions'), keep = sel.value;
+      const sel = $('lvSessions'), keep = sel.value, now = JSON.stringify(list);
+      if (now === listed || (listed && document.activeElement === sel)) return;
+      listed = now;
       sel.replaceChildren.apply(sel, list.map(function (s) { return el('option', { value: s.id, text: when(s) + ' · ' + s.seconds + ' s' }); }));
       if (list.some(function (s) { return s.id === keep; })) sel.value = keep;
       const rows = [];
@@ -3074,7 +3084,7 @@
     setInterval(async function () {
       const pg = document.getElementById('audio-log');
       if (document.hidden || !pg || pg.closest('[hidden]')) return;
-      try { state((await api(base)).status); } catch (e) { /* the next tick tries again */ }
+      try { const r = await api(base); state(r.status); sessions(r.sessions); } catch (e) { /* the next tick tries again */ }
     }, 5000);
   })();
 
@@ -3126,7 +3136,7 @@
     (Array.isArray(list) ? list : []).forEach(function (p) {
       const a = document.createElement('a');
       a.className = 'spill ' + (p.level === 'error' ? 'off' : 'on');   // a module's problem shows red
-      a.href = typeof p.href === 'string' && /^#[a-z0-9_-]+$/i.test(p.href) ? p.href : '#';
+      a.href = typeof p.href === 'string' && /^#[a-z0-9_-]+(\/[a-z0-9_-]+)?$/i.test(p.href) ? p.href : '#';
       const dot = document.createElement('span');
       dot.className = 'dot';
       const txt = document.createElement('span');
@@ -3283,7 +3293,8 @@
   };
 
   /* ---- boot ---- */
-  (async function boot() {
+  // Tried until it answers: module scripts wait for this, and Relay may be restarting when the panel opens.
+  async function loadState(wait) {
     try {
       const state = await api('/api/admin/state');
       cfg = state.config;
@@ -3306,8 +3317,22 @@
       watchUrls(state.urls);
       applyStatus(state.status);
       loadRuns();
-    } catch (e) { alertMsg(e.message); }
+    } catch (e) {
+      alertMsg(e.message);
+      setTimeout(function () { loadState(Math.min(wait * 2, 30000)); }, wait);
+    }
+  }
 
+  // The last values stay on screen when the live feed is lost, so say they are not live. The next message paints over this.
+  function feedLost() {
+    $('masterDot').className = 'dot err';
+    $('streamPill').className = 'spill off';
+    $('pillTxt').textContent = 'NOT CONNECTED';
+    $('masterState').textContent = 'Not connected to Relay. What is shown may be out of date.';
+  }
+
+  (async function boot() {
+    await loadState(1000);
     showPage(location.hash.slice(1));
 
     // When the server refuses the stream, ask why: the shared helper sends the browser to the sign-in page if the
@@ -3316,7 +3341,7 @@
       message: function (ev) {
         try { applyStatus(JSON.parse(ev.data)); } catch (e) {}
       },
-      error: function (closed) { if (closed) api('/api/admin/me').catch(function () {}); },
+      error: function (closed) { feedLost(); if (closed) api('/api/admin/me').catch(function () {}); },
     });
   })();
 })();
