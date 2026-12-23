@@ -390,7 +390,7 @@
   };
   /* ---- the CCLI list: ProPresenter's own log, read through the helper ---- */
   async function showCcli() {
-    const days = $('sngCcliDays').value, msg = $('sngCcliMsg'), list = $('sngCcliList'), csv = $('sngCcliCsv');
+    const days = encodeURIComponent($('sngCcliDays').value), msg = $('sngCcliMsg'), list = $('sngCcliList'), csv = $('sngCcliCsv');
     csv.hidden = true; list.textContent = ''; msg.hidden = false; relayUI.say(msg, 'Reading…', false, { plain: true });
     try {
       const songs = (await request('GET', '/api/admin/propresenter/ccli?days=' + days)).songs;
