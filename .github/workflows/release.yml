@@ -38,7 +38,7 @@ name: Release
 #
 # A tag with a hyphen (v1.2.0-rc.1) is published as a pre-release, which releases/latest skips: installs
 # update from releases/latest/download/latest.json, so they are never offered one.
-# Pull requests that touch this file or desktop/ run every step except the publish (and the updater signing,
+# Pull requests that touch this file, desktop/ or the packaging scripts run every step except the publish (and the updater signing,
 # which needs the secret), so a broken build shows up before a tag does. The Intel Mac installer waits for a tag
 # to keep pull requests quick: macos-15-intel is the slowest runner (7 to 15 minutes) and the Apple silicon
 # build already proves the Mac build. A guide-only change runs guide.yml alone.
@@ -59,14 +59,14 @@ on:
       - tools/ci_webrtc_linux.sh
       - tools/install-service.sh
       - tools/relay.service
-      - app/templates/**
-      - app/static/**
-      - app/modules/*/templates/**
-      - app/modules/*/static/**
-      - native/**
 
 permissions:
   contents: read
+
+# A newer push to a pull request stops the run it replaces. A tag's run is never cancelled.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # A hand-started run on a branch would build everything and publish nothing while looking like a release.
