@@ -51,7 +51,7 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 | **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, [Art-Net and sACN](#art-net-and-sacn), Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
 | **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), [UPS monitoring](#ups-monitoring), [Network discovery](#network-discovery), Remote viewer access |
 
-*In development:* spoken translation, Facebook Live, the shared React Native crew app for iOS and Android (`apps/mobile/`), multi-campus management and Q-SYS. The earlier SwiftUI visual prototype remains in `ios/RelayCrew/` as a design reference.
+*In development:* spoken translation, Facebook Live, the shared React Native crew app for iOS and Android (`apps/mobile/`), multi-campus management and Q-SYS.
 
 ### Command Center
 
@@ -239,7 +239,7 @@ native/             Rust Cargo workspace: relay-server, core crates, and native/
 app/                HTML templates, shared UI helpers & tokens, SQLite migrations, module assets
 desktop/            Tauri desktop shell (tray, window, signed auto-updates)
 firmware/           ESP-IDF C++ firmware for Relay caption panels (JC8012P4A1C & CrowPanel)
-ios/RelayCrew/      SwiftUI iOS crew app prototype
+apps/mobile/        Expo / React Native crew app for iOS and Android
 docs/               Architecture docs (docs/rust-server.md, docs/modules.md) & user guide
 tests/              Live black-box server tests, JS tests, and architecture/UI contract gates
 site/               Marketing website

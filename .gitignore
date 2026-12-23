@@ -16,7 +16,7 @@ venv/
 Thumbs.db
 
 # Local agent / editor tooling — keep personal settings & caches out of git, while
-# allowing shared repo hooks (`.claude/settings.json`, `ios/RelayCrew/.claude/`, `ios/RelayCrew/.mcp.json`).
+# allowing shared repo hooks (`.claude/settings.json`, `ios/RelayCrew/.claude/hooks/`).
 /.claude/*
 !/.claude/settings.json
 /.claude/settings.local.json
@@ -82,13 +82,6 @@ native/relay-ndi/.venv-build/
 # Output of tools/stress.py
 stress-results/
 
-# iOS app (ios/): build output and UI test recordings are large and rebuilt on demand
-ios/**/build/
-ios/**/ui-test-results/
-ios/**/DerivedData/
-ios/**/.build/
-ios/**/.swiftpm/
-ios/**/xcuserdata/
 reports/jscpd/
 
 # Vendor docs and examples for the JC8012P4A1C panel (#114)

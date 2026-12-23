@@ -1,3 +1,0 @@
-# Views
-
-Reusable composite views.

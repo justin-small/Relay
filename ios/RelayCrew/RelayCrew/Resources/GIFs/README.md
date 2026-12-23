@@ -1,3 +1,0 @@
-# GIFs
-
-GIF assets.
