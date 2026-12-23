@@ -16,6 +16,7 @@ use relay_core::future::BoxFuture;
 use relay_core::caps::{BoardWidgets, ScheduleUsers, BOARD_WIDGETS, SCHEDULE_USERS_PREFIX};
 use relay_core::screens::{AlertsCap, LinksCap, ListenerPorts, PageOutputs, ScreenDirectory, ScreenResult, ScreensCap, ALERTS, DB, LINKS, LISTENER_PORTS, NDI_OUTPUTS, SCREENS};
 use relay_core::timewin::Date;
+use relay_core::testkit::Store as Settings;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use relay_module_signage::live::Live;
 use relay_module_signage::media::{self, Media};
@@ -90,29 +91,6 @@ impl ScreenDirectory for Directory {
     }
 }
 
-/// Settings held in memory.
-struct Settings(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Settings {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 /// Every route open, and every audit entry kept.
 #[derive(Default)]
 struct Open(Mutex<Vec<String>>);
@@ -150,11 +128,11 @@ async fn rig() -> Rig {
     let dir = std::env::temp_dir().join(format!("relay-signage-{}-{:08x}", std::process::id(), rand::random::<u32>()));
     std::fs::create_dir_all(&dir).unwrap();
     let pool = SqlitePoolOptions::new().max_connections(2).connect_with(SqliteConnectOptions::new().filename(dir.join("relay.db")).create_if_missing(true).foreign_keys(true)).await.unwrap();
-    let settings = Arc::new(Settings(Mutex::new(HashMap::from([
+    let settings = Arc::new(Settings::new(HashMap::from([
         ("signage".to_owned(), json!({"port": 8090, "override_until": "next_change", "alert_screens": "all", "alert_groups": []})),
         ("timezone".to_owned(), json!("America/New_York")),
         ("schedules".to_owned(), json!([{"id": "svc1", "name": "Sunday services", "enabled": true, "windows": [{"repeat": "weekly", "days": [0], "start_time": "10:00", "stop_time": "12:00"}]}])),
-    ]))));
+    ])));
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&settings) as _);
     let audit = Arc::new(Open::default());
     host.set_authorizer(std::sync::Arc::clone(&audit) as _);
@@ -165,6 +143,13 @@ async fn rig() -> Rig {
     let router = module.routes();
     let store = module_service(&module);
     Rig { module, store, router, audit, dir, host, settings }
+}
+
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let said = r.settings.refuses(r.router.clone(), "PUT", "/api/admin/signage/settings", &json!({"override_until": "cleared"})).await;
+    assert!(said.contains("The signage settings could not be saved."), "{said}");
 }
 
 /// A screen is a panel feed (#211): the pane is told its pictures, and each is resized to the pane.

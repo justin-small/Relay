@@ -22,19 +22,12 @@ async fn view(State(s): State<Arc<Service>>) -> Json<Value> {
     Json(s.view())
 }
 
-async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(mut payload): Json<Value>) -> Response {
+async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(payload): Json<Value>) -> Response {
     let asked = payload["units"].as_array().map_or(0, Vec::len);
     if asked > settings::MOST_UNITS {
         return refuse("Relay watches at most 16 UPSs.");
     }
-    let stored = s.settings();
-    // An empty box keeps the stored community string, which the page is never sent.
-    if payload["clear_community"] != true && payload["community"].as_str().is_none_or(str::is_empty) {
-        if let Some(map) = payload.as_object_mut() {
-            map.insert("community".to_owned(), stored["community"].clone());
-        }
-    }
-    let cleaned = settings::clean(&payload);
+    let mut cleaned = settings::clean(&payload);
     if cleaned["units"].as_array().map_or(0, Vec::len) != asked {
         return refuse("Each UPS needs an address: an IP address or a host name.");
     }
@@ -46,7 +39,16 @@ async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(mut payload): Js
         return refuse("Two UPSs have the same address and port. Each needs its own.");
     }
     let host = s.host();
-    if host.replace_settings(KEY, &cleaned).is_err() {
+    // An empty box keeps the stored community string, which the page is never sent: the one saved now, not before.
+    let keep = payload["clear_community"] != true && payload["community"].as_str().is_none_or(str::is_empty);
+    let saved = host.update_settings(KEY, |stored| {
+        if keep {
+            cleaned["community"] = settings::clean(stored)["community"].clone();
+        }
+        *stored = cleaned;
+        Ok::<(), ()>(())
+    });
+    if saved.is_err() {
         return refuse("The settings could not be saved.");
     }
     s.wake();

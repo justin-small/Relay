@@ -670,3 +670,54 @@ async fn the_health_and_the_connection_test_name_each_device_and_a_new_port_reco
     assert!(error.len() > 1);
     r.module.stop().await;
 }
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig();
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.send(Method::POST, &format!("{A}/devices"), Some(serde_json::json!({"host": "10.0.0.6"}))).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+}
+
+/// TEST-05 for the other routes that save: a device changed or removed, the rack's order, a note, cables and presets.
+#[tokio::test]
+async fn every_write_route_says_when_it_could_not_save() {
+    let (r, _sw, _deck, _hub) = rig_with_devices().await;
+    let preset = serde_json::json!({"device": "hub", "name": "Sunday"});
+    let cabled = serde_json::json!({"a": ["hub", "out1"], "b": ["main", "in1"]});
+    // Something to remove: a cable and a preset.
+    let (_, body) = r.send(Method::POST, &format!("{A}/cables"), Some(cabled)).await;
+    let cable = body["cables"][0]["id"].as_str().unwrap().to_owned();
+    let (status, _) = r.send(Method::POST, &format!("{A}/videohub/presets"), Some(preset)).await;
+    assert_eq!(status, StatusCode::OK);
+    let kept = r.store.get("blackmagic")["devices"].as_array().unwrap().iter().find(|d| d["id"] == "hub").unwrap()["presets"][0]["id"].as_str().unwrap().to_owned();
+    for (method, uri, body) in [
+        ("PUT", format!("{A}/devices/hub"), serde_json::json!({"place": "shelf"})),
+        ("DELETE", format!("{A}/devices/hub"), serde_json::json!({})),
+        ("POST", format!("{A}/order"), serde_json::json!({"ids": ["hub", "deck", "main"]})),
+        ("POST", format!("{A}/notes"), serde_json::json!({"device": "hub", "port": "in3", "text": "Cam 3"})),
+        ("POST", format!("{A}/cables"), serde_json::json!({"a": ["hub", "out2"], "b": ["main", "in2"]})),
+        ("DELETE", format!("{A}/cables/{cable}"), serde_json::json!({})),
+        ("POST", format!("{A}/videohub/presets"), serde_json::json!({"device": "hub", "name": "Evening"})),
+        ("DELETE", format!("{A}/videohub/presets/hub/{kept}"), serde_json::json!({})),
+    ] {
+        let said = r.store.refuses(relay_core::Module::routes(&*r.module), method, &uri, &body).await;
+        assert!(said.contains("The settings could not be saved."), "{method} {uri}: {said}");
+    }
+    r.stop().await;
+}
+
+/// Audit test 24: two switchers added at once are both in the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_at_once_both_stick() {
+    let r = rig();
+    let add = |last: u8| ("POST", format!("{A}/devices"), serde_json::json!({"host": format!("10.0.0.{last}")}));
+    // One round: a request queued behind the other leaves it to wait out every read alone.
+    let answers = r.store.at_once(relay_core::Module::routes(&*r.module), add(6), add(7)).await;
+    assert_eq!(answers, [200, 200]);
+    let saved = r.store.get("blackmagic");
+    assert_eq!(saved["devices"].as_array().map(Vec::len), Some(2), "{saved}");
+}

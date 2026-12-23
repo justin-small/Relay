@@ -11,10 +11,14 @@ import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _harness import check, done, eq, section, skip, wait_for  # noqa: E402
+from _harness import SKIP_MARK, check, done, eq, section, skip, wait_for  # noqa: E402
 from _live import NATIVE, Live, free_port, skip_without_server  # noqa: E402
 
 MOCK = NATIVE / "target" / "debug" / "examples" / ("relay-mock.exe" if os.name == "nt" else "relay-mock")
+
+LIGHTKEY = ("lightkey:Main:Walk-in", "lightkey:Main:Worship", "lightkey:Main:Strobe")
+VISTA = ("vista:EX.1.0.1.0.0", "vista:EX.1.0.1.0.1", "vista:EX.1.0.1.0.2")
+OSC_CUES = LIGHTKEY + VISTA
 
 skip_without_server()
 if shutil.which("cargo") is None:
@@ -60,15 +64,17 @@ def config_for(d: dict) -> dict:
         config["audio_mixers"] = {"desks": [{"id": i, "name": i, "model": m, "host": host} for i, m in
                                             [("a", "avantis"), ("y", "cl5"), ("x", "x32"), ("w", "wing")]]}
     config["lighting"] = {"programs": [{"id": k, "name": k, "backend": b, "host": host, "port": port(k)} for k, b in
-                                       [("tlc", "thelightingcontroller"), ("qlcplus", "qlcplus")]],
-                          "passwords": json.dumps({"tlc": at("tlc", "Password")})}
+                                       [("tlc", "thelightingcontroller"), ("qlcplus", "qlcplus"), ("lightkey", "lightkey"), ("vista", "vista")]],
+                          "passwords": json.dumps({"tlc": at("tlc", "Password")}),
+                          # Lightkey and Vista list nothing, so their cues are typed onto a page: only those can be pressed.
+                          "pages": [{"id": "osc", "name": "OSC", "cues": [{"id": c, "name": c} for c in OSC_CUES]}]}
     config["wireless_mics"] = {"receivers": [{"id": "a1", "name": "Rack", "host": host, "port": port("shure"), "channels": 2}]}
     config["tally_arbiter"] = {"host": host, "port": port("tally_arbiter")}
     config["prodmesh_rta"] = {"url": at("rta", "Address")}
     config["open_sound_meter"] = {"port": int(at("open_sound_meter"))}
     config["planning_center"] = {"app_id": "mock", "secret": "mock"}
     config["youtube"] = {"client_id": "mock", "client_secret": "mock"}
-    video, preset = at("camera_rtsp", "Address"), [{"number": 1, "name": "Wide", "token": "p1"}]
+    video, preset = at("camera_rtsp", "Address"), [{"number": 1, "name": "Wide", "token": "p1"}, {"number": 2, "name": "Tight", "token": "p2"}]
     config["cameras"] = {"cameras": [
         {"id": "c1", "name": "Door", "url": video},
         {"id": "c2", "name": "Balcony", "url": video, "ptz": "onvif", "ptz_address": at("camera_onvif", "ONVIF address"), "presets": preset},
@@ -111,7 +117,7 @@ with section("relay-mock and Relay together"):
                       relay.log.read_text(encoding="utf-8", errors="replace")[-2000:])
 
             # Connecting is not enough: each module has to understand what its fake says.
-            def reads(label: str, path: str, found) -> None:
+            def reads(label: str, path: str, found, within: float = 5) -> None:
                 last: dict = {}
 
                 def ok() -> bool:
@@ -121,7 +127,8 @@ with section("relay-mock and Relay together"):
                     except (KeyError, IndexError, TypeError):  # not there yet
                         return False
 
-                check(label, wait_for(ok, timeout=5), json.dumps(last.get("doc"))[:600])
+                # allow-timeout: a silent UDP device is only missed after its driver's quiet limit, and a dropped one is retried with a growing wait
+                check(label, wait_for(ok, timeout=within), json.dumps(last.get("doc"))[:900])
 
             reads("OBS is connected", "obs", lambda x: x["machines"][0]["live"]["state"] == "connected")
             reads("REAPER's tracks are read", "reaper", lambda x: x["machines"][0]["state"]["tracks"][0]["name"] == "Pastor")
@@ -223,6 +230,153 @@ with section("relay-mock and Relay together"):
             picked = owner.post("/api/admin/planning-center/service-types", json={"ids": [t["id"] for t in tested["service_types"]]})
             eq("Planning Center's service type is followed", picked.status_code, 200)
             reads("today's plan is read", "planning-center/live", lambda x: x["service_types"][0]["plan"]["title"] == "Mock Sunday" and x["service_types"][0]["items"])
+
+            with section("every device goes away and comes back, with Relay running"):
+                def switch(name: str, to: str) -> None:
+                    eq(f"the fake {name} goes {to}", page.post(f"/act/{name}/{to}", json={}).status_code, 200)
+
+                was: dict = {}  # each device's status while it was away
+                gear: list = []
+
+                def away(name: str, path: str, up, gone, change: tuple[str, str] | None = None, changed=None) -> None:
+                    """A device to take offline until `path` says so, change while away, bring back and read again."""
+                    gear.append((name, path, up, gone, change, changed))
+
+                away("obs", "obs", lambda x: x["machines"][0]["live"]["state"] == "connected",
+                     lambda x: x["machines"][0]["live"]["state"] != "connected",
+                     ("cpu", "55"), lambda x: x["machines"][0]["live"]["stats"]["cpu"] == 55)
+                away("propresenter", "propresenter/live", lambda x: x["connected"],
+                     lambda x: not x["connected"], ("present", "Closing"), lambda x: x["title"] == "Closing")
+                away("reaper", "reaper", lambda x: x["machines"][0]["state"]["reached"],
+                     lambda x: not x["machines"][0]["state"]["reached"],
+                     ("arm", "1"), lambda x: x["machines"][0]["state"]["tracks"][0]["armed"] is False)
+                for index, name in enumerate(("atem", "hyperdeck", "videohub")):
+                    changes = {
+                        "atem": (("program", "3"), lambda x: x["devices"][0]["mix_effects"][0]["program"] == 3),
+                        "hyperdeck": (("clip", "Take three.mov"), lambda x: "Take three.mov" in json.dumps(x["devices"][1]["hyperdeck"])),
+                        "videohub": (("route", "1"), lambda x: x["devices"][2]["videohub"]["outputs"][2]["input"] == 0),
+                    }[name]
+                    away(name, "blackmagic", lambda x, i=index: x["devices"][i]["connected"],
+                         lambda x, i=index: not x["devices"][i]["connected"], *changes)
+                away("unifi", "unifi", lambda x: not x["problem"], lambda x: x["problem"],
+                     # The console forgets it at once; Relay keeps it a while, marked missing.
+                     ("remove", "Lobby TV"), lambda x: not any(c["name"] == "Lobby TV" and not c["missing"] for c in x["clients"]))
+                away("dante", "dante", lambda x: x["devices"][0]["reachable"] is True,
+                     lambda x: x["devices"][0]["reachable"] is not True,
+                     ("subscribe", "Talk@Mock-Console"), lambda x: "Talk" in json.dumps(x["devices"][0]["subscriptions"]))
+                if "allen_heath" in d:
+                    for index, name in [(0, "allen_heath"), (1, "yamaha"), (2, "x32"), (3, "wing")]:
+                        away(name, "audio_mixers", lambda x, i=index: x["desks"][i]["connected"],
+                             lambda x, i=index: not x["desks"][i]["connected"],
+                             ("rename" if name in ("allen_heath", "yamaha") else "name", "Guest"),
+                             lambda x, i=index: x["desks"][i]["strips"][0]["name"] == "Guest")
+                else:
+                    print(f"{SKIP_MARK} the Allen & Heath fake did not start (its port is taken), so no sound desk was checked")
+                for program in ("tlc", "qlcplus"):
+                    away(program, "lighting", lambda x, p=program: not next(r for r in x["programs"] if r["id"] == p)["error"],
+                         lambda x, p=program: next(r for r in x["programs"] if r["id"] == p)["error"],
+                         ("add", ""), lambda x, p=program: any(c["program"] == p and c["name"] == "Blackout" for c in x["cues"]))
+                away("shure", "wireless-mics", lambda x: x["cards"][0]["online"] is True,
+                     lambda x: x["cards"][0]["online"] is not True,
+                     ("battery", "33"), lambda x: "33" in json.dumps(x["cards"][0]["battery"]))
+                away("tally_arbiter", "tally-arbiter", lambda x: x["connected"], lambda x: not x["connected"],
+                     ("program", "d2"), lambda x: x["cameras"][1]["program"])
+                # The sound levels go to the meters, not into these documents. Relay drops the count and the signal with a
+                # connection, so both can only come from the new one.
+                away("rta", "prodmesh-rta", lambda x: x["connected"], lambda x: not x["connected"] and x["messages"] == 0,
+                     ("silence", ""), lambda x: x["messages"] > 0 and x["signal"] == "silent")
+                away("open_sound_meter", "open-sound-meter", lambda x: x["heard"], lambda x: not x["heard"],
+                     changed=lambda x: x["packets"] > was["open_sound_meter"]["packets"])
+
+                # All away at once: some are only missed after half a minute, and one after another outlasts run_all's limit.
+                for name, path, up, *_ in gear:
+                    reads(f"{name}: connected before", path, up, 40)
+                for name, *_ in gear:
+                    switch(name, "offline")
+                for name, path, _, gone, change, _ in gear:
+                    reads(f"{name}: Relay says it is gone", path, gone, 70)
+                    was[name] = owner.get(f"/api/admin/{path}").json()
+                    if change:
+                        acted = page.post(f"/act/{name}/{change[0]}", json={"value": change[1]})
+                        eq(f"{name}: changed while away", acted.status_code, 200)
+                for name, *_ in gear:
+                    switch(name, "online")
+                for name, path, up, _, _, changed in gear:
+                    reads(f"{name}: comes back" + (" with what changed" if changed else ""), path,
+                          lambda x, up=up, changed=changed: up(x) and (changed is None or changed(x)), 40)
+
+                # These are only asked when someone does something, so the answer to that is their status.
+                def on_request(name: str, ok, change: tuple[str, str] | None = None, changed=None) -> None:
+                    check(f"{name}: answers before", wait_for(ok, timeout=40))  # allow-timeout: a failed request backs off
+                    switch(name, "offline")
+                    check(f"{name}: Relay says it did not answer", wait_for(lambda: not ok(), timeout=40))  # allow-timeout: an open picture ends first
+                    if change:
+                        eq(f"{name}: changed while away", page.post(f"/act/{name}/{change[0]}", json={"value": change[1]}).status_code, 200)
+                    switch(name, "online")
+                    check(f"{name}: answers again", wait_for(ok, timeout=40))  # allow-timeout: a failed request backs off
+                    if changed:
+                        check(f"{name}: with what is new", wait_for(changed, timeout=5), json.dumps(devices()[name]["state"])[:600])
+
+                def answered(path: str, body: dict) -> bool:
+                    r = owner.post(path, json=body, timeout=30)
+                    return r.status_code == 200 and r.json().get("ok", True) is True
+
+                def heard(name: str, key: str) -> int:
+                    return len(devices()[name]["state"][key])
+
+                # A camera takes orders and says nothing of itself, so what is new is an order Relay had not sent before.
+                for camera, name in (("c2", "camera_onvif"), ("c3", "camera_visca")):
+                    on_request(name, lambda c=camera: answered(f"/api/admin/cameras/{c}/ptz", {"action": "recall", "preset": 1}))
+                    before = heard(name, "commands from Relay")
+                    check(f"{name}: recalls the other preset", answered(f"/api/admin/cameras/{camera}/ptz", {"action": "recall", "preset": 2}))
+                    check(f"{name}: the new order arrives", wait_for(lambda n=name, b=before: heard(n, "commands from Relay") > b, timeout=5))
+
+                def service_types() -> list:
+                    r = owner.post("/api/admin/planning-center/test", json={}, timeout=30)
+                    return [t["name"] for t in r.json().get("service_types", [])] if r.status_code == 200 else []
+
+                on_request("planning_center", lambda: answered("/api/admin/planning-center/test", {}),
+                           ("service_type", "Midweek"), lambda: service_types() == ["Midweek"])
+
+                on_request("webhook", lambda: answered("/api/admin/alert-events/test", {}))
+                before = heard("webhook", "received")
+                check("webhook: takes another test", answered("/api/admin/alert-events/test", {}))
+                check("webhook: and receives it", wait_for(lambda: heard("webhook", "received") > before, timeout=5))
+
+                def youtube_health() -> dict:
+                    r = owner.post("/api/admin/youtube/check", json={}, timeout=30)
+                    return r.json()["health"] if r.status_code == 200 else {"level": "warn", "detail": r.text}
+
+                on_request("youtube", lambda: youtube_health()["level"] != "warn",
+                           ("live", ""), lambda: youtube_health()["detail"] == "Live: Mock service")
+
+                # The fake sends the same pictures for ever, so there is no new value to see: only that they stop and start.
+                def picture() -> bool:
+                    with owner.stream("GET", "/cameras/stream/c1", timeout=30) as r:
+                        return r.status_code == 200 and next(r.iter_bytes(), b"")[4:8] == b"ftyp"
+
+                on_request("camera_rtsp", picture)
+
+                # Lightkey and Vista answer nothing, so Relay cannot know they are away. All that can be shown is that a cue
+                # pressed meanwhile is lost and the next one arrives.
+                reads("Lightkey and Vista are shown as only sent to", "lighting",
+                      lambda x: {p["id"] for p in x["programs"] if not p["answers"]} == {"lightkey", "vista"})
+                # What each cue's OSC address holds. A Vista press is two messages, the button down and up.
+                for name, cues_of, marks in [("lightkey", LIGHTKEY, ("Walk-in", "Worship", "Strobe")), ("vista", VISTA, ("col/0 ", "col/1 ", "col/2 "))]:
+                    def press(cue: str, name: str = name) -> None:
+                        eq(f"{name}: {cue} is sent", owner.post("/api/admin/lighting/press", json={"cue": cue}).status_code, 200)
+
+                    def received(name: str = name) -> str:
+                        return json.dumps(devices()[name]["state"]["received"])
+
+                    press(cues_of[0])
+                    check(f"{name}: the cue arrives", wait_for(lambda: marks[0] in received(), timeout=5), received())
+                    switch(name, "offline")
+                    press(cues_of[1])
+                    switch(name, "online")
+                    press(cues_of[2])
+                    check(f"{name}: the next cue arrives after it is back", wait_for(lambda: marks[2] in received(), timeout=5), received())
+                    check(f"{name}: and the one sent while it was away did not", marks[1] not in received(), received())
 
         with section("the control page changes a fake"):
             ok = page.post("/act/obs/scene", json={"value": "Worship"})

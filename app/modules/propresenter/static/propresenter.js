@@ -76,7 +76,8 @@
     note.textContent = says[0]; note.className = 'note ' + says[1];
   }
   async function ppAskHelpers() {
-    try { ppHelpers = (await api('/api/admin/propresenter/helpers')).helpers; } catch (e) { return; /* only someone who manages may */ }
+    if (!relayUI.can('propresenter.manage')) return; // the list is only for someone who manages
+    try { ppHelpers = (await api('/api/admin/propresenter/helpers')).helpers; } catch (e) { return; /* asked again on the next draw */ }
     ppDrawVia();
   }
   $('ppVia').addEventListener('change', function () { ppReadComputer(); ppDrawVia(); });

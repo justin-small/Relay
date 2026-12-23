@@ -1,8 +1,7 @@
 """Alert events out (#219) over HTTP against the running servers (#663, #682): the OSC packet and the webhook body that really leave, the settings and
 their refusals, the Companion state read, and the module switched on and off.
 
-The black-box half of tests/test_alert_events.py, against the Rust module. Nothing is
-replaced: the webhook goes to a real HTTP server of this test's and the OSC message to a real UDP socket.
+Nothing is replaced: the webhook goes to a real HTTP server of this test's and the OSC message to a real UDP socket.
 
 Run: .venv/bin/python tests/test_alert_events_live.py
 """
@@ -79,7 +78,7 @@ try:
         with section("delivery"):
             r = admin.post(A + "/test")
             eq("a test event is sent to both", r.json(), {"ok": True, "detail": "A test event was sent."})
-            wait_for(lambda: hooks)
+            check("the webhook was called", wait_for(lambda: hooks))
             eq("the webhook got it as JSON from Relay", (hooks[0]["path"], hooks[0]["type"], hooks[0]["agent"], hooks[0]["body"]["event"],
                                                            hooks[0]["body"]["at"].endswith("Z")), ("/hook", "application/json", "Relay", "test", True))
             eq("OSC got /relay/test", udp.recvfrom(2048)[0], osc("/relay/test", "Relay"))
@@ -105,7 +104,7 @@ try:
             check("the screen was told the alert", bool(aid), aid)
             viewer.post("/api/alerts/ack", json={"id": aid, "screen": "Booth TV"})
             eq("an acknowledge goes out with where it was seen", udp.recvfrom(2048)[0], osc("/relay/alert/acknowledged", "FOH", "Booth TV", ""))
-            wait_for(lambda: len(hooks) >= 2)
+            check("the webhook was called again", wait_for(lambda: len(hooks) >= 2))
             eq("the webhook got both in order", [h["body"]["event"] for h in hooks], ["alert.sent", "alert.acknowledged"])
             eq("and what it says", (hooks[1]["body"]["button"], hooks[1]["body"]["seen_on"], hooks[1]["body"]["from"]), ("FOH", "Booth TV", "Drums"))
 

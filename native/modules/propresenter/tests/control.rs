@@ -377,3 +377,14 @@ async fn next_item_goes_to_the_focused_playlist_until_relay_triggers_one() {
     r.fake.lock().no_focus = false;
     r.module.stop().await;
 }
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said, _) = r.send(axum::http::Method::POST, "/api/admin/propresenter", Some(serde_json::json!({"enabled": true, "host": "10.0.0.7", "port": 1025}))).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+}

@@ -2,7 +2,6 @@
 //! A panel's button end to end (#223): the server's own panel registry hands a panel its key, the Panel buttons module takes
 //! the press, and Companion and a webhook (real sockets) are called.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +15,7 @@ use relay_auth::{Auth, Cost};
 use relay_core::access::Authorizer;
 use relay_core::caps::{page_ref, PanelButtons, PanelPages, PanelsCap, PANELS, PANEL_BUTTONS, PANEL_PAGES};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_server::accounts::Accounts;
 use relay_server::pages::Pages;
@@ -25,23 +25,6 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
-
-#[derive(Default)]
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        self.replace(key, changes)
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
 
 struct Anyone;
 

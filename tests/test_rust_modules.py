@@ -29,7 +29,19 @@ ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
 MODULE_MAY_USE = {"relay-core", "relay-bus", "relay-ndi", "relay-rf"}
 # A module opens no socket of its own (the Rust form of netsock's rule, #345): `tokio::net`, `std::net::*Socket/Stream/Listener`,
 # `socket2`. A `// allow-socket: <reason>` on the line marks one that is right (an address type is not a socket).
-SOCKET_USE = re.compile(r"^(?!.*allow-socket:).*(tokio::net|std::net::(Tcp|Udp)|socket2)", re.M)
+SOCKET_USE = re.compile(r"\b(?:tokio::net|std::net::(?:Tcp|Udp)\w*|socket2)\b"
+                        r"|\b(?:connect_async\w*|reqwest::(?:get|Client::(?:new|builder))|(?:TcpStream|UdpSocket)::(?:connect|bind)\w*)\s*\(")
+# `use tokio::{net::..}` and `use std::{.., net::{TcpStream, ..}}`, over several lines.
+GROUPED_USE = re.compile(r"\buse\s+(tokio|std)::\{[^;]*;", re.S)
+NET_IN_GROUP = {"tokio": re.compile(r"\bnet\b"), "std": re.compile(r"\bnet::(?:\{[^}]*)?\b(?:Tcp|Udp)")}
+# Core files that may name a module id as text, with why.
+CORE_MAY_NAME: dict[str, str] = {
+    "relay-server/src/app.rs": "\"crew\" is a traffic class as well as a module",
+    "relay-server/src/harden/layer.rs": "\"crew\" is a traffic class as well as a module",
+    "relay-server/src/network_routes.rs": "the \"crew\" traffic class, and \"dante\" as a kind of gear",
+    "relay-server/src/tally.rs": "\"cameras\" is a list in the tally payload",
+    "relay-server/src/boards_routes.rs": "reads the signage port for a board button (#1098, TEST-13: core should ask Host)",
+}
 
 
 def manifest(path: Path) -> dict:
@@ -69,7 +81,20 @@ def rust_files(folder: Path) -> list[Path]:
 def socket_breaches(name: str, folder: Path) -> list[str]:
     return [f"{name}/{src.relative_to(folder)} opens its own socket: ask Host::net() for the traffic class's connection, so it "
             "leaves by the port the operator assigned (docs/rust-server.md)"
-            for src in rust_files(folder / "src") if SOCKET_USE.search(src.read_text(encoding="utf-8"))]
+            for src in rust_files(folder / "src") if opens_socket(src.read_text(encoding="utf-8"))]
+
+
+def opens_socket(src: str) -> bool:
+    """A line naming a socket or a library that dials, not marked and not a comment; or the same in a grouped `use`."""
+    text = "\n".join(ln for ln in src.splitlines() if "allow-socket:" not in ln and not ln.lstrip().startswith("//"))
+    return bool(SOCKET_USE.search(text)
+                or any(NET_IN_GROUP[g.group(1)].search(g.group(0)) for g in GROUPED_USE.finditer(text)))
+
+
+def ids_named_in_core(ids: list[str], src: str) -> list[str]:
+    """Module ids read out of settings in core Rust: `cfg["signage"]`, `.get("signage")`."""
+    code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("//"))
+    return [i for i in ids if re.search(rf"""(?:\[|\bget\(|\bpointer\()\s*"/?{i}["/]""", code)]
 
 
 def route_prefixes(folder: Path) -> list[str]:
@@ -153,7 +178,27 @@ with section("core's pages and scripts name no module's route"):
     eq("none is named by core", {n: named_by_core(p, core_web) for n, p in declared.items() if named_by_core(p, core_web)}, {})
     eq("a named route is caught", named_by_core(["/api/admin/demo"], 'api("/api/admin/demo/state")'), ["/api/admin/demo"])
 
+with section("core reads no module's settings by name"):
+    crates = workspace_crates()
+    ids = sorted(folder.name for folder, _m in module_crates(crates).values())
+    found = {}
+    for name in ("relay-core", "relay-server"):
+        for src in rust_files(crates[name][0] / "src"):
+            rel = f"{name}/{src.relative_to(crates[name][0]).as_posix()}"
+            hits = ids_named_in_core(ids, src.read_text(encoding="utf-8"))
+            if hits and src.name != "modules.rs" and rel not in CORE_MAY_NAME:
+                found[rel] = hits
+    eq("no core file names a module id (ask the module through Host, or list it in CORE_MAY_NAME with why)", found, {})
+
 with section("the rules catch a breach"):
+    for label, breach in {"a grouped tokio import": "use tokio::{io, net::TcpStream};",
+                          "a grouped std import": "use std::{\n    io,\n    net::{SocketAddr, UdpSocket},\n};",
+                          "a library that dials": "let ws = tokio_tungstenite::connect_async(url).await;",
+                          "an HTTP client of its own": "let c = reqwest::Client::new();"}.items():
+        check(f"{label} is caught", opens_socket(breach))
+    check("an address type is not a socket", not opens_socket("use std::{io, net::{IpAddr, SocketAddr}};"))
+    eq("core reading a module's settings is caught", ids_named_in_core(["demo"], 'let p = cfg["demo"]["port"];'), ["demo"])
+
     tmp = Path(tmpdir("relay-rust-modules-"))
 
     def crate(folder: str, name: str, deps: str = "", src: str = "") -> tuple[Path, dict]:

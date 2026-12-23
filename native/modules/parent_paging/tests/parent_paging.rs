@@ -16,7 +16,8 @@ use relay_core::caps::{CheckinsReads, Failure, MessageCalls, PageService, PagesC
 use relay_core::access::Caller;
 use relay_core::commands::{self, Dispatch, Sent};
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Health, HealthState, Host, Module, Net, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Health, HealthState, Host, Module, Net, Shutdown};
 use relay_module_parent_paging::checkins::{self, clean_code, short_name, Unavailable};
 use relay_module_parent_paging::pager::{self, Fault, Pager};
 use relay_module_parent_paging::settings::{self, clean_stored};
@@ -149,28 +150,6 @@ impl PageService for Pages {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Board {
     notes: Mutex<Vec<String>>,
@@ -188,6 +167,7 @@ impl Authorizer for Board {
 struct Rig {
     module: Arc<ParentPaging>,
     host: Host,
+    store: Arc<Store>,
     pager: Arc<Pager>,
     pp: Arc<FakePp>,
     board: Arc<Board>,
@@ -215,8 +195,8 @@ fn rig() -> Rig {
 }
 
 fn rig_on(net: Net) -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
-    let host = Host::new(Shutdown::new()).with_store(store).with_net(net);
+    let store = Arc::new(Store::default());
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _).with_net(net);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let pc = Arc::new(FakePc::default());
@@ -228,7 +208,7 @@ fn rig_on(net: Net) -> Rig {
     let module = Arc::new(ParentPaging::new());
     module.attach(&host);
     let pager = Arc::clone(module.pager().expect("attached"));
-    Rig { module, host, pager, pp, board }
+    Rig { module, host, store, pager, pp, board }
 }
 
 impl Rig {
@@ -875,4 +855,40 @@ fn the_panels_waiting_to_pair_are_kept_a_limited_number_at_a_time() {
     assert_eq!((waiting.key("000"), waiting.ids().len()), (None, PENDING_MAX - 1));
     waiting.clear();
     assert!(waiting.ids().is_empty());
+}
+
+/// TEST-05: every route that saves says so when the settings could not be written, and changes nothing.
+#[tokio::test]
+async fn every_write_route_says_when_it_could_not_save() {
+    use relay_core::caps::{PanelCert, PanelsCap, PANELS, PANEL_CERT};
+    let r = rig();
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(OnePanel))));
+    r.host.provide("core", PANEL_CERT, Arc::new(PanelCert { fingerprint: Box::new(|| vec!["AA"; 32].join(":")), port: Box::new(|| 8443) }));
+    let (room, _) = r.add_room().await;
+    let rid = room["id"].as_str().unwrap().to_owned();
+    let panel = "1".repeat(32);
+    r.post("/paging/_panel/state", json!({"panel": panel, "key": "b".repeat(32)})).await;
+    let pair = format!("{A}/panels/{panel}/pair");
+    let paired = json!({"room": rid, "code": "A146 AAA4 616B B2F6"});
+    let said = r.store.refuses(r.module.routes(), "POST", &pair, &paired).await;
+    assert!(said.contains("The settings could not be saved."), "{pair}: {said}");
+    assert_eq!(r.post(&pair, paired).await.0, StatusCode::OK);
+
+    let moved = format!("{A}/panels/{panel}");
+    let settings = format!("{A}/settings");
+    let rooms = format!("{A}/rooms");
+    let one = format!("{A}/rooms/{rid}");
+    let link = format!("{A}/rooms/{rid}/new-link");
+    for (method, uri, body) in [
+        ("PUT", &moved, json!({"room": rid})),
+        ("DELETE", &moved, json!({})),
+        ("PUT", &settings, json!({"mode": "auto"})),
+        ("POST", &rooms, json!({"location_id": "302", "name": "Babies", "event": "Sunday Kids"})),
+        ("PUT", &one, json!({"name": "Room three"})),
+        ("POST", &link, json!({})),
+        ("DELETE", &one, json!({})),
+    ] {
+        let said = r.store.refuses(r.module.routes(), method, uri, &body).await;
+        assert!(said.contains("The settings could not be saved."), "{method} {uri}: {said}");
+    }
 }

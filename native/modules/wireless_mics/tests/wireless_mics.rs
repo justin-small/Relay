@@ -18,7 +18,8 @@ use http_body_util::BodyExt;
 use relay_core::access::{Caller, Peer};
 use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, RundownNow, DIRECTORY, DIRECTORY_CHANGED, RUNDOWN_NOW};
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, HealthState, Host, Module, Net, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, HealthState, Host, Module, Net, Shutdown};
 use relay_module_wireless_mics::service::{card_level, warnings_for};
 use relay_module_wireless_mics::settings::{clean_settings, validate};
 use relay_module_wireless_mics::shure::{apply, audio_percent, parse, rf_percent, Chan, Receiver};
@@ -228,28 +229,6 @@ async fn a_receiver_that_sends_nonsense_is_dropped() {
 }
 
 // ------------------------------------------------------------------ positions, cards and the admin routes
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 /// Who is calling, what they may do, and what the audit log was told.
 #[derive(Default)]
 struct Board {
@@ -313,7 +292,7 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -480,4 +459,30 @@ fn validate_uses_the_directory_it_is_given() {
     assert!(validate(&raw, None).is_err(), "with no directory a position cannot be checked");
     assert_eq!(validate(&json!({"receivers": "abc"}), None).unwrap_err().0, "A receiver needs an address: its IP address or name.");
     assert_eq!(validate(&json!({"receivers": [], "manual": null, "assign": {}}), None).unwrap(), clean_settings(&Value::Null), "falsy lists are skipped");
+}
+
+/// Audit test 24: a setting saved while a renamed position is being written into the assignments is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_at_once_both_stick() {
+    let r = rig().await;
+    r.put(json!({"manual": [{"id": "m1", "name": "Choir pack"}], "assign": {"manual:m1": {"position_ref": "position:pco:7/9"}}})).await;
+    r.module.start(r.host.clone(), json!({})).await.unwrap();
+    *r.church.0.lock().unwrap() = vec![DirItem { reference: "position:pco:7/9".into(), name: "Choir".into(), parent: String::new(), team: String::new(), missing: false }];
+    let host = r.host.clone();
+    let renaming = async move { tokio::task::spawn_blocking(move || host.announce(DIRECTORY_CHANGED, "pco")).await.is_ok() };
+    assert_eq!(r.store.meanwhile("wireless_mics", |v| v["low_battery"] = json!(33), renaming).await, Some(true));
+    let saved = r.saved();
+    assert_eq!((&saved["low_battery"], &saved["assign"]["manual:m1"]["position_name"]), (&json!(33), &json!("Choir")), "{saved}");
+    r.module.stop().await;
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said) = r.put(serde_json::json!({})).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
 }

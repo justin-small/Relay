@@ -136,7 +136,7 @@ impl Module for RfMonitor {
                 &host,
                 MANIFEST.id,
                 "rf_monitor.preflight",
-                Command::post("Pre-service RF check", "Reads every mic on the roster now and says which have a good carrier. Only reads; nothing in the room changes.", "rf_monitor.control", relay_core::commands::Risk::Safe, "/api/admin/rf-monitor/preflight"),
+                Command::post("Pre-service RF check", "Reads every mic on the roster now and says which have a good carrier. Only reads; nothing in the room changes.", "rf_monitor.control", relay_core::commands::Risk::Safe, "/api/admin/rf-monitor/preflight").reads("/api/admin/rf-monitor"),
             );
             if let Some(service) = self.service.get() {
                 let feed = Arc::clone(service);

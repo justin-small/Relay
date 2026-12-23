@@ -549,3 +549,32 @@ async fn the_routes_are_gated_and_answer_with_fixed_sentences() {
     let (st, body, _) = r.send(Method::POST, &format!("{B}/link/refresh"), Some(json!({}))).await;
     assert_eq!((st.as_u16(), body["error"].clone()), (502, json!("ProPresenter refused the request (503).")), "a refusing ProPresenter is a fixed sentence");
 }
+
+/// Audit test 24: a pairing made elsewhere while the settings page, or another pairing, saves is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_at_once_both_stick() {
+    for (path, body) in [("", json!({"view_only": true})), ("/link/mapping", json!({"item": "Closing Prayer", "uuid": "LIB-WEL", "name": "Welcome Slides"}))] {
+        let b = std::sync::Arc::new(bench(json!({})).await);
+        let page = std::sync::Arc::clone(&b);
+        let saving = async move { page.r.send(Method::POST, &format!("{B}{path}"), Some(body)).await.0.as_u16() };
+        let elsewhere = |v: &mut Value| v["link"]["mapping"] = json!([{"item": "Sermon", "uuid": "LIB-SERM", "name": "Sermon: Grace"}]);
+        assert_eq!(b.r.store.meanwhile("propresenter", elsewhere, saving).await, Some(200), "{path}");
+        let saved = b.r.store.get("propresenter");
+        assert!(saved["link"]["mapping"].as_array().is_some_and(|m| m.iter().any(|p| p["item"] == "Sermon")), "{path}: {saved}");
+    }
+}
+
+/// TEST-05: a pairing, and the playlist Relay says it owns, are not reported as saved when they could not be.
+#[tokio::test]
+async fn a_pairing_or_playlist_that_cannot_be_saved_is_not_reported_as_done() {
+    let b = bench(json!({})).await;
+    let r = &b.r;
+    r.send(Method::POST, &format!("{B}/link/refresh"), Some(json!({}))).await;
+    r.fake.lock().lists.retain(|l| !l.0.starts_with("PL-NEW"));
+    for (path, body) in [("/link/mapping", json!({"item": "Closing Prayer", "uuid": "LIB-WEL", "name": "Welcome Slides"})), ("/link/playlist", json!({}))] {
+        let before = r.store.all();
+        r.store.refuse_next_write();
+        let (code, said, _) = r.send(Method::POST, &format!("{B}{path}"), Some(body)).await;
+        r.store.assert_refused(&before, code, &said);
+    }
+}

@@ -365,6 +365,18 @@ impl Host {
         map.iter().filter_map(|(name, (_, v))| Some((name.strip_prefix(prefix)?.to_owned(), Arc::clone(v).downcast::<T>().ok()?))).collect()
     }
 
+    /// What is on offer now, sorted, as `(owner, name)`: everything provided and, as `listens <topic>`, every listener.
+    /// For checking that a module switched off leaves nothing behind.
+    #[must_use]
+    pub fn offered(&self) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = self.shared.lock().map_or_else(|_| Vec::new(), |map| map.iter().map(|(name, (who, _))| (who.clone(), name.clone())).collect());
+        if let Ok(heard) = self.heard.lock() {
+            all.extend(heard.iter().map(|(who, topic, _)| (who.clone(), format!("listens {topic}"))));
+        }
+        all.sort();
+        all
+    }
+
     /// Take back everything `owner` provided and every event it listens to.
     pub fn withdraw_all(&self, owner: &str) {
         if let Ok(mut map) = self.shared.lock() {

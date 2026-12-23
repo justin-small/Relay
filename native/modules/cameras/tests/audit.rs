@@ -152,10 +152,16 @@ async fn switching_off_lets_no_feed_start() {
     assert!(rig.service.feed("c1").is_some());
 }
 
+/// A test that needs `tool` and cannot have it: a skip, or a failure where `RELAY_REQUIRE_TOOLS` names the tool.
+fn without(tool: &str) {
+    assert!(!std::env::var("RELAY_REQUIRE_TOOLS").is_ok_and(|r| r.split(',').any(|n| n == tool)), "{tool} is required here");
+    eprintln!("skipped: {tool} is not installed"); // allow-skip: fails when RELAY_REQUIRE_TOOLS names the tool
+}
+
 #[tokio::test]
 async fn a_multiview_left_open_stops_connecting_when_the_module_is_off() {
     if decode::ffmpeg().is_none() {
-        eprintln!("skipped: ffmpeg is not installed");
+        without("ffmpeg");
         return;
     }
     let camera = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");

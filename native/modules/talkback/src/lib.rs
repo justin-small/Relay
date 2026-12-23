@@ -170,9 +170,7 @@ impl Module for Talkback {
             Some(dir) => Service::in_folder(host.clone(), dir),
             None => Service::new(host.clone()),
         };
-        let ctx = Ctx { host: host.clone(), service };
-        ctx.service.provide();
-        let _ = self.ctx.set(ctx);
+        let _ = self.ctx.set(Ctx { host: host.clone(), service });
     }
 
     fn detach(&self, host: &Host) {
@@ -182,6 +180,7 @@ impl Module for Talkback {
     fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             if let Some(c) = self.ctx.get() {
+                c.service.provide();
                 c.service.bind();
                 // Lanes that follow the schedule start and stop with its services (#841).
                 c.service.follow(std::sync::Arc::new(follow::wall));
@@ -203,6 +202,7 @@ impl Module for Talkback {
             if let Some(c) = self.ctx.get() {
                 c.host.withdraw_all(commands::OWNER);
                 c.service.shutdown().await;
+                c.host.withdraw_all(MANIFEST.id);
             }
         })
     }

@@ -2,36 +2,20 @@
 //! What Planning Center announces and hears (#666): `plan.changed` when the followed plans change, the offered service feeds when one is
 //! followed or dropped (the panels' pickers), and a rename in the directory rewriting the names saved in the rundown.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use relay_core::caps::{Described, DirItem, Directory, DirectoryCap, CUE_HEARD, DIRECTORY,DIRECTORY_CHANGED, OFFERED_CHANGED, PLAN_CHANGED, PlanItemLeftCap, PLAN_ITEM_LEFT};
+use relay_core::testkit::Store;
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_module_planning_center::client::Services;
 use relay_module_planning_center::follower::{MakeClient, Track};
 use relay_module_planning_center::PlanningCenter;
 use serde_json::{json, Value};
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, _key: &str, _changes: &Value) -> Result<(), relay_core::AppError> {
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 fn rig(saved: &Value) -> (PlanningCenter, Host, Arc<Store>) {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     store.replace("planning_center", &relay_module_planning_center::settings::clean_stored(saved)).unwrap();
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     // No client: nothing is fetched, the follower is driven by hand.

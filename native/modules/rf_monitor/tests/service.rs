@@ -108,12 +108,21 @@ impl Drop for Rig {
 /// A host with the alert button, a roster of two mics at 518.425 and 521.1 MHz on one SDR that is there, and the first
 /// carrier on the air. `extra` is merged over the settings.
 fn rig(extra: &Value, plugged_in: bool) -> Rig {
+    rig_on(None, extra, plugged_in)
+}
+
+/// [`rig`] with the settings kept in `store` in place of a config file.
+fn rig_on(store: Option<Arc<relay_core::testkit::Store>>, extra: &Value, plugged_in: bool) -> Rig {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("relay-rf-monitor-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.json"), "{}").unwrap();
     let config = Arc::new(Config::load(Path::new(&dir.join("config.json"))).unwrap());
-    let host = Host::new(Shutdown::new()).with_store(Arc::new(PlainStore(Arc::clone(&config))));
+    let host = Host::new(Shutdown::new());
+    let host = match store {
+        Some(store) => host.with_store(store),
+        None => host.with_store(Arc::new(PlainStore(Arc::clone(&config)))),
+    };
     let board = Arc::new(Board::default());
     let cap: Arc<dyn AlertButtons> = Arc::clone(&board) as Arc<dyn AlertButtons>;
     host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(cap)));
@@ -329,6 +338,23 @@ async fn auto_gain_sets_the_highest_gain_that_does_not_overload_and_saves_it() {
     assert_eq!(rig.host.settings("rf_monitor").unwrap()["devices"][0]["gain"], gain);
     until("the readers to be rebuilt with it", || *rig.gain.lock().unwrap() == Some(i32::try_from(gain).unwrap())).await;
     assert!(service.auto_gain("nope").await.is_err());
+    service.stop().await;
+}
+
+/// TEST-05: the two routes that save what the radio found say so when they could not.
+#[tokio::test]
+async fn what_the_radio_found_is_not_reported_as_saved_when_it_could_not_be() {
+    let store = Arc::new(relay_core::testkit::Store::default());
+    let rig = rig_on(Some(Arc::clone(&store)), &json!({}), true);
+    rig.host.set_authorizer(Arc::new(relay_core::testkit::Gate::default()));
+    let service = Arc::clone(rig.service());
+    service.start();
+    until("the SDR", || service.view()["devices"][0]["state"] == "reading").await;
+    for (uri, body) in [("/api/admin/rf-monitor/autogain", json!({"device": "d1"})), ("/api/admin/rf-monitor/spurs", json!({}))] {
+        let said = store.refuses(rig.module.routes(), "POST", uri, &body).await;
+        assert!(said.contains("could not be saved"), "{uri}: {said}");
+        until("the SDR again", || service.view()["devices"][0]["state"] == "reading").await;
+    }
     service.stop().await;
 }
 

@@ -3,7 +3,7 @@
 //! a rig that gives the module recording stand-ins for what core offers it (stream status, alert buttons, the audit log, the schedule and Start).
 #![allow(dead_code, reason = "a helper that not every test uses")]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,7 +16,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::caps::*;
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
+use relay_core::{Authorizer, Host, SettingsStore as _, Shutdown};
 use relay_module_reaper::client::{Timing, A_MARKER, A_REFRESH};
 pub use relay_module_reaper::osc::{self, Arg}; // pub: relay-mock includes this file and may not name the crate itself
 use relay_module_reaper::Reaper;
@@ -175,8 +175,7 @@ pub fn free_udp_port() -> u16 {
 // ------------------------------------------------------------------------------------------------------------------- stand-ins for core
 #[derive(Default)]
 pub struct Board {
-    pub presses: Mutex<Vec<(String, String)>>,
-    pub on: Mutex<Vec<String>>,
+    pub alerts: Arc<Alerts>,
     pub audit: Mutex<Vec<(String, String, String)>>,
     pub notes: Mutex<Vec<(String, String)>>,
     pub refuse: Mutex<Vec<&'static str>>,
@@ -203,23 +202,6 @@ impl StreamBoard for Streams {
     }
 }
 
-pub struct Buttons(pub Arc<Board>);
-impl AlertButtons for Buttons {
-    fn buttons(&self) -> Vec<(String, String)> {
-        vec![("bad".into(), "Bad".into()), ("booth".into(), "Booth".into())]
-    }
-    fn exists(&self, id: &str) -> bool {
-        id == "bad" || id == "booth"
-    }
-    fn is_on(&self, id: &str) -> bool {
-        self.0.on.lock().unwrap().iter().any(|x| x == id)
-    }
-    fn press(&self, id: &str, sender: &str) -> bool {
-        self.0.presses.lock().unwrap().push((id.to_owned(), sender.to_owned()));
-        true
-    }
-}
-
 impl Authorizer for Board {
     fn require<'a>(&'a self, _r: &'a Parts, permission: &'static str) -> BoxFuture<'a, Result<(), Response>> {
         Box::pin(async move {
@@ -239,27 +221,7 @@ impl Authorizer for Board {
     }
 }
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
+pub use relay_core::testkit::{Alerts, Store};
 
 pub struct Rig {
     pub module: Arc<Reaper>,
@@ -293,12 +255,13 @@ pub async fn rig() -> Rig {
 pub async fn rig_with(timing: Timing) -> Rig {
     let relay_port = free_udp_port();
     let fake = Fake::start(relay_port).await;
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     host.provide("core", STREAMS, Arc::new(StreamsCap(Arc::new(Streams(std::sync::Arc::clone(&board))))));
-    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(std::sync::Arc::clone(&board))))));
+    board.alerts.set_buttons(&[("bad", "Bad"), ("booth", "Booth")]);
+    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(std::sync::Arc::clone(&board.alerts) as _)));
     let (b1, b2) = (std::sync::Arc::clone(&board), std::sync::Arc::clone(&board));
     host.provide("core", SCHEDULE_OPEN, Arc::new(ScheduleOpenCap(Box::new(move || b1.window.load(Ordering::SeqCst)))));
     host.provide("core", STREAM_RUNNING, Arc::new(StreamRunningCap(Box::new(move || b2.started.load(Ordering::SeqCst)))));

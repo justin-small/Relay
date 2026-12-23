@@ -17,19 +17,31 @@ import os
 import socketserver
 import sys
 import threading
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import check, done, eq, section, skip, wait_for  # noqa: E402
 from _live import PASSWORD, Live, skip_without_server  # noqa: E402
 from _style_probe import EXEMPT, PROBE  # noqa: E402
 
+
+def unavailable(reason):
+    """A developer without a browser skips; where RELAY_REQUIRE_TOOLS names chromium (CI), that is a failure."""
+    if "chromium" in os.environ.get("RELAY_REQUIRE_TOOLS", "").split(","):
+        check(f"a browser is required here: {reason}", False)
+        done()
+    skip(reason)
+
+
 try:
     from playwright.sync_api import Error as PlaywrightError, sync_playwright
 except ImportError:
-    skip("Playwright is not installed (pip install playwright, then python -m playwright install "
-         "chromium-headless-shell)")
+    unavailable("Playwright is not installed (pip install playwright, then python -m playwright install "
+                "chromium-headless-shell)")
 
 skip_without_server()
+MODULES = sorted(p.name for p in (Path(__file__).resolve().parent.parent / "native" / "modules").iterdir()
+                 if (p / "Cargo.toml").exists())
 
 # This test loads the panel far faster than any person, so a fast machine used to run into the request limits (429) and fail
 # somewhere at random. Five to ten times the defaults leaves room for that and still stops a page that asks without end.
@@ -137,7 +149,7 @@ try:
             browser = pw.chromium.launch()
         except PlaywrightError as e:
             relay.stop()
-            skip(f"Playwright's Chromium is not installed ({str(e).splitlines()[0]})")
+            unavailable(f"Playwright's Chromium is not installed ({str(e).splitlines()[0]})")
         context = browser_context(browser)
 
         with section("viewer pages"):
@@ -721,8 +733,7 @@ try:
             boxes = "#tbLanes [role=group][aria-label^='Members of'] input"
             page.wait_for_selector(f"{boxes} >> nth=1")
             page.evaluate("s => [...document.querySelectorAll(s)].slice(0, 2).forEach(b => b.click())", boxes)
-            wait_for(lambda: len(lane_of()["members"]) == 2)
-            eq("both ticks are kept", len(lane_of()["members"]), 2)
+            check("both ticks are kept", wait_for(lambda: len(lane_of()["members"]) == 2), lane_of()["members"])
             actx.close()
 
         with section("NDI: a feed is added from the Going out tab (#1048)"):
@@ -796,6 +807,35 @@ try:
             eq("the community is cleared", boss.get("/api/admin/ups").json()["has_community"], False)
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
+
+        # Every other module on, and each of its pages opened by the Owner and by a viewer. The modules the first server
+        # runs are left off here: their pages were opened above, and two of them would fight over the same ports.
+        already = {"ndi", "intercom", "remote_access", "intercom_remote", "talkback"}
+        others = {m: {"enabled": True} for m in MODULES if m not in already}
+        with section("every module's pages open with no error"), Live(config={"security": ROOMY, "modules": others}) as full:
+            check("the modules were listed", len(others) >= 25, sorted(others))
+            listed = {m["id"]: m for m in full.owner().get("/api/admin/modules").json()["modules"]}
+            eq("each is on", sorted(m for m in others if not listed.get(m, {}).get("enabled")), [])
+            for role in ("owner", "viewer"):
+                client = full.owner() if role == "owner" else full.user(role)
+                ctx = browser_context(browser, viewport={"width": 1280, "height": 800})
+                ctx.add_cookies([{"name": c.name, "value": c.value, "url": full.admin_url} for c in client.cookies.jar])
+                page = ctx.new_page()
+                seen = watch(page)
+                page.goto(full.admin_url + "/admin", wait_until="load")
+                names = sorted(set(page.eval_on_selector_all(
+                    "nav a[data-page]", "as => as.flatMap(a => (a.dataset.pages || a.dataset.page).split(' '))")) - set(NAV))
+                check(f"{role}: module pages are in the menu", bool(names), names)
+                for name in names:
+                    seen["errors"].clear(); seen["console"].clear(); seen["failed"].clear()
+                    page.evaluate("n => { location.hash = n }", name)
+                    panel = page.locator(f"#page-{name}")
+                    panel.wait_for(state="visible")
+                    page.wait_for_timeout(500)      # allow-sleep: shows the page's first reads raise no error
+                    check(f"{role} #{name}: the page says something", bool(panel.inner_text().strip()))
+                    eq(f"{role} #{name}: no script or console error, no failed request",
+                       (seen["errors"], seen["console"], seen["failed"]), ([], [], []))
+                ctx.close()
 
         browser.close()
 finally:

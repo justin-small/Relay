@@ -16,7 +16,8 @@ use base64::Engine;
 use http_body_util::BodyExt;
 use relay_core::access::Caller;
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_intercom::livekit;
 use relay_module_intercom::Intercom;
 use ring::hmac;
@@ -65,28 +66,6 @@ impl Authorizer for Accounts {
     }
 }
 
-pub struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 pub const ADMIN: &str = "intercom.view,intercom.manage,intercom.use,intercom.live";
 pub const MEMBER: &str = "intercom.use";
 
@@ -130,7 +109,7 @@ pub async fn with_live_fake() -> (Rig, Fake) {
 
 pub async fn rig(port: u16, folder: std::path::PathBuf) -> Rig {
     let pool = pool().await;
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(store);
     host.set_authorizer(Arc::new(Accounts));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));

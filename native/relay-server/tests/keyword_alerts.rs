@@ -2,7 +2,6 @@
 //! A talkback keyword end to end (#840), over real sockets: words said on a lane flash a panel through the server's own alerts, and reach another
 //! product's webhook through the Alert events module. Neither module names the other; only the server knows both.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -17,6 +16,7 @@ use relay_core::caps::{
     AlertButtonsCap, AlertEventsCap, OnText, Session, SessionRefused, SessionRequest, Transcription, TranscriptionCap, ALERT_BUTTONS, ALERT_EVENTS, TRANSCRIPTION,
 };
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_server::accounts::Accounts;
 use relay_server::modcaps::{AlertButtonsForModules, AlertEventsForModules};
@@ -26,28 +26,6 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
-
-#[derive(Default)]
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut all = self.0.lock().unwrap();
-        let entry = all.entry(key.to_owned()).or_insert_with(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            entry[k] = v.clone();
-        }
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
 
 #[derive(Default)]
 struct Log(Mutex<Vec<(String, String)>>);

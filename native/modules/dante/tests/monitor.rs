@@ -77,28 +77,28 @@ async fn one_alert_when_a_subscription_breaks_one_clear_on_recovery_with_the_sta
     m.observe(&[record(&r, "STAGE", &boxed, &["Lead Vox", "Pastor", "Spare"], true).await]).await;
     assert_eq!(keys(&m), ["unresolved:stage:1"], "one problem");
     assert_eq!(m.current()[0]["text"], json!("STAGE receive channel 1 cannot find Lead Vox@STAGE"));
-    assert!(r.board.on.lock().unwrap().contains(&"dante".to_owned()), "the stage alert is on");
+    assert!(r.board.alerts.flashing("dante"), "the stage alert is on");
     m.observe(&[record(&r, "STAGE", &boxed, &["Lead Vox", "Pastor", "Spare"], true).await]).await;
     assert_eq!(m.current().len(), 1, "still one problem, no second alert");
-    assert_eq!(r.board.presses.lock().unwrap().len(), 1, "the button was pressed once");
+    assert_eq!(r.board.alerts.presses().len(), 1, "the button was pressed once");
     assert_eq!(kinds(&m).await.iter().filter(|k| *k == "problem").count(), 1, "one problem line in the history");
     boxed.subscribe_as(1, "Lead Vox@STAGE", 10);
     m.observe(&[record(&r, "STAGE", &boxed, &["Lead Vox", "Pastor", "Spare"], true).await]).await;
     assert!(m.current().is_empty(), "cleared");
-    assert!(!r.board.on.lock().unwrap().contains(&"dante".to_owned()), "the stage alert is off");
+    assert!(!r.board.alerts.flashing("dante"), "the stage alert is off");
     assert_eq!(m.history(1).await[0]["kind"], json!("recovered"), "history has the recovery");
 }
 
 #[tokio::test]
 async fn no_button_named_dante_means_only_the_status_card() {
     let r = rig().await;
-    r.board.buttons.lock().unwrap().clear();
+    r.board.alerts.set_buttons(&[]);
     let boxed = FakeDevice::start(&[(1, "Lead Vox@STAGE")]).await;
     let m = monitor(&r);
     boxed.subscribe_as(1, "Lead Vox@STAGE", 4);
     m.observe(&[record(&r, "STAGE", &boxed, &[], true).await]).await;
     assert_eq!(m.current().len(), 1, "the problem is still shown");
-    assert!(r.board.presses.lock().unwrap().is_empty(), "and nothing flashes");
+    assert!(r.board.alerts.presses().is_empty(), "and nothing flashes");
 }
 
 #[tokio::test]

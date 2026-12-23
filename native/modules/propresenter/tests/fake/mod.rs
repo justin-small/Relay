@@ -811,27 +811,7 @@ use relay_module_propresenter::follower::Timing;
 use relay_module_propresenter::ProPresenter;
 use tower::ServiceExt;
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
+pub use relay_core::testkit::Store;
 
 #[derive(Default)]
 pub struct Gate {
@@ -866,7 +846,7 @@ pub fn quick() -> Timing {
 
 pub async fn rig() -> Rig {
     let fake = Fake::start().await;
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let gate = Arc::new(Gate::default());
     host.set_authorizer(std::sync::Arc::clone(&gate) as _);
@@ -926,7 +906,7 @@ pub async fn send_to(module: &ProPresenter, method: Method, uri: &str, body: Opt
 
 /// A module on a host nobody has signed in to: every gated route answers 401.
 pub fn anonymous() -> ProPresenter {
-    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store(Mutex::new(HashMap::new()))));
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store::default()));
     let module = ProPresenter::new();
     module.attach(&host);
     module

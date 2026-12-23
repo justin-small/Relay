@@ -1,7 +1,7 @@
 """Wireless mics (#677) over HTTP against the running servers: the receivers and manual gear saved, shown as cards, the refusals, who may use the routes, the
 audit trail and the module switched on and off.
 
-The black-box half of tests/test_wireless_mics.py, against the Rust module. Shure's framing, a receiver against a fake receiver on loopback, the settings, the
+Shure's framing, a receiver against a fake receiver on loopback, the settings, the
 warnings and the positions are the module's own Rust tests (`native/modules/wireless_mics/tests/`); here the routes are driven through the real server.
 NO REAL SHURE RECEIVER WAS USED.
 
@@ -9,6 +9,7 @@ Run: .venv/bin/python tests/test_wireless_mics_live.py
 """
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 
@@ -55,7 +56,20 @@ with Live(config={"modules": {"wireless_mics": {"enabled": True}}, "wireless_mic
 
     with section("switched off"):
         eq("the Owner switches it off", admin.post("/api/admin/modules/wireless_mics", json={"enabled": False}).status_code, 200)
-        relay.restart_server()  # the switch route is still the app's; the Rust server reads the saved switch when it starts
-        eq("it answers 404 when off", admin.get(W).status_code, 404)
+        eq("it answers 404 at once", admin.get(W).status_code, 404)
+
+    with section("the switch starts and stops the module"):
+        with socket.create_server(("127.0.0.1", 0)) as rack:  # a receiver that says nothing: what matters is who is connected
+            rack.settimeout(5)
+            eq("switched on again", admin.post("/api/admin/modules/wireless_mics", json={"enabled": True}).status_code, 200)
+            body = {"receivers": [{"id": "a1", "name": "Stage", "host": "127.0.0.1", "port": rack.getsockname()[1]}]}
+            eq("pointed at it", admin.put(W + "/settings", json=body).status_code, 200)
+            link, _ = rack.accept()
+            with link:
+                link.settimeout(5)
+                eq("switched off", admin.post("/api/admin/modules/wireless_mics", json={"enabled": False}).status_code, 200)
+                while link.recv(4096):  # what it sent while on, then the end; a link left open times out
+                    pass
+                check("the receiver's connection is closed", True)
 
 done()

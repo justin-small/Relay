@@ -15,6 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use relay_core::caps::{MeterSources, MeteringCap, METERING};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
 use relay_module_prodmesh_rta::client::Timing;
 use relay_module_prodmesh_rta::message::parse_message;
@@ -81,28 +82,6 @@ fn cleans_settings() {
 }
 
 // ------------------------------------------------------------------ what the module is given
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Board {
     notes: Mutex<Vec<(String, String)>>,
@@ -170,7 +149,7 @@ fn fast() -> Timing {
 }
 
 fn rig(timing: Timing) -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -260,13 +239,32 @@ impl Analyser {
 
 // ------------------------------------------------------------------ tests
 #[tokio::test(flavor = "multi_thread")]
+async fn what_an_analyser_said_goes_with_its_connection() {
+    let fake = Arc::new(Analyser::default());
+    let port = serve(Arc::clone(&fake)).await;
+    // No second connection in the life of this test, so what is shown after the drop is what the drop left.
+    let r = rig(Timing { backoff: vec![Duration::from_secs(60)], ..fast() });
+    r.address(port);
+    r.start().await;
+    assert!(until(4.0, || r.state()["signal"] == json!("ok") && r.state()["unknown"] == json!(1)).await, "connects and reads");
+
+    fake.hang_up();
+    assert!(until(4.0, || r.state()["connected"] == json!(false) && r.state()["messages"] == json!(0)).await, "the drop is noticed");
+    let s = r.state();
+    assert_eq!((s["signal"].clone(), s["unknown"].clone(), s["lufs"].clone()), (json!(""), json!(0), json!(null)), "no signal from an analyser that has gone");
+    assert_eq!(s["samples"], json!(["not json"]), "kept, to say what it sent that was not understood");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_real_websocket_reaches_the_meters_and_reconnects() {
     let fake = Arc::new(Analyser::default());
     let port = serve(Arc::clone(&fake)).await;
     let r = rig(fast());
-    assert_eq!(r.meters.label("prodmesh_rta").as_deref(), Some("ProdMesh RTA"), "it offers its source when it is switched on");
+    assert_eq!(r.meters.label("prodmesh_rta"), None, "nothing is offered while it is off");
     r.address(port);
     r.start().await;
+    assert_eq!(r.meters.label("prodmesh_rta").as_deref(), Some("ProdMesh RTA"), "it offers its source when it is switched on");
 
     assert!(until(4.0, || r.state()["connected"] == json!(true) && r.state()["messages"].as_u64().unwrap_or(0) >= 2).await, "connects and reads");
     let s = r.state();
@@ -291,7 +289,6 @@ async fn a_real_websocket_reaches_the_meters_and_reconnects() {
 
     r.module.stop().await;
     assert_eq!(r.state()["connected"], json!(false));
-    r.module.detach(&r.host);
     assert_eq!(r.meters.label("prodmesh_rta"), None, "off withdraws the source");
 }
 
@@ -354,5 +351,4 @@ async fn the_admin_routes() {
     assert_eq!(notes, vec![("prodmesh_rta.settings".to_owned(), url), ("prodmesh_rta.settings".to_owned(), "(none)".to_owned())]);
 
     r.module.stop().await;
-    r.module.detach(&r.host);
 }

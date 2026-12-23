@@ -606,12 +606,15 @@ async fn save(ctx: Ctx, req: Request, key: &'static str, summary: &'static str) 
             return error(StatusCode::BAD_REQUEST, &why);
         }
     }
-    let mut whole = ctx.settings();
-    whole[key] = payload[key].clone();
-    let whole = settings::clean(&whole);
-    if ctx.host.replace_settings(KEY, &whole).is_err() {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "The settings could not be saved.");
-    }
+    // One step, so the other list saved meanwhile is not undone.
+    let done = ctx.host.update_settings(KEY, |stored| {
+        let mut whole = settings::clean(stored);
+        whole[key] = payload[key].clone();
+        let whole = settings::clean(&whole);
+        stored.clone_from(&whole);
+        Ok::<_, ()>(whole)
+    });
+    let Ok(Ok(whole)) = done else { return error(StatusCode::INTERNAL_SERVER_ERROR, "The settings could not be saved.") };
     ctx.host.note(&parts, "mcp.settings", summary, "", Some(json!({key: whole[key]}))).await;
     Json(state(&ctx, &who).await).into_response()
 }

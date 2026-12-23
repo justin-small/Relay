@@ -164,7 +164,12 @@ impl Client {
                 _ => {}
             }
         }
-        self.lock().error = UNREACHABLE;
+        // What it said belongs to that connection: the page must not show a signal from an analyser that has gone.
+        let mut s = self.lock();
+        s.error = UNREACHABLE;
+        (s.messages, s.unknown, s.lufs) = (0, 0, None);
+        s.signal.clear();
+        drop(s);
         Connected::Yes
     }
 

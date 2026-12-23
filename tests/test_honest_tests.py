@@ -17,10 +17,20 @@ tests/_harness.py, whose wait_for is the one sanctioned poll) and counts, per fi
 * retry    a loop that catches AssertionError and goes round again. A test that passes on a rerun is a flake;
 * testclient   FastAPI's TestClient. It calls the Python app in process, so it cannot test the Rust server and goes
            with the app (#663, #665). Write the test against tests/_live.py.
+* ignored  wait_for / await_for as a statement of its own, so nothing fails when the wait runs out. Check what it
+           returns.
 
-In the Rust tests (native/**/tests/*.rs):
+Playwright's wait_for_timeout is a sleep.
+
+In the Rust tests (native/**/tests/*.rs, and the #[cfg(test)] modules under src/):
 
 * rustsleep    a `sleep(` on a line with no `// allow-sleep: <why>`. Wait on the thing itself.
+* rustskip     `#[ignore]` with no reason, or printing "skip..." on a line with no `// allow-skip: <why>`. A Rust
+           test that returns early is reported as passed.
+
+In the script tests (tests/js/*.mjs):
+
+* jssleep  a promise around setTimeout with a delay, on a line with no `// allow-sleep: <why>`.
 
 Each count is checked against tests/honest_tests_baseline.txt, which holds what existed when this test came in
 and may only shrink: a file over its count fails, and a file under its count fails until the line is lowered
@@ -45,9 +55,12 @@ ROOT = HERE.parent
 BASELINE = HERE / "honest_tests_baseline.txt"
 SKIP = {"_harness.py"}
 DEFAULT_TIMEOUT = 5.0
-RULES = ("sleep", "mock", "patch", "timeout", "retry", "testclient")
+RULES = ("sleep", "mock", "patch", "timeout", "retry", "testclient", "ignored")
 RUST_SLEEP = re.compile(r"\bsleep(_until)?\s*\(")
 RUST_ALLOW = re.compile(r"//\s*allow-sleep:\s*\S")
+RUST_SKIP = re.compile(r"""#\[ignore\]|\be?print(?:ln)?!\(\s*"[^"]*\bskip""", re.I)
+RUST_SKIP_ALLOW = re.compile(r"//\s*allow-skip:\s*\S")
+JS_SLEEP = re.compile(r"new Promise\b.*\bsetTimeout\(\s*\w+\s*,\s*[1-9]")
 ALLOW = re.compile(r"#\s*allow-(" + "|".join(RULES) + r"):\s*\S")
 MOCK_CALLS = {"patch", "Mock", "MagicMock", "AsyncMock", "NonCallableMock", "create_autospec", "PropertyMock"}
 MOCK_PATCH_ATTRS = {"object", "multiple", "dict"}
@@ -59,7 +72,10 @@ ADVICE = {
     "timeout": "wait on the right thing within the default 5 s, or mark '# allow-timeout: <why>'",
     "retry": "fix the flake instead of going round again",
     "testclient": "drive the running server with tests/_live.py",
+    "ignored": "check() what the wait returns",
     "rustsleep": "wait on the event, or mark '// allow-sleep: <why nothing should happen>'",
+    "rustskip": "give #[ignore] a reason, or mark '// allow-skip: <why>'",
+    "jssleep": "wait on the event, or mark '// allow-sleep: <why nothing should happen>'",
 }
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -148,7 +164,15 @@ class Scanner(ast.NodeVisitor):
             return "patch." + rest[1]
         return rest[0] if len(rest) == 1 else None
 
+    def visit_Expr(self, node: ast.Expr) -> None:
+        call = node.value.value if isinstance(node.value, ast.Await) else node.value
+        if isinstance(call, ast.Call) and dotted(call.func) in ("wait_for", "await_for"):
+            self.hit("ignored", node)
+        self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> None:
+        if dotted(node.func).split(".")[-1] == "wait_for_timeout":
+            self.hit("sleep", node)
         if self.is_sleep(node.func):
             arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg in ("secs", "delay")), None)
             if not (isinstance(arg, ast.Constant) and arg.value == 0):
@@ -240,10 +264,39 @@ def counts() -> dict[tuple[str, str], list[int]]:
         for rule, line in scan(p):
             out.setdefault((rule, rel), []).append(line)
     for p in rust_files():
-        lines = rust_sleeps(p.read_text(encoding="utf-8"))
+        src = p.read_text(encoding="utf-8")
+        for rule, lines in (("rustsleep", rust_sleeps(src)), ("rustskip", rust_skips(src))):
+            if lines:
+                out[(rule, p.relative_to(ROOT).as_posix())] = lines
+    for p in sorted((ROOT / "native").rglob("*.rs")):
+        rel = p.relative_to(ROOT).parts
+        if "src" not in rel or "tests" in rel or "target" in rel:
+            continue
+        src = in_crate_tests(p.read_text(encoding="utf-8"))
+        for rule, lines in (("rustsleep", rust_sleeps(src)), ("rustskip", rust_skips(src))):
+            if lines:
+                out[(rule, p.relative_to(ROOT).as_posix())] = lines
+    for p in sorted((HERE / "js").glob("*.mjs")):
+        lines = js_sleeps(p.read_text(encoding="utf-8"))
         if lines:
-            out[("rustsleep", p.relative_to(ROOT).as_posix())] = lines
+            out[("jssleep", p.relative_to(ROOT).as_posix())] = lines
     return out
+
+
+def in_crate_tests(src: str) -> str:
+    """A source file from its `#[cfg(test)]` module on, the lines before it blanked so numbers still match. The module
+    is the last thing in a file here."""
+    at = re.search(r"(?m)^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\(crate\))?\s+)?mod \w+\s*\{", src)
+    return "\n" * src[:at.start()].count("\n") + src[at.start():] if at else ""
+
+
+def rust_skips(src: str) -> list[int]:
+    return [n for n, line in enumerate(src.splitlines(), 1)
+            if not line.lstrip().startswith("//") and RUST_SKIP.search(line) and not RUST_SKIP_ALLOW.search(line)]
+
+
+def js_sleeps(src: str) -> list[int]:
+    return [n for n, line in enumerate(src.splitlines(), 1) if JS_SLEEP.search(line) and not RUST_ALLOW.search(line)]
 
 
 def read_baseline() -> dict[tuple[str, str], int]:
@@ -293,6 +346,9 @@ for _ in range(3):
     except AssertionError:
         continue
 TestClient(app)
+wait_for(ready)
+ok = wait_for(ready)
+page.wait_for_timeout(500)
 '''
     s = Scanner(sample)
     tree = ast.parse(sample)
@@ -304,7 +360,15 @@ TestClient(app)
     s.visit(tree)
     got = sorted(s.hits, key=lambda h: (h[1], h[0]))
     eq("the scanner finds exactly the planted cases", got,
-       [("sleep", 7), ("mock", 12), ("mock", 16), ("patch", 17), ("timeout", 20), ("retry", 25), ("testclient", 27)])
+       [("sleep", 7), ("mock", 12), ("mock", 16), ("patch", 17), ("ignored", 20), ("timeout", 20), ("ignored", 21),
+        ("retry", 25), ("testclient", 27), ("ignored", 28), ("sleep", 30)])
+    eq("ignored tests and printed skips with no reason",
+       rust_skips('#[ignore]\n#[ignore = "needs a key"]\neprintln!("skipped: no tool");\n'
+                  'eprintln!("SKIP: x"); // allow-skip: needs a dongle\nprintln!("done");\n'), [1, 3])
+    eq("only the in-crate test module is read, with its own line numbers",
+       rust_sleeps(in_crate_tests("sleep(a);\n#[cfg(test)]\nmod tests {\n    sleep(b);\n}\n")), [4])
+    eq("a timed promise in a script test",
+       js_sleeps("await new Promise(r => setTimeout(r, 10));\nawait new Promise(r => setTimeout(r, 0));\n"), [1])
     eq("the Rust scanner finds exactly the unmarked sleeps", rust_sleeps(
         "thread::sleep(d);\n// sleep(d) in prose\nsleep(d).await; // allow-sleep: shows nothing\n"
         "sleep_until(at).await;\nlet asleep = is_asleep();\nsleep(d); // allow-sleep:\n"), [1, 4, 6])

@@ -27,11 +27,15 @@ BASELINE = Path(__file__).resolve().parent / "style_contract_baseline.txt"
 TOKENS = APP / "static" / "tokens.css"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, done, eq, section  # noqa: E402
+from _harness import check, done, eq, raised, section  # noqa: E402
 
-FONT_PX = re.compile(r"font(?:-size)?\s*:[^;{}\"'`]*?\b\d+(?:\.\d+)?px|fontSize\s*=\s*['\"`]\d+(?:\.\d+)?px")
+FONT_PX = re.compile(r"font(?:-size)?\s*:[^;{}\"'`]*?(?<![\w.-])(?:\d*\.)?\d+(?:px|pt|rem)\b|fontSize\s*=\s*['\"`](?:\d*\.)?\d+(?:px|pt|rem)")
+NAMED = re.compile(r"(?<![\w-])(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|fill|stroke|(?:box|text)-shadow)"
+                   r"\s*:[^;{}\"'`]*?(?<![\w-])(?:white|black|red|green|blue|yellow|orange|purple|gray|grey|pink|brown|cyan|magenta|silver|gold|navy|teal|lime|maroon|olive)(?![\w(-])")
+INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)(?![^>]*\btype=\"application/(?:ld\+)?json)[^>]*>(.*?)</script>", re.S | re.I)
+SCRIPT_COLOUR = re.compile(r"(?:color|background|border|fill|stroke|shadow|outline)[\w-]*\s*[:=]\s*['\"`]?[^;'\"`]*?(?:#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklab|oklch)\()", re.I)
 HEX = re.compile(r"(?<![\w&/#-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b(?!\s*[{,]|-)")
-RGB = re.compile(r"\brgba?\(")
+RGB = re.compile(r"\b(?:rgba?|hsla?|hwb|oklab|oklch|lab|lch)\(")
 RADIUS_PX = re.compile(r"(?:border-radius|borderRadius)\s*[:=]\s*['\"`]?[^;{}\"'`]*?\b[1-9]\d*(?:\.\d+)?px")
 FONT_STACK = re.compile(r"font-family\s*:\s*([^;}\"`]+)|\bfont\s*:\s*[^;}\"`]*?(?:\d+px|\bmedium|\bsmall)[^;}\"`]*?\s([\w\"' ,.-]*(?:monospace|sans-serif|serif|system-ui|Menlo|Arial|Helvetica)[^;}\"`]*)")
 STYLE_BLOCK = re.compile(r"<style[\s>]", re.I)
@@ -70,13 +74,25 @@ def css_text(p: Path) -> str:
     return src
 
 
+def count_css(t: str) -> dict:
+    return {"font": len(FONT_PX.findall(t)), "colour": len(HEX.findall(t)) + len(RGB.findall(t)) + len(NAMED.findall(t)),
+            "radius": len(RADIUS_PX.findall(t))}
+
+
+def count_script(t: str) -> dict:
+    """In a script, only colours in style context count (an id like '#log' is not a colour)."""
+    return {"font": len(FONT_PX.findall(t)), "colour": len(SCRIPT_COLOUR.findall(t)), "radius": len(RADIUS_PX.findall(t))}
+
+
 def count(p: Path) -> dict:
-    t = css_text(p)
-    colours = len(HEX.findall(t)) + len(RGB.findall(t))
     if p.suffix == ".js":
-        # In a script, only colours in style context count (an id like '#log' is not a colour).
-        colours = len(re.findall(r"(?:color|background|border|fill|stroke|shadow|outline)[\w-]*\s*[:=]\s*['\"`]?[^;'\"`]*?(?:#[0-9a-fA-F]{3,8}\b|rgba?\()", t, flags=re.I))
-    return {"font": len(FONT_PX.findall(t)), "colour": colours, "radius": len(RADIUS_PX.findall(t))}
+        return count_script(css_text(p))
+    n = count_css(css_text(p))
+    if p.suffix == ".html":
+        for body in INLINE_SCRIPT.findall(p.read_text(encoding="utf-8", errors="replace")):
+            for k, v in count_script(body).items():
+                n[k] += v
+    return n
 
 
 # Pages that cannot load tokens.css keep a stack of their own: those served on their own listener or offline (the crew
@@ -136,7 +152,12 @@ def write_baseline(now: dict) -> None:
 
 
 if __name__ == "__main__" and "--rebaseline" in sys.argv:
-    write_baseline(measure())
+    now = measure()
+    up = raised(now, read_baseline())
+    if up and BASELINE.exists():
+        print("Not rewriting: these counts went up, and the baseline may only shrink:", *up, sep="\n   ")
+        sys.exit(1)
+    write_baseline(now)
     print(f"wrote {BASELINE.relative_to(ROOT)}")
     sys.exit(0)
 
@@ -149,6 +170,14 @@ if __name__ == "__main__" and "--report" in sys.argv:
             tot[k] += n[k]
     print("total", tot)
     sys.exit(0)
+
+with section("the scanner sees what it should"):
+    eq("other units, colour functions and names", count_css("a{font-size:1.2rem;color:white}b{font:12pt x;background:hsl(1 2% 3%)}"
+                                                           "c{border-radius:4px;border:1px solid oklch(1 0 0)}"),
+       {"font": 2, "colour": 3, "radius": 1})
+    eq("tokens and words that only contain a colour name are not counted",
+       count_css("a{color:var(--red);white-space:nowrap;background:var(--bg-black);font-size:1.1em}"),
+       {"font": 0, "colour": 0, "radius": 0})
 
 with section("literal sizes and colours only go down"):
     base, now = read_baseline(), measure()

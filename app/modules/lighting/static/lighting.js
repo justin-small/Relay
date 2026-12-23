@@ -510,7 +510,8 @@
     $('ltPass').placeholder = p.has_password ? '(saved)' : '';
     ['ltName', 'ltHost', 'ltPort', 'ltPass', 'ltFunctions', 'ltConsole', 'ltFade', 'ltSave', 'ltTest', 'ltAdd', 'ltRemove']
       .forEach(function (id) { $(id).disabled = !manage(); });
-    $('ltStatus').textContent = p.error || (p.active ? 'Connected.' : '');
+    const link = !p.answers ? 'This program cannot answer, so Relay only sends to it.' : p.reached ? 'Connected.' : 'Not reached yet.';
+    $('ltStatus').textContent = p.error || (p.active ? link : '');
     relayUI.buildingPicker($('ltConn'), { module: 'lighting', list: 'programs', id: p.id });
   }
   function renderProgram() {
@@ -696,7 +697,8 @@
   function render(d) {
     data = d;
     pages = copy(d.pages || []);
-    $('ltSum').textContent = d.active ? 'ready' : 'not set up';
+    const waiting = (d.programs || []).some(function (p) { return p.answers && !p.reached; });
+    $('ltSum').textContent = !d.active ? 'not set up' : waiting ? 'not reached' : 'ready';
     renderFire();
     if (editing >= 0 && pages[editing]) {
       const page = pages[editing];

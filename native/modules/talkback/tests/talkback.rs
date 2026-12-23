@@ -5,7 +5,6 @@
 //! The transcription service is a [`Transcription`] of this test's own, as a module registers a backend: it records what a session was asked to listen to and
 //! says what it is told to. Everything of Talkback's is real.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -22,6 +21,7 @@ use relay_core::caps::{
 };
 use relay_core::future::BoxFuture;
 use relay_core::schedules::Window;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
 use relay_module_talkback::service::{start_message, Lane, Refused};
 use relay_module_talkback::settings::clean_settings;
@@ -62,28 +62,6 @@ fn lane_entry(id: &str, name: &str, lane: i64) -> Value {
 }
 
 // ------------------------------------------------------------------ what the module is given
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Board {
     notes: Mutex<Vec<(String, String)>>,
@@ -376,11 +354,11 @@ static RIGS: AtomicUsize = AtomicUsize::new(0);
 fn rig() -> Rig {
     let dir = std::env::temp_dir().join(format!("relay-talkback-{}-{}", std::process::id(), RIGS.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&dir);
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
-    let service = Arc::new(Service { main: Mutex::new(json!({"running": false, "audio_s": 0.0, "cost_usd": null})), max: AtomicUsize::new(4), ..Service::default() });
+    let service =Arc::new(Service { main: Mutex::new(json!({"running": false, "audio_s": 0.0, "cost_usd": null})), max: AtomicUsize::new(4), ..Service::default() });
     host.provide("core", TRANSCRIPTION, Arc::new(TranscriptionCap(std::sync::Arc::clone(&service) as _)));
     let module = Arc::new(Talkback::in_folder(&dir));
     module.attach(&host);
@@ -415,6 +393,27 @@ fn refusal(r: Result<Value, Refused>) -> Option<&'static str> {
 }
 
 // ------------------------------------------------------------------ tests
+/// TEST-05: every route that writes the settings says so when they could not be written, and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_write_route_says_when_it_could_not_save() {
+    let r = rig();
+    r.settings(json!({"lane": 3, "backend": "tbkey"}));
+    r.start_module().await;
+    let lane = format!("/api/admin/talkback/lanes/{}", r.engine().id());
+    for (uri, body) in [
+        ("/api/admin/talkback/settings".to_owned(), json!({"lane": 4})),
+        ("/api/admin/talkback/fingerprint".to_owned(), json!({"enabled": true})),
+        ("/api/admin/talkback/pin".to_owned(), json!({"pin": "135790"})),
+        (format!("{lane}/pin"), json!({"pin": "246801"})),
+        (format!("{lane}/members"), json!({"members": [7]})),
+        (format!("{lane}/members/7"), json!({"on": true})),
+        ("/api/admin/talkback/alerts".to_owned(), json!({"alerts": [{"name": "Help", "phrases": ["help"]}]})),
+    ] {
+        let said = r.store.refuses(r.module.routes(), "PUT", &uri, &body).await;
+        assert!(said.contains("The settings could not be saved."), "{uri}: {said}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_that_cannot_go_ahead_says_why() {
     let r = rig();
@@ -647,7 +646,6 @@ async fn switching_the_module_off_stops_it() {
     assert!(session.stopped.load(Ordering::SeqCst), "the session is closed");
     assert_eq!(r.engine().status()["running"], json!(false), "nothing is left running");
     assert_eq!(refusal(r.engine().start().await), Some("no_loop"), "and it does not start until it is on again");
-    r.module.detach(&r.host);
     assert!(r.host.using::<TalkbackLines>(TALKBACK_LINES).is_none(), "the lines go with the module");
 }
 
@@ -775,7 +773,7 @@ async fn a_change_saves_no_lane_as_no_lane() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_transcription_seam_it_says_it_is_not_ready() {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(store);
     let module = Talkback::new();
     module.attach(&host);
@@ -2547,7 +2545,6 @@ async fn only_a_shared_alert_is_told_to_the_rest_of_relay() {
     assert_eq!(events.lock().unwrap().len(), 1);
 
     r.module.stop().await;
-    r.module.detach(&r.host);
     assert!(r.host.using::<relay_core::caps::TalkbackHits>(relay_core::caps::TALKBACK_HITS).is_none(), "they go with the module");
 }
 
@@ -2761,6 +2758,5 @@ async fn shared_alerts_are_offered_as_cues_and_on_a_board_without_the_words() {
     assert_eq!((board.data)(&items)["a"], json!({"lines": ["Cue", "Production · just now"]}));
 
     r.module.stop().await;
-    r.module.detach(&r.host);
     assert!(Cues::all(&r.host).is_empty(), "they go with the module");
 }

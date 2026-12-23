@@ -121,12 +121,10 @@ impl Module for ProdMeshRta {
 
     fn attach(&self, host: &Host) {
         let timing = self.timing.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), timing) };
-        ctx.service.register();
-        let _ = self.ctx.set(ctx);
+        let _ = self.ctx.set(Ctx { host: host.clone(), service: Service::new(host.clone(), timing) });
     }
 
-    /// Switched off: its source leaves the meters.
+    /// Relay stopping, or a source an earlier run left: off the meters.
     fn detach(&self, host: &Host) {
         match self.ctx.get() {
             Some(c) => c.service.unregister(),
@@ -147,8 +145,11 @@ impl Module for ProdMeshRta {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            // Switched off: its source leaves the meters, and it offers nothing.
             if let Some(c) = self.ctx.get() {
                 c.service.stop().await;
+                c.service.unregister();
+                c.host.withdraw_all(MANIFEST.id);
             }
         })
     }

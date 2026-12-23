@@ -6,10 +6,16 @@ use std::time::Duration;
 use relay_module_ndi::pool::{Changes, Pool};
 use relay_module_ndi::viewer::{Limits, Viewers};
 
+/// A test that needs `tool` and cannot have it: a skip, or a failure where `RELAY_REQUIRE_TOOLS` names the tool.
+fn without(tool: &str) {
+    assert!(!std::env::var("RELAY_REQUIRE_TOOLS").is_ok_and(|r| r.split(',').any(|n| n == tool)), "{tool} is required here");
+    eprintln!("skipped: {tool} is not installed"); // allow-skip: fails when RELAY_REQUIRE_TOOLS names the tool
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sent_picture_comes_out_as_a_jpeg() {
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let name = format!("RELAYTEST{} (loop)", std::process::id());
@@ -101,7 +107,7 @@ fn real_receivers_carry_sound_and_pictures() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let short = format!("RELAYSHARE{}", std::process::id());
@@ -166,7 +172,7 @@ fn a_receiver_opened_at_an_address_follows_its_source_when_it_restarts() {
     use relay_ndi::recv::{Bandwidth, Event, Receiver};
 
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let short = format!("RELAYMOVE{}", std::process::id());
@@ -201,7 +207,7 @@ async fn a_registered_output_is_found_and_its_pictures_reach_a_subscriber() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let service = Arc::new(Service::new(Host::new(Shutdown::new()), serde_json::json!({"interval": 5})));
@@ -261,7 +267,7 @@ fn a_source_that_was_absent_is_tried_again() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let short = format!("RELAYLATE{}", std::process::id());
@@ -296,7 +302,7 @@ async fn a_restart_stays_needed_after_the_module_is_switched_off_and_on() {
     use relay_module_ndi::service::Service;
 
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let first = Arc::new(Service::new(Host::new(Shutdown::new()), serde_json::json!({})));
@@ -315,7 +321,7 @@ fn a_combined_outputs_sound_outlives_its_picture() {
     use relay_ndi::sink::Combiner;
 
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let (pic, mic) = (format!("RELAYPIC{}", std::process::id()), format!("RELAYMIC{}", std::process::id()));
@@ -344,7 +350,7 @@ fn a_combined_output_waits_for_its_sources() {
     use relay_ndi::sink::Combiner;
 
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     // NDI names a source "<machine> (<name>)": learn the machine from a sender before the late ones exist.
@@ -373,7 +379,7 @@ fn a_combined_output_waits_for_its_sources() {
 #[test]
 fn closing_an_output_under_a_sender_that_is_still_sending_is_safe() {
     if relay_ndi::api().is_err() {
-        eprintln!("skipped: the NDI runtime is not installed");
+        without("ndi");
         return;
     }
     let out = Arc::new(relay_ndi::send::Sender::open(&format!("RELAYCLOSE{}", std::process::id()), 320, 180, 30.0, "BGRA").expect("sender"));

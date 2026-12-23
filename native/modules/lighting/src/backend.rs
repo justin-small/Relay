@@ -93,6 +93,8 @@ pub struct Timing {
     pub flash_hold: Duration,
     /// A command is sent, and the connection stays this long so the program reads it.
     pub settle: Duration,
+    /// A program that answers is asked this often, from the moment it is opened.
+    pub probe: Duration,
 }
 
 impl Default for Timing {
@@ -107,6 +109,7 @@ impl Default for Timing {
             tap: Duration::from_millis(20),
             flash_hold: Duration::from_millis(150),
             settle: Duration::from_millis(50),
+            probe: Duration::from_secs(30),
         }
     }
 }

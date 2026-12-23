@@ -12,6 +12,7 @@ use axum::response::Response;
 use base64::Engine;
 use http_body_util::BodyExt;
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, Host, Module, Net, SettingsStore, Shutdown};
 use relay_module_planning_center::client::{Client, Kind, Services, Sleeper};
 use relay_module_planning_center::follower::MakeClient;
@@ -164,28 +165,6 @@ async fn bad_tokens_and_dead_servers_get_fixed_sentences() {
 }
 
 // ------------------------------------------------------------------------------------------------------ the routes
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Gate {
     refuse: Mutex<Vec<&'static str>>,
@@ -213,7 +192,7 @@ struct Rig {
 
 async fn rig() -> Rig {
     let (base, world) = fake().await;
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let gate = Arc::new(Gate::default());
     host.set_authorizer(std::sync::Arc::clone(&gate) as _);
@@ -353,4 +332,34 @@ fn stored_settings_are_cleaned_as_python_cleans_them() {
     assert_eq!(c["plan_overrides"], json!({"7": {"plan": "9", "day": "2026-11-15"}}), "only a followed type with a real plan and a day");
     assert_eq!(c["rundown"]["leader_position"], "Worship Leader");
     assert_eq!(settings::clean_stored(&json!({"signage": {"enabled": "yes", "playlist": 1}}))["signage"], settings::default_signage());
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    let before = r.store.all();
+    r.store.refuse_next_write();
+    let (code, said, _) = send(&r, Method::POST, "/api/admin/planning-center/rundown/settings", Some(serde_json::json!({}))).await;
+    r.store.assert_refused(&before, code, &said);
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+
+    // Every other write, on a connected account that follows a service type. Redrawing the mics is tested in drive.rs, since it needs a plan.
+    send(&r, Method::POST, URL, Some(json!({"app_id": APP_ID, "secret": SECRET}))).await;
+    send(&r, Method::POST, &format!("{URL}/service-types"), Some(json!({"ids": ["7"]}))).await;
+    for (method, path, body) in [
+        (Method::POST, "", json!({"app_id": APP_ID, "secret": SECRET})),
+        (Method::DELETE, "", json!({})),
+        (Method::POST, "/service-types", json!({"ids": ["42"]})),
+        (Method::POST, "/notes", json!({"show": true})),
+        (Method::POST, "/note-categories", json!({"ids": []})),
+        (Method::POST, "/plan", json!({"service_type": "7", "plan": "9"})),
+        (Method::POST, "/signage/settings", json!({"enabled": true})),
+    ] {
+        let before = r.store.all();
+        r.store.refuse_next_write();
+        let (code, said, _) = send(&r, method, &format!("{URL}{path}"), Some(body)).await;
+        r.store.assert_refused(&before, code, &said);
+        assert!(said.to_string().contains("could not be saved"), "{path}: {said}");
+    }
 }

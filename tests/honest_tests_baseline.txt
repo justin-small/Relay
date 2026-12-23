@@ -41,3 +41,4 @@ rustsleep 1 native/relay-server/tests/helperhub.rs
 rustsleep 1 native/relay-server/tests/modcaps.rs
 rustsleep 1 native/relay-server/tests/modulehosts.rs
 rustsleep 1 native/relay-server/tests/transcription.rs
+sleep 21 tests/test_browser.py

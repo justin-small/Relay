@@ -3,7 +3,7 @@
 //! a desk's show-file patch as patch text, and the routes with Dante off then on, who may use them and the audit trail. The database is a real SQLite one,
 //! and Dante, UniFi and the sound desk module are offered as the real modules offer them (`Host::provide`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -14,7 +14,8 @@ use http_body_util::BodyExt;
 use relay_core::access::{Caller, Peer};
 use relay_core::caps::{DeviceList, GearFeed, InterfacesCap, LocalPort, PatchList, DANTE_ROUTING, GEAR_UNIFI, INTERFACES};
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_signalmap::patch;
 use relay_module_signalmap::{migrate, SignalMap};
 use serde_json::{json, Value};
@@ -163,28 +164,6 @@ fn the_signal_paths_hops_run_from_the_patch_to_its_dante_channel() {
 }
 
 // ------------------------------------------------------------------ the routes
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 /// Who is calling, what they may do, and what the audit log was told.
 #[derive(Default)]
 struct Board {
@@ -220,7 +199,7 @@ struct Rig {
 async fn rig() -> Rig {
     // One connection, so every query sees the same in-memory database.
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.expect("database");
-    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store(Mutex::new(HashMap::new()))));
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store::default()));
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let module = Arc::new(SignalMap::new());

@@ -7,6 +7,7 @@ mod fake;
 use axum::http::{Method, StatusCode};
 use fake::{quick, rig, rig_with, until};
 use relay_core::caps::{GearFeed, RecordingCap, TagAction, GEAR_REAPER, MESSAGE_SENT, PRESENTATION_UP, RECORDING, TAG_ACTION};
+use relay_core::caps::AlertButtons as _;
 use relay_core::{HealthState, SettingsStore};
 use relay_module_reaper::client::{wall, Track, A_MARKER, A_REFRESH};
 use relay_module_reaper::osc::{self, Arg};
@@ -369,7 +370,8 @@ async fn an_alert_button_is_raised_once_and_cleared_when_fixed() {
     assert!(until(4.0, || !m.link.state().tracks[&1].armed).await);
     s.tick(wall()).await;
     s.tick(wall()).await;
-    assert_eq!(*r.board.presses.lock().unwrap(), [("booth".to_owned(), "REAPER (Record PC)".to_owned())], "raised once");
+    assert_eq!(r.board.alerts.presses(), [("booth".to_owned(), "REAPER (Record PC)".to_owned())], "raised once");
+    assert!(r.board.alerts.flashing("booth"), "and stays up while the problem lasts");
     r.fake.lock().tracks.get_mut(&1).unwrap().1 = 1.0;
     m.link.refresh();
     assert!(until(4.0, || m.link.state().tracks[&1].armed).await);
@@ -379,12 +381,13 @@ async fn an_alert_button_is_raised_once_and_cleared_when_fixed() {
     // An error with a button that does not exist raises nothing; one that is flashing already is not pressed again.
     m.link.state().heard_at = wall() - 100.0;
     s.tick(wall()).await;
-    assert_eq!(r.board.presses.lock().unwrap().len(), 1, "no such button");
+    assert_eq!(r.board.alerts.presses().len(), 1, "no such button");
     m.with_cfg(|c| c.alert_error = "bad".to_owned());
-    r.board.on.lock().unwrap().push("bad".to_owned());
+    assert!(r.board.alerts.press("bad", "somebody else"));
     m.run().alerted = "";
     s.tick(wall()).await;
-    assert_eq!(r.board.presses.lock().unwrap().len(), 1, "it is flashing already");
+    assert_eq!(r.board.alerts.presses().len(), 2, "it is flashing already: a second press would end it");
+    assert!(r.board.alerts.flashing("bad"));
     r.stop().await;
 }
 
@@ -815,7 +818,7 @@ async fn never_answering_during_a_service_is_an_error_and_one_alert() {
     s.tick(now + 16.0).await;
     s.tick(now + 17.0).await;
     assert_eq!(m.health_at(now + 17.0).0, "error");
-    assert_eq!(r.board.presses.lock().unwrap().len(), 1);
+    assert_eq!(r.board.alerts.presses().len(), 1);
     r.stop().await;
 }
 
@@ -859,4 +862,36 @@ async fn stop_is_sent_once_while_reaper_finishes_its_files() {
     assert!(!until(0.2, || r.fake.sent("/stop") > 1).await);
     assert_eq!(m.run().stop_sent_at, now, "so the unconfirmed-stop warning comes on time");
     r.stop().await;
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig().await;
+    for uri in ["/api/admin/reaper/settings", "/api/admin/reaper/projects/settings"] {
+        let before = r.store.all();
+        r.store.refuse_next_write();
+        let (code, said) = r.send(axum::http::Method::PUT, uri, Some(serde_json::json!({"machines": []}))).await;
+        r.store.assert_refused(&before, code, &said);
+    }
+}
+
+/// Audit test 24 (DESK-31): the computers and the project settings are saved by two routes into one block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_at_once_both_stick() {
+    let r = rig().await;
+    for days in 10..13 {
+        r.store.put("reaper", serde_json::json!({}));
+        let answers = r
+            .store
+            .at_once(
+                relay_core::Module::routes(&*r.module),
+                ("PUT", "/api/admin/reaper/settings".to_owned(), serde_json::json!({"machines": [{"name": "Booth", "host": "127.0.0.1"}]})),
+                ("PUT", "/api/admin/reaper/projects/settings".to_owned(), serde_json::json!({"auto": true, "days": days})),
+            )
+            .await;
+        assert_eq!(answers, [200, 200]);
+        let saved = r.store.get("reaper");
+        assert_eq!((saved["machines"][0]["name"].as_str(), saved["projects"]["days"].as_i64()), (Some("Booth"), Some(days)), "{saved}");
+    }
 }

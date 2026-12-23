@@ -109,6 +109,8 @@ proptest = "1"
 url = "2"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 sha1 = "0.10"
+# The fakes use the shared settings store and alert buttons.
+relay-core = { path = "../relay-core", features = ["testkit"] }
 
 [lints]
 workspace = true

@@ -369,9 +369,27 @@ impl Module for Lighting {
         if !missing.is_empty() {
             return Health::owned(HealthState::Error, format!("Not available in this version of Relay: {}", missing.join(", ")));
         }
-        let error = c.service.error();
-        if !error.is_empty() {
-            return Health::owned(HealthState::Warn, error);
+        // With several, each complaint and state says whose it is.
+        let several = programs.len() > 1;
+        let (mut waiting, mut silent) = (Vec::new(), Vec::new());
+        for p in &programs {
+            let (id, name) = (p["id"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""));
+            let error = c.service.error_of(id);
+            if !error.is_empty() {
+                return Health::owned(HealthState::Warn, if several { format!("{name}: {error}") } else { error });
+            }
+            if !c.service.answers(id) {
+                silent.push(name);
+            } else if !c.service.reached(id) {
+                waiting.push(name);
+            }
+        }
+        if !waiting.is_empty() {
+            return Health::owned(HealthState::Warn, format!("Not reached yet: {}", waiting.join(", ")));
+        }
+        if !silent.is_empty() {
+            // Nothing can show these are there, so they are never called ready.
+            return Health::owned(HealthState::Ok, format!("Sending to {}, which cannot answer", silent.join(", ")));
         }
         match programs.len() {
             1 => Health::new(HealthState::Ok, "Ready"),

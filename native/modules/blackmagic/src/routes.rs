@@ -144,6 +144,7 @@ async fn admin_add(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    let _edit = c.service.edits.lock().await;
     c.service.reload().await;
     let items = c.service.devices_cfg();
     if items.len() >= MAX_DEVICES {
@@ -189,6 +190,7 @@ async fn admin_edit(State(c): State<Ctx>, Path(device_id): Path<String>, req: Re
         Ok(p) => p,
         Err(r) => return r,
     };
+    let _edit = c.service.edits.lock().await;
     c.service.reload().await;
     let items = c.service.devices_cfg();
     let Some(at) = items.iter().position(|d| d["id"] == json!(device_id)) else { return error(404, "That device is not in the list.") };
@@ -213,6 +215,7 @@ async fn admin_edit(State(c): State<Ctx>, Path(device_id): Path<String>, req: Re
 
 async fn admin_remove(State(c): State<Ctx>, Path(device_id): Path<String>, req: Request) -> Response {
     let parts = req.into_parts().0;
+    let _edit = c.service.edits.lock().await;
     c.service.reload().await;
     let items = c.service.devices_cfg();
     let Some(item) = items.iter().find(|d| d["id"] == json!(device_id)).cloned() else { return error(404, "That device is not in the list.") };
@@ -232,6 +235,7 @@ async fn admin_order(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    let _edit = c.service.edits.lock().await;
     c.service.reload().await;
     let items = c.service.devices_cfg();
     let ids: Option<Vec<String>> = payload["ids"].as_array().map(|a| a.iter().map(|i| i.as_str().map_or_else(|| i.to_string(), str::to_owned)).collect());
@@ -259,6 +263,7 @@ async fn admin_note(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    let _edit = c.service.edits.lock().await;
     c.service.reload().await;
     let items = c.service.devices_cfg();
     let Some(at) = items.iter().position(|d| d["id"] == payload["device"]) else { return error(404, "That device is not in the list.") };
@@ -298,6 +303,7 @@ async fn admin_cable_add(State(c): State<Ctx>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    let _edit = c.service.edits.lock().await;
     c.service.reload().await;
     let items = c.service.devices_cfg();
     let mut ends: Vec<(String, String)> = Vec::new();
@@ -352,6 +358,7 @@ async fn admin_cable_add(State(c): State<Ctx>, req: Request) -> Response {
 
 async fn admin_cable_remove(State(c): State<Ctx>, Path(cable_id): Path<String>, req: Request) -> Response {
     let parts = req.into_parts().0;
+    let _edit = c.service.edits.lock().await;
     if let Some(gear) = c.service.gear() {
         let Ok(id) = cable_id.parse::<i64>() else { return error(404, "That cable does not exist.") };
         match gear.cable_remove(id).await {
@@ -720,6 +727,7 @@ async fn admin_hub_preset_save(State(c): State<Ctx>, req: Request) -> Response {
     if name.is_empty() {
         return error(400, "Give the preset a name.");
     }
+    let _edit = c.service.edits.lock().await;
     let routing: BTreeMap<i64, i64> = hub.read(|w| w.state.routing.clone());
     if routing.is_empty() {
         return error(409, "The Videohub has not said what it routes yet.");
@@ -759,6 +767,7 @@ async fn admin_hub_preset_save(State(c): State<Ctx>, req: Request) -> Response {
 
 async fn admin_hub_preset_delete(State(c): State<Ctx>, Path((device_id, preset_id)): Path<(String, String)>, req: Request) -> Response {
     let parts = req.into_parts().0;
+    let _edit = c.service.edits.lock().await;
     if let Some(routes) = c.service.core_routes() {
         let Some(dev) = c.service.device_by_id(&device_id) else { return error(404, "That preset is not saved.") };
         let (id, preset) = match core_preset(routes.as_ref(), &device_id, &preset_id).await {

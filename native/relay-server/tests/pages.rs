@@ -9,8 +9,8 @@
 //!
 //!     RELAY_RECORD_PAGES=1 cargo nextest run -p relay-server --test pages
 //!
-//! A new template needs a new file here: its name, a context and an empty `html`, with its name (and those it includes)
-//! in `uses`; the same command fills the HTML in.
+//! A new template needs a new file here: its name, a context that draws it and an empty `html`; the same command fills
+//! the HTML in. A template that none of the renders draws fails the test.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,33 +91,54 @@ fn every_captured_page_renders_as_recorded() {
     assert!(failures.is_empty(), "{} of {} pages differ:\n\n{}", failures.len(), all.len(), failures.join("\n\n"));
 }
 
-#[test]
-fn every_template_is_covered_by_a_captured_page() {
-    // A page is covered when a captured render used it: it was the page itself, or one the page included (a module's
-    // admin page comes in through `admin.html`).
-    let have: std::collections::BTreeSet<String> = captured()
-        .iter()
-        .flat_map(|(_, p)| p["uses"].as_array().unwrap().iter().map(|u| u.as_str().unwrap().to_owned()).collect::<Vec<_>>())
-        .collect();
-    let mut missing = Vec::new();
+/// Copy every template under `into`, each ending with a mark of its own name, and return the names.
+fn marked_templates(into: &Path) -> Vec<String> {
     let root = app_dir();
-    let mut dirs = vec![(root.join("templates"), String::new())];
+    let mut dirs = vec![(PathBuf::from("templates"), String::new())];
     for m in fs::read_dir(root.join("modules")).unwrap().flatten() {
-        dirs.push((m.path().join("templates"), format!("{}/", m.file_name().to_string_lossy())));
+        let id = m.file_name().to_string_lossy().into_owned();
+        dirs.push((Path::new("modules").join(&id).join("templates"), format!("{id}/")));
     }
+    let mut names = Vec::new();
     for (dir, prefix) in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
+        let Ok(entries) = fs::read_dir(root.join(&dir)) else { continue };
+        fs::create_dir_all(into.join(&dir)).unwrap();
         for e in entries.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            // `_name.html` files are included by others, so they are covered by the pages that include them.
-            // `crew/offline.html` has no Jinja in it: the Python route sends the file as it is, and so will the Rust one.
-            let raw = prefix == "crew/" && n == "offline.html";
-            if n.ends_with(".html") && !n.starts_with('_') && !raw && !have.contains(&format!("{prefix}{n}")) {
-                missing.push(format!("{prefix}{n}"));
+            let file = e.file_name().to_string_lossy().into_owned();
+            // Pages include some that are not templates (the logo's SVG).
+            if !file.ends_with(".html") {
+                fs::copy(e.path(), into.join(&dir).join(&file)).unwrap();
+                continue;
             }
+            let name = format!("{prefix}{file}");
+            let text = fs::read_to_string(e.path()).unwrap();
+            fs::write(into.join(&dir).join(&file), format!("{text}{}", mark(&name))).unwrap();
+            names.push(name);
         }
     }
-    assert!(missing.is_empty(), "no captured render for: {missing:?}");
+    names
+}
+
+fn mark(name: &str) -> String {
+    format!("\u{2}{name}\u{2}")
+}
+
+#[test]
+fn every_template_is_drawn_by_a_captured_page() {
+    // What the renders really draw, not what a recording says it does: a page, or a part one included (a module's admin
+    // page comes in through `admin.html`).
+    let copy = std::env::temp_dir().join(format!("relay-pages-{}", std::process::id()));
+    let names = marked_templates(&copy);
+    let pages = Pages::new(&copy);
+    let drawn: String = captured()
+        .iter()
+        .map(|(file, p)| pages.render(p["template"].as_str().unwrap(), &p["context"]).unwrap_or_else(|e| panic!("{file}: {e:#}")))
+        .collect();
+    fs::remove_dir_all(&copy).unwrap();
+    assert!(names.len() > 50, "the templates were not found: {names:?}");
+    // `crew/offline.html` has no Jinja in it: the route sends the file as it is.
+    let missing: Vec<&String> = names.iter().filter(|n| n.as_str() != "crew/offline.html" && !drawn.contains(&mark(n))).collect();
+    assert!(missing.is_empty(), "{} templates that no captured page draws: {missing:?}", missing.len());
 }
 
 #[test]

@@ -15,6 +15,12 @@ use relay_module_cameras::service::Service;
 use relay_module_cameras::{ptz, Cameras};
 use serde_json::{json, Value};
 
+/// A test that needs `tool` and cannot have it: a skip, or a failure where `RELAY_REQUIRE_TOOLS` names the tool.
+fn without(tool: &str) {
+    assert!(!std::env::var("RELAY_REQUIRE_TOOLS").is_ok_and(|r| r.split(',').any(|n| n == tool)), "{tool} is required here");
+    eprintln!("skipped: {tool} is not installed"); // allow-skip: fails when RELAY_REQUIRE_TOOLS names the tool
+}
+
 /// Says camera 3 is on Program while `0` is set.
 #[derive(Default)]
 struct Tally(AtomicBool);
@@ -134,7 +140,7 @@ async fn ndi_cameras_are_moved_by_the_ndi_module() {
 #[tokio::test]
 async fn a_multiview_box_gets_decoded_pictures() {
     if relay_module_cameras::decode::ffmpeg().is_none() {
-        eprintln!("skipped: ffmpeg is not installed");
+        without("ffmpeg");
         return;
     }
     let port = fake::rtsp_camera(0).await.expect("fake");

@@ -256,19 +256,29 @@ impl Wireless {
 
     /// A position was renamed in Planning Center: bring the saved names up to date.
     pub fn refresh_saved(&self) {
-        let mut s = self.settings();
         let Some(dir) = self.host.using::<DirectoryCap>(DIRECTORY) else { return };
-        let mut changed = false;
-        if let Some(assign) = s["assign"].as_object_mut() {
-            for a in assign.values_mut() {
-                if let Some(got) = a["position_ref"].as_str().and_then(|r| dir.0.item(r)).filter(|g| Some(g.name.as_str()) != a["position_name"].as_str()) {
-                    a["position_name"] = json!(got.name);
-                    changed = true;
+        // The directory is asked first: it may read settings of its own, which `update_settings` must not be inside.
+        let renamed: Vec<(String, String)> = self.settings()["assign"]
+            .as_object()
+            .into_iter()
+            .flat_map(serde_json::Map::values)
+            .filter_map(|a| {
+                let at = a["position_ref"].as_str()?;
+                let got = dir.0.item(at).filter(|g| Some(g.name.as_str()) != a["position_name"].as_str())?;
+                Some((at.to_owned(), got.name))
+            })
+            .collect();
+        if renamed.is_empty() {
+            return;
+        }
+        // Applied to what is saved now, so a save made meanwhile is not undone.
+        let _ = self.host.update_settings(KEY, |stored| {
+            for a in stored["assign"].as_object_mut().into_iter().flat_map(serde_json::Map::values_mut) {
+                if let Some((_, name)) = renamed.iter().find(|(at, _)| a["position_ref"] == json!(at)) {
+                    a["position_name"] = json!(name);
                 }
             }
-        }
-        if changed {
-            let _ = self.host.replace_settings(KEY, &s);
-        }
+            Ok::<(), ()>(())
+        });
     }
 }

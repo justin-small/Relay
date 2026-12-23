@@ -1,8 +1,6 @@
-"""The live-server harness (#663): it starts the app and the Rust server on throwaway ports and a test drives them over HTTP.
+"""The live-server harness (#663): it starts `relay-server` on throwaway ports and a test drives it over HTTP.
 
-This is the black-box shape every test that used `TestClient(app)` moves to: the same assertions hold whichever side of
-the Python/Rust line a route is on. It checks the harness itself (the clients, the sign-in, the accounts, a restart) and
-a few routes that tests/test_auth.py checks through `TestClient`.
+It checks the harness itself (the clients, the sign-in, the accounts, a restart) and a few routes.
 
 Run: .venv/bin/python tests/test_live_server.py
 """

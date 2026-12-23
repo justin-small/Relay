@@ -150,6 +150,8 @@ pub struct Service {
     book: Mutex<Option<Arc<Book>>>,
     /// One read or change of core's records (and of the settings they move out of) at a time.
     book_gate: tokio::sync::Mutex<()>,
+    /// Held from reading the device list to saving it, so two changes made at once are both kept.
+    pub(crate) edits: tokio::sync::Mutex<()>,
     me: Weak<Service>,
 }
 
@@ -168,6 +170,7 @@ impl Service {
             finder: Mutex::new(None),
             book: Mutex::default(),
             book_gate: tokio::sync::Mutex::new(()),
+            edits: tokio::sync::Mutex::new(()),
             me: std::sync::Weak::clone(me),
         })
     }
@@ -612,6 +615,7 @@ impl Service {
         }
         let found = (self.finder().discover)().await;
         let usable = |f: &&Value| f["uid"] != json!("") && f["addable"] == json!(true);
+        let edit = self.edits.lock().await;
         let mut items = self.devices_cfg();
         let (mut changed, mut moved): (bool, Vec<(String, String)>) = (false, Vec::new());
         for item in &mut items {
@@ -641,6 +645,7 @@ impl Service {
         }
         if changed {
             self.store(&items, false).await;
+            drop(edit);
             self.sync().await;
             for (id, text) in moved {
                 if let Some(d) = self.device_by_id(&id) {

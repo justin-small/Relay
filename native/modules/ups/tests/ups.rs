@@ -3,10 +3,12 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use relay_core::caps::{AlertButtons, AlertButtonsCap, ALERT_BUTTONS};
 use relay_core::snmp::{self, Value};
 use relay_core::store::PlainStore;
+use relay_core::testkit::Alerts;
 use relay_core::{Config, Host, Module, Shutdown};
 use relay_module_ups::reading::{self, Source, State};
 use relay_module_ups::Ups;
@@ -29,29 +31,6 @@ fn what_changes_is_said_once() {
     assert_eq!(reading::step(&mut state, on(Source::Mains, 10), 30), ["has mains power again", "no longer has a low battery"], "recharging is no alarm");
     assert!(!state.alarmed());
     assert_eq!(reading::read(&[(vec![1, 3, 6], Value::Missing)]), None, "something that is not a UPS");
-}
-
-#[derive(Default)]
-struct Board(Mutex<Vec<String>>);
-
-impl AlertButtons for Board {
-    fn buttons(&self) -> Vec<(String, String)> {
-        vec![("b1".to_owned(), "power".to_owned())]
-    }
-    fn is_on(&self, _id: &str) -> bool {
-        self.0.lock().unwrap().last().is_some_and(|l| l == "press")
-    }
-    fn exists(&self, id: &str) -> bool {
-        id == "b1"
-    }
-    fn press(&self, _id: &str, _by: &str) -> bool {
-        self.0.lock().unwrap().push("press".to_owned());
-        true
-    }
-    fn cancel(&self, _id: &str) -> bool {
-        self.0.lock().unwrap().push("cancel".to_owned());
-        true
-    }
 }
 
 #[tokio::test]
@@ -81,7 +60,7 @@ async fn a_ups_on_battery_flashes_the_button_until_the_mains_are_back() {
     });
 
     let host = Host::new(Shutdown::new()).with_store(Arc::new(PlainStore(Arc::clone(&config))));
-    let board = Arc::new(Board::default());
+    let board = Arc::new(Alerts::new(&[("b1", "power")]));
     let cap: Arc<dyn AlertButtons> = Arc::clone(&board) as Arc<dyn AlertButtons>;
     host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(cap)));
     host.replace_settings("ups", &json!({"units": [{"name": "Rack", "host": "127.0.0.1", "port": port}], "community": "secret", "button": "Power"})).unwrap();
@@ -94,20 +73,36 @@ async fn a_ups_on_battery_flashes_the_button_until_the_mains_are_back() {
     assert_eq!(view["units"][0]["status"], "battery");
     assert_eq!(view["units"][0]["charge"], 80);
     assert!(view["has_community"].as_bool().unwrap() && !view.to_string().contains("secret"), "the community string is never sent");
-    assert_eq!(*board.0.lock().unwrap(), ["press"]);
+    assert_eq!((board.presses().len(), board.flashing("b1")), (1, true));
     assert_eq!(module.health().detail, "A UPS is running on battery.");
-
-    // The alert runs out with nobody answering, then the battery runs low: it is raised again.
-    board.0.lock().unwrap().push("expired".to_owned());
     service.poll().await;
-    assert_eq!(*board.0.lock().unwrap(), ["press", "expired"], "nothing new, and too soon to repeat");
+    assert_eq!((board.presses().len(), board.flashing("b1")), (1, true), "a flashing alert is left alone: a press would end it");
+
+    // Nobody answers and it runs out, with the UPS still on battery: raised again after five minutes, and again after that.
+    board.run_out("b1");
+    service.poll().await;
+    assert_eq!(board.presses().len(), 1, "too soon to repeat");
+    for round in [2, 3] {
+        service.skip(Duration::from_secs(300));
+        service.poll().await;
+        assert_eq!((board.presses().len(), board.flashing("b1")), (round, true), "on battery, so it keeps alerting");
+        board.run_out("b1");
+    }
+
+    // Somebody answers one: it is not repeated until something gets worse.
+    service.skip(Duration::from_secs(300));
+    service.poll().await;
+    board.answer("b1");
+    service.skip(Duration::from_secs(3600));
+    service.poll().await;
+    assert_eq!((board.presses().len(), board.flashing("b1")), (4, false), "answered");
     *charge.lock().unwrap() = 10;
     service.poll().await;
-    assert_eq!(*board.0.lock().unwrap(), ["press", "expired", "press"]);
+    assert_eq!((board.presses().len(), board.flashing("b1")), (5, true), "the battery ran low");
 
     *source.lock().unwrap() = 3;
     service.poll().await;
-    assert_eq!(*board.0.lock().unwrap(), ["press", "expired", "press", "cancel"]);
+    assert_eq!((board.cancels(), board.flashing("b1")), (vec!["b1".to_owned()], false), "the mains are back");
     assert_eq!(service.view()["events"][0]["what"], "no longer has a low battery");
 
     // A button nobody made is said on the page and in the module's health.

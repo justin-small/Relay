@@ -1,9 +1,8 @@
 """Crew checklists (#232) over HTTP against the running servers (#663): who may write a list, team leads, what a person sees
 and ticking, with no Planning Center plan behind it.
 
-The black-box half of tests/test_crew_checklists.py (the Rust Crew module, #683). The parts that need a
-followed plan (the positions a person fills, a new plan starting fresh, the board's progress per plan) feed fake plan data
-into the app's process, so they stay there, and in native/modules/crew/tests, until the app is removed (#665).
+What needs a followed plan (the positions a person fills, the board's progress, and a new plan starting with its ticks
+cleared) is the Crew module's own test with plan data of its own (`native/modules/crew/tests/routes.rs`).
 
 Run: .venv/bin/python tests/test_crew_checklists_live.py
 """

@@ -1,7 +1,7 @@
 """Tally Arbiter (#244) over HTTP against the running servers (#663, #672): the address and its refusals, a real Socket.IO conversation with a fake Tally
 Arbiter, the cameras it serves, and the module switched on and off.
 
-The black-box half of tests/test_tally_arbiter.py, against the Rust module. Nothing is replaced: the Tally Arbiter is a real WebSocket server of this test's.
+Nothing is replaced: the Tally Arbiter is a real WebSocket server of this test's.
 
 Run: .venv/bin/python tests/test_tally_arbiter_live.py
 """

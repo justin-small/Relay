@@ -7,6 +7,12 @@ use relay_module_ndi::outputs::{builtin_defs, is_page, page_url, size_of, Deps, 
 use relay_module_ndi::render::Bgra;
 use serde_json::{json, Value};
 
+/// A test that needs `tool` and cannot have it: a skip, or a failure where `RELAY_REQUIRE_TOOLS` names the tool.
+fn without(tool: &str) {
+    assert!(!std::env::var("RELAY_REQUIRE_TOOLS").is_ok_and(|r| r.split(',').any(|n| n == tool)), "{tool} is required here");
+    eprintln!("skipped: {tool} is not installed"); // allow-skip: fails when RELAY_REQUIRE_TOOLS names the tool
+}
+
 #[test]
 fn the_built_in_pages_follow_the_configuration() {
     let cfg = |k: &str| -> Option<Value> {
@@ -247,7 +253,7 @@ impl Maker for ChromeMaker {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_browser_page_reaches_the_sink_at_the_asked_size() {
     if !relay_module_ndi::render::available().is_empty() {
-        eprintln!("skipped: no Chrome or Chromium installed");
+        without("chromium");
         return;
     }
     let log = Arc::new(Log::default());

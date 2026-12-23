@@ -14,6 +14,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::caps::{MeterSources, MeteringCap, METERING};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
 use relay_module_open_sound_meter::packet::parse_packet;
 use relay_module_open_sound_meter::settings::clean_settings;
@@ -64,28 +65,6 @@ fn cleans_settings() {
 }
 
 // ------------------------------------------------------------------ what the module is given
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Board {
     notes: Mutex<Vec<(String, String)>>,
@@ -149,7 +128,7 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
@@ -196,10 +175,11 @@ async fn free_port() -> u16 {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_udp_packet_reaches_the_meters() {
     let r = rig();
-    assert_eq!(r.meters.label("open_sound_meter").as_deref(), Some("Open Sound Meter"), "it offers its source when it is switched on");
+    assert_eq!(r.meters.label("open_sound_meter"), None, "nothing is offered while it is off");
     let port = free_port().await;
     r.store.replace("open_sound_meter", &json!({"port": port, "warn_db": 80, "limit_db": 90})).unwrap();
     r.start().await;
+    assert_eq!(r.meters.label("open_sound_meter").as_deref(), Some("Open Sound Meter"), "it offers its source when it is switched on");
     assert_eq!(r.state()["listening"], json!(true));
     let h = r.module.health();
     assert_eq!((h.state, h.detail.as_ref()), (HealthState::Warn, "Listening, nothing heard yet"));
@@ -231,7 +211,6 @@ async fn a_real_udp_packet_reaches_the_meters() {
 
     r.module.stop().await;
     assert_eq!(r.state()["listening"], json!(false), "stopped");
-    r.module.detach(&r.host);
     assert_eq!(r.meters.label("open_sound_meter"), None, "off withdraws the source");
 }
 
@@ -288,5 +267,4 @@ async fn the_admin_routes() {
     assert_eq!(notes, vec![("open_sound_meter.settings".to_owned(), format!("UDP:{next}"))]);
 
     r.module.stop().await;
-    r.module.detach(&r.host);
 }

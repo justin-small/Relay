@@ -224,16 +224,16 @@ async fn audio_tally_studio_alerts_and_outputs() {
     m.set_mute("Pastor mic", true).await.unwrap();
     assert!(until(4.0, || m.health().0 == "warn").await);
     assert!(m.health().1.contains("Pastor mic is muted while live"));
-    assert_eq!(*r.board.presses.lock().unwrap(), [("meh".to_owned(), "OBS (Stream PC)".to_owned())], "the warn alert is raised once");
+    assert_eq!(r.board.alerts.presses(), [("meh".to_owned(), "OBS (Stream PC)".to_owned())], "the warn alert is raised once");
     m.publish();
     m.publish();
-    assert_eq!(r.board.presses.lock().unwrap().len(), 1, "not again while it lasts");
+    assert_eq!(r.board.alerts.presses().len(), 1, "not again while it lasts");
     m.set_mute("Pastor mic", false).await.unwrap();
     assert!(until(6.0, || m.health().0 == "ok").await);
 
     m.output("stream", "stop").await.unwrap();
     assert!(until(6.0, || m.health().0 == "idle").await, "an operator's stop is not an error");
-    assert!(r.board.presses.lock().unwrap().iter().all(|p| p.0 != "bad"));
+    assert!(r.board.alerts.presses().iter().all(|p| p.0 != "bad"));
 
     m.output("record", "start").await.unwrap();
     assert!(until(4.0, || m.recording()).await);
@@ -251,7 +251,7 @@ async fn audio_tally_studio_alerts_and_outputs() {
     // Connection lost: an error, and one alert for it.
     r.fake.drop_clients();
     assert!(until(6.0, || m.health().0 == "error").await || m.health().0 == "error");
-    assert!(until(6.0, || r.board.presses.lock().unwrap().iter().any(|p| p.0 == "bad")).await, "raised once after a lost connection");
+    assert!(until(6.0, || r.board.alerts.presses().iter().any(|p| p.0 == "bad")).await, "raised once after a lost connection");
     r.stop().await;
     assert!(r.board.tally.lock().unwrap().is_empty(), "stopping clears the tally");
 }
@@ -506,7 +506,7 @@ async fn an_output_obs_does_not_start_or_stop_is_an_error_and_tried_again() {
     r.host.announce(STREAM_STARTED, "");
     assert!(until(6.0, || m.health().0 == "error").await, "{:?}", m.health());
     assert!(m.health().1.contains("did not start the recording"), "{:?}", m.health());
-    assert!(until(6.0, || r.board.presses.lock().unwrap().iter().any(|p| p.0 == "bad")).await);
+    assert!(until(6.0, || r.board.alerts.presses().iter().any(|p| p.0 == "bad")).await);
     r.host.announce(STREAM_STOPPED, "");
     assert!(until(6.0, || m.health().0 == "idle").await, "Stop gives up on it: {:?}", m.health());
     // Tried again when OBS is back.
@@ -626,4 +626,53 @@ async fn refused_captions_show_in_health() {
     r.hub.publish_final("transcription", "ENGLISH", Some("And peace."));
     assert!(until(6.0, || m.health().0 == "ok").await, "{:?}", m.health());
     r.stop().await;
+}
+
+/// TEST-05: a save the store refused is never answered as saved, and changes nothing.
+#[tokio::test]
+async fn a_refused_save_is_not_reported_as_saved() {
+    let r = rig("").await;
+    r.store.put("obs", serde_json::json!({"machines": [{"id": "m1", "name": "A", "host": "127.0.0.1", "port": 1}]}));
+    for (uri, body) in [("/api/admin/obs/settings", serde_json::json!({"machines": []})), ("/api/admin/obs/screen/m1", serde_json::json!({"on": true}))] {
+        let before = r.store.all();
+        r.store.refuse_next_write();
+        let (code, said, _) = r.send(axum::http::Method::PUT, uri, Some(body)).await;
+        r.store.assert_refused(&before, code, &said);
+    }
+}
+
+/// TEST-20: the fake is no more forgiving than OBS. A request type OBS does not have is refused with its own code, and
+/// the inputs heard in every scene come from `GetSpecialInputs`.
+#[tokio::test]
+async fn an_unknown_request_is_refused_and_special_inputs_are_heard_everywhere() {
+    let r = rig("").await;
+    assert_eq!(r.fake.answer("GetSpecialInput", &serde_json::json!({})).0, 204);
+    r.configure(serde_json::json!({}), "");
+    r.start().await;
+    let m = r.machine();
+    assert!(until(6.0, || m.is_connected()).await);
+    let mut heard = m.path().await.everywhere;
+    heard.sort();
+    assert_eq!(heard, ["Desktop Audio", "Pastor mic"]);
+    r.stop().await;
+}
+
+/// Audit test 24: the list of computers and a computer's scene screen are saved by two routes into one block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_at_once_both_stick() {
+    let r = rig("").await;
+    for name in ["One", "Two", "Three"] {
+        r.store.put("obs", serde_json::json!({"machines": [{"id": "m1", "name": "A", "host": "127.0.0.1", "port": 1}]}));
+        let answers = r
+            .store
+            .at_once(
+                relay_core::Module::routes(&*r.module),
+                ("PUT", "/api/admin/obs/settings".to_owned(), serde_json::json!({"machines": [{"id": "m1", "name": name, "host": "127.0.0.1", "port": 1}]})),
+                ("PUT", "/api/admin/obs/screen/m1".to_owned(), serde_json::json!({"on": true})),
+            )
+            .await;
+        assert_eq!(answers, [200, 200]);
+        let saved = r.store.get("obs");
+        assert_eq!((saved["machines"][0]["name"].as_str(), saved["machines"][0]["screen_on"].as_bool()), (Some(name), Some(true)), "{saved}");
+    }
 }

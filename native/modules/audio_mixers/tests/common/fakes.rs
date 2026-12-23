@@ -49,15 +49,21 @@ pub struct Wire {
     silent: Arc<AtomicBool>,
     pushes: Arc<Mutex<Vec<mpsc::UnboundedSender<Vec<u8>>>>>,
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    make: Arc<dyn Fn() -> Handler + Send + Sync>,
 }
 
 impl Wire {
     pub async fn start(make: impl Fn() -> Handler + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let wire = Self { port, got: Arc::default(), open: Arc::default(), silent: Arc::default(), pushes: Arc::default(), tasks: Arc::default() };
-        let (got, open, pushes, tasks) = (Arc::clone(&wire.got), Arc::clone(&wire.open), Arc::clone(&wire.pushes), Arc::clone(&wire.tasks));
-        let silent = Arc::clone(&wire.silent);
+        let wire = Self { port, got: Arc::default(), open: Arc::default(), silent: Arc::default(), pushes: Arc::default(), tasks: Arc::default(), make: Arc::new(make) };
+        wire.serve(listener);
+        wire
+    }
+
+    fn serve(&self, listener: TcpListener) {
+        let (got, open, pushes, tasks) = (Arc::clone(&self.got), Arc::clone(&self.open), Arc::clone(&self.pushes), Arc::clone(&self.tasks));
+        let (silent, make) = (Arc::clone(&self.silent), Arc::clone(&self.make));
         let accept = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 open.fetch_add(1, Ordering::SeqCst);
@@ -93,8 +99,25 @@ impl Wire {
                 lock(&tasks).push(conn);
             }
         });
-        lock(&wire.tasks).push(accept);
-        wire
+        lock(&self.tasks).push(accept);
+    }
+
+    /// The desk is switched off, and its port is free again when this returns.
+    pub async fn switch_off(&self) {
+        let tasks: Vec<_> = lock(&self.tasks).drain(..).collect();
+        for t in tasks {
+            t.abort();
+            // An aborted task answers with an error: all that matters is that it has ended.
+            let _ = t.await;
+        }
+        lock(&self.pushes).clear();
+    }
+
+    /// Switched on again on the same port, holding what it held.
+    pub async fn switch_on(&self) {
+        let listener = TcpListener::bind(("127.0.0.1", self.port)).await.expect("the desk's port");
+        self.silent.store(false, Ordering::SeqCst);
+        self.serve(listener);
     }
 
     /// Say something to every connected client, as the desk does when someone moves a fader.
@@ -140,8 +163,18 @@ pub async fn avantis() -> Wire {
 pub type Strips = Arc<Mutex<HashMap<(u8, u8), (bool, Option<u8>)>>>;
 
 pub async fn avantis_with(strips: Strips) -> Wire {
+    avantis_desk(strips, avantis_names()).await
+}
+
+/// The names an Avantis holds, by (MIDI channel, strip number).
+pub type Names = Arc<Mutex<HashMap<(u8, u8), Vec<u8>>>>;
+
+pub fn avantis_names() -> Names {
     let both = [0, 11].into_iter().flat_map(|ch| [((ch, 0), b"Pastor".to_vec()), ((ch, 1), b"Keys".to_vec())]);
-    let names: Arc<Mutex<HashMap<(u8, u8), Vec<u8>>>> = Arc::new(Mutex::new(both.collect()));
+    Arc::new(Mutex::new(both.collect()))
+}
+
+pub async fn avantis_desk(strips: Strips, names: Names) -> Wire {
     Wire::start(move || {
         let (names, mut buf) = (Arc::clone(&names), Vec::<u8>::new());
         let (strips, mut parser, mut nrpn) = (Arc::clone(&strips), MidiParser::new(), NrpnState::new());
@@ -309,8 +342,12 @@ pub struct Osc {
     pub got: Arc<Mutex<Vec<(String, Vec<Arg>)>>>,
     pub values: Arc<Mutex<HashMap<String, Arg>>>,
     sock: Arc<UdpSocket>,
-    peer: Arc<Mutex<Option<SocketAddr>>>,
+    /// Who asked to be told of changes, and when they last asked: a desk forgets after a while.
+    subscriber: Arc<Mutex<Option<(SocketAddr, std::time::Instant)>>>,
+    /// How long it remembers: about ten seconds on an X32 (`/xremote`) and a WING (`/*S`).
+    remembers: Mutex<Duration>,
     task: JoinHandle<()>,
+    silent: Arc<AtomicBool>,
 }
 
 impl Drop for Osc {
@@ -328,14 +365,23 @@ impl Osc {
     pub async fn start_on(port: u16, wing: bool) -> Self {
         let sock = Arc::new(UdpSocket::bind(("127.0.0.1", port)).await.expect("bind"));
         let port = sock.local_addr().expect("addr").port();
-        let (got, values, peer): (Arc<Mutex<Vec<(String, Vec<Arg>)>>>, Arc<Mutex<HashMap<String, Arg>>>, Arc<Mutex<Option<SocketAddr>>>) = Default::default();
-        let (s, g, v, p) = (Arc::clone(&sock), Arc::clone(&got), Arc::clone(&values), Arc::clone(&peer));
+        let (got, values): (Arc<Mutex<Vec<(String, Vec<Arg>)>>>, Arc<Mutex<HashMap<String, Arg>>>) = Default::default();
+        let subscriber: Arc<Mutex<Option<(SocketAddr, std::time::Instant)>>> = Arc::default();
+        let (s, g, v, p) = (Arc::clone(&sock), Arc::clone(&got), Arc::clone(&values), Arc::clone(&subscriber));
+        let subscribe = if wing { "/*S" } else { "/xremote" };
+        let silent = Arc::new(AtomicBool::new(false));
+        let quiet = Arc::clone(&silent);
         let task = tokio::spawn(async move {
             let mut buf = vec![0u8; 65536];
             while let Ok((n, addr)) = s.recv_from(&mut buf).await {
-                *lock(&p) = Some(addr);
                 for (address, args) in osc::parse(&buf[..n]) {
                     lock(&g).push((address.clone(), args.clone()));
+                    if quiet.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    if address == subscribe {
+                        *lock(&p) = Some((addr, std::time::Instant::now()));
+                    }
                     let send = |a: &str, args: &[Arg]| {
                         let (s, bytes) = (Arc::clone(&s), osc::message(a, args));
                         tokio::spawn(async move {
@@ -373,7 +419,32 @@ impl Osc {
                 }
             }
         });
-        Self { port, got, values, sock, peer, task }
+        Self { port, got, values, sock, subscriber, remembers: Mutex::new(Duration::from_secs(10)), task, silent }
+    }
+
+    /// Switched off (`false`), a UDP desk hears and answers nothing, and forgets who had asked; its socket stays, so it comes
+    /// back on the same port.
+    pub fn power(&self, on: bool) {
+        self.silent.store(!on, Ordering::SeqCst);
+        if !on {
+            *lock(&self.subscriber) = None;
+        }
+    }
+
+    /// Forget a subscription sooner than a real desk, so a test need not wait ten seconds.
+    pub fn forgets_after(&self, after: Duration) {
+        *lock(&self.remembers) = after;
+    }
+
+    /// Who is still to be told of changes.
+    pub fn subscribed(&self) -> Option<SocketAddr> {
+        let remembers = *lock(&self.remembers);
+        lock(&self.subscriber).filter(|(_, asked)| asked.elapsed() < remembers).map(|(peer, _)| peer)
+    }
+
+    /// How often Relay has sent to `address`.
+    pub fn times_heard(&self, address: &str) -> usize {
+        lock(&self.got).iter().filter(|(a, _)| a == address).count()
     }
 
     pub fn set(&self, address: &str, v: Arg) {
@@ -389,10 +460,9 @@ impl Osc {
         lock(&self.got).iter().any(|(a, x)| a == address && x == args)
     }
 
-    /// The desk says something on its own, as when someone moves a fader.
+    /// The desk says something on its own, as when someone moves a fader: only to a subscription that has not lapsed.
     pub async fn say(&self, address: &str, args: &[Arg]) {
-        let peer = *lock(&self.peer);
-        if let Some(peer) = peer {
+        if let Some(peer) = self.subscribed() {
             let _ = self.sock.send_to(&osc::message(address, args), peer).await;
         }
     }

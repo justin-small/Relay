@@ -35,6 +35,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("too_many_sessions", "This install has too many open remote intercom sessions. Try again in a few minutes."),
     ("rate_limited", "Relay's cloud is busy. Try again in a minute."),
     ("not_found", "Relay's cloud no longer has that remote intercom session."),
+    ("not_saved", "The settings could not be saved. Check this computer's disk, then try again."),
     ("unexpected", "Relay's cloud answered in a way this version of Relay doesn't understand. Try again later."),
 ];
 

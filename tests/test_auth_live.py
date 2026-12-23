@@ -1,8 +1,7 @@
 """First-run setup, sign-in, cookies, lock-out, sign-out and the roles, over HTTP against the running servers (#663).
 
-The black-box half of tests/test_auth.py. What needs the app's own state (a setup token or code read from config.json, a
-forwarded address from a non-local peer, a database that is down, the permission table of every module) stays in
-tests/test_auth.py until the app is removed (#665).
+The setup token and code from config.json, and whose forwarded address counts, are the server's own tests
+(`native/relay-server/tests/accounts.rs`). The permission table below is every module's.
 
 Run: .venv/bin/python tests/test_auth_live.py
 """
@@ -11,7 +10,9 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import re
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -120,7 +121,7 @@ with Live() as relay:
     with section("the roles, signed in"):
         ROLE_NAMES = ("member", "viewer", "operator", "admin", "owner")
         RANK = {r: i + 1 for i, r in enumerate(ROLE_NAMES)}
-        # The catalogue, written out here independently of users.py (the same table as tests/test_auth.py).
+        # The catalogue, written out here independently of the server's.
         MIN_ROLE = {
             "admin.open": "viewer", "alerts.send": "member",
             "session.view": "viewer", "session.control": "operator", "audio.manage": "admin", "targets.manage": "operator",
@@ -142,7 +143,6 @@ with Live() as relay:
             "alert_events.view": "viewer", "alert_events.manage": "admin",
             "button_surface.view": "viewer", "button_surface.manage": "admin",
             "blackmagic.view": "viewer", "blackmagic.control": "operator", "blackmagic.manage": "admin",
-            "captions.view": "viewer", "captions.manage": "admin",
             "lighting.view": "viewer", "lighting.control": "operator", "lighting.manage": "admin",
             "ndi.view": "viewer", "ndi.manage": "admin",
             "obs.view": "viewer", "obs.control": "operator", "obs.manage": "admin",
@@ -171,9 +171,8 @@ with Live() as relay:
         }
         clients = {role: relay.user(role) if role != "owner" else relay.owner() for role in ROLE_NAMES}
         universe = set(clients["owner"].get("/api/admin/me").json()["permissions"])
-        check("the Owner has permissions, and every one is in the independent table", universe and universe <= set(MIN_ROLE),
-              sorted(universe - set(MIN_ROLE)))
-        check("…including core's", {"settings.manage", "users.manage", "audit.view", "credentials.manage"} <= universe)
+        eq("every permission the Owner has is in the independent table", sorted(universe - set(MIN_ROLE)), [])
+        eq("and every one in the table is still there", sorted(set(MIN_ROLE) - universe), [])
         for role in ROLE_NAMES:
             me = clients[role].get("/api/admin/me").json()
             eq(f"{role}: /me has the contract's shape", sorted(me), ["buildings", "device", "permissions", "pin_set", "prefs", "user"])
@@ -237,5 +236,12 @@ with Live() as relay:
         r = login(locker, winner)
         eq("then even the right password is locked out", r.status_code, 429)
         check("…with a fixed sentence", "Too many attempts" in r.text, r.text[:200])
+
+    with section("a broken database (last: the accounts are gone for good)"):
+        with closing(sqlite3.connect(next(Path(relay.home).rglob("relay.db")))) as db, db:
+            db.execute("alter table users rename to users_gone")
+        r = clients["owner"].get("/api/admin/me")
+        check("nobody is let in", r.status_code >= 400, r.status_code)
+        check("and no database words come back", not any(w in r.text.lower() for w in ("sql", "no such table", "users_gone")), r.text[:200])
 
 done()

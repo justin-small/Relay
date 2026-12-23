@@ -1,16 +1,16 @@
 """The audit log (#172) over HTTP, against the running servers (#663): sign-ins, failed sign-ins, user and role changes,
 settings changes, API tokens, who may read the log, its filters and its pages.
 
-The black-box half of tests/test_audit.py: the same assertions, through the real sockets, so they hold on whichever side
-of the Python/Rust line a route is on. What needs the app's own code (the table of audited routes, `audit.record`,
-retention, a broken database) stays in tests/test_audit.py until the app is removed (#665).
+Pruning old entries is relay-auth's own test (`native/relay-auth/tests/auth.rs`, `the_audit_log_records_searches_and_prunes`).
 
 Run: .venv/bin/python tests/test_audit_live.py
 """
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -143,5 +143,14 @@ with Live() as relay:
         eq("the lock-out is recorded once, not each refusal during it", len(log(kind="auth.locked")), 1)
         eq("the sign-in is refused while it holds",
            locked.post("/admin/login", data={"username": "owner", "password": PASSWORD}).status_code, 429)
+
+    with section("a broken log (last: the table is gone for good)"):
+        with closing(sqlite3.connect(next(Path(relay.home).rglob("relay.db")))) as db, db:
+            db.execute("drop table audit_log")
+        r = owner.post("/api/admin/config", json={"history_lines": 77})
+        eq("a change still goes through when it cannot be recorded", r.status_code, 200)
+        r = owner.get("/api/admin/audit")
+        check("reading the log fails", r.status_code >= 500, r.status_code)
+        check("without the database's own words", not any(w in r.text.lower() for w in ("sql", "no such table", "audit_log")), r.text[:200])
 
 done()

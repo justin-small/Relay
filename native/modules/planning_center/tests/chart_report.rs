@@ -11,7 +11,8 @@ use axum::response::Response;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_planning_center::client::{Download, Op, PcError, Rate, Services};
 use relay_module_planning_center::follower::{now, MakeClient, Track};
 use relay_module_planning_center::{report, rundown, PlanningCenter};
@@ -74,28 +75,6 @@ impl Services for Pc {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 #[derive(Default)]
 struct Gate {
     refuse: Mutex<Vec<&'static str>>,
@@ -123,7 +102,7 @@ struct Rig {
 async fn rig() -> Rig {
     let pc = Arc::new(Pc { start: now().floor(), file: Mutex::new(b"%PDF-1.7 chart".to_vec()) });
     let saved = json!({"app_id": "id", "secret": "secret", "service_types": ["7"], "note_categories": ["3"]});
-    let store = Arc::new(Store(Mutex::new(HashMap::from([("planning_center".to_owned(), saved)]))));
+    let store = Arc::new(Store::new(HashMap::from([("planning_center".to_owned(), saved)])));
     let host = Host::new(Shutdown::new()).with_store(Arc::clone(&store) as _);
     let gate = Arc::new(Gate::default());
     host.set_authorizer(Arc::clone(&gate) as _);

@@ -18,7 +18,7 @@ fn grab<S: IqSource>(s: &mut S, hz: u32) -> Vec<f32> {
 fn real_dongle() {
     let found = sdr::enumerate().unwrap_or_default(); // no USB bus at all (WSL) is "no dongle" too
     if found.is_empty() {
-        eprintln!("SKIP: no RTL-SDR plugged in");
+        eprintln!("SKIP: no RTL-SDR plugged in"); // allow-skip: needs a real dongle
         return;
     }
     let d = &found[0];

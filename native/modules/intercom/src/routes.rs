@@ -214,9 +214,15 @@ async fn thresholds_save(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Re
     if !sent.is_empty() && !sent.keys().any(|k| known.get(k).is_some()) {
         return error(400, "Those are not thresholds Relay knows.");
     }
-    let mut saved = ctx.host.settings(settings::KEY).filter(Value::is_object).unwrap_or_else(settings::defaults);
-    saved["thresholds"] = settings::clean_thresholds(&d["thresholds"]);
-    if ctx.host.replace_settings(settings::KEY, &saved).is_err() {
+    let thresholds = settings::clean_thresholds(&d["thresholds"]);
+    let saved = ctx.host.update_settings(settings::KEY, |stored| {
+        if stored.as_object().is_none_or(serde_json::Map::is_empty) {
+            *stored = settings::defaults();
+        }
+        stored["thresholds"] = thresholds;
+        Ok::<(), ()>(())
+    });
+    if saved.is_err() {
         return error(500, "Internal error");
     }
     if let Ok(pool) = pool(&ctx) {

@@ -2,7 +2,7 @@
 //! The settings and Bridge routes and the viewer pages, on the real module with the permission check, the settings store and the page service
 //! the server provides standing in as small real implementations. The caller is named by a header (`x-user`, `x-perms`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -13,7 +13,8 @@ use http_body_util::BodyExt;
 use relay_core::access::Caller;
 use relay_core::caps::{PageService, PagesCap, PAGES};
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_core::testkit::Store;
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_ndi::service::Service;
 use relay_module_ndi::Ndi;
 use serde_json::{json, Value};
@@ -49,32 +50,6 @@ impl Authorizer for Accounts {
     fn note<'a>(&'a self, _r: &'a Parts, action: &'a str, _summary: &'a str, _target: &'a str, _d: Option<Value>) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.notes.lock().unwrap().push(action.to_owned()) })
     }
-}
-
-#[derive(Default)]
-struct Store(Mutex<HashMap<String, Value>>, std::sync::atomic::AtomicBool);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(relay_core::AppError::new(relay_core::ErrorCode::Internal).because("the disk is full"));
-        }
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
 }
 
 /// The server's page service as far as a page of this module needs it: anyone with a user header may see it, and a render says what it was given.
@@ -300,7 +275,7 @@ async fn saving_the_outputs_keeps_one_whose_module_is_off() {
 #[tokio::test]
 async fn settings_that_cannot_be_written_are_refused_and_not_taken_into_use() {
     let r = rig(json!({"tests": [{"id": "t1", "name": "Bars", "kind": "bars"}]}));
-    r.store.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.store.refuse_writes(5);
     let service = r.module.slot().lock().unwrap().clone().unwrap();
     let before = service.settings();
     for (uri, body) in [
@@ -315,5 +290,6 @@ async fn settings_that_cannot_be_written_are_refused_and_not_taken_into_use() {
         assert_eq!(said["detail"], "The settings could not be saved.", "{uri}");
         assert_eq!(service.settings(), before, "{uri}");
     }
+    assert_eq!(r.store.refused(), 5, "each route tried to save");
     assert!(r.accounts.notes.lock().unwrap().is_empty(), "nothing to audit");
 }

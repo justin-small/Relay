@@ -3,7 +3,7 @@
 //! (alert buttons, the audit log, this computer's network ports, a database).
 #![allow(dead_code, reason = "a helper that not every test uses")]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use http_body_util::BodyExt;
 use relay_core::access::Peer;
 use relay_core::caps::*;
 use relay_core::future::BoxFuture;
-use relay_core::{Authorizer, Host, SettingsStore, Shutdown};
+use relay_core::{Authorizer, Host, Shutdown};
 use relay_module_dante::arc;
 use relay_module_dante::mdns::Ask;
 use relay_module_dante::service::Tuning;
@@ -272,36 +272,10 @@ pub async fn responder(answer: Vec<u8>) -> (SocketAddr, tokio::task::JoinHandle<
 // ------------------------------------------------------------------------------------------------------------------- stand-ins for core
 #[derive(Default)]
 pub struct Board {
-    pub presses: Mutex<Vec<(String, String)>>,
-    pub cancels: Mutex<Vec<String>>,
-    pub on: Mutex<Vec<String>>,
+    pub alerts: Arc<Alerts>,
     pub notes: Mutex<Vec<(String, String)>>,
     pub refuse: Mutex<Vec<&'static str>>,
     pub local: Mutex<Vec<LocalPort>>,
-    pub buttons: Mutex<Vec<(String, String)>>,
-}
-
-pub struct Buttons(pub Arc<Board>);
-impl AlertButtons for Buttons {
-    fn buttons(&self) -> Vec<(String, String)> {
-        self.0.buttons.lock().unwrap().clone()
-    }
-    fn exists(&self, id: &str) -> bool {
-        self.0.buttons.lock().unwrap().iter().any(|b| b.0 == id)
-    }
-    fn is_on(&self, id: &str) -> bool {
-        self.0.on.lock().unwrap().iter().any(|x| x == id)
-    }
-    fn press(&self, id: &str, sender: &str) -> bool {
-        self.0.presses.lock().unwrap().push((id.to_owned(), sender.to_owned()));
-        self.0.on.lock().unwrap().push(id.to_owned());
-        true
-    }
-    fn cancel(&self, id: &str) -> bool {
-        self.0.cancels.lock().unwrap().push(id.to_owned());
-        self.0.on.lock().unwrap().retain(|x| x != id);
-        true
-    }
 }
 
 impl Authorizer for Board {
@@ -323,27 +297,7 @@ impl Authorizer for Board {
     }
 }
 
-pub struct Store(pub Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, key: &str, changes: &Value) -> Result<(), relay_core::AppError> {
-        let mut m = self.0.lock().unwrap();
-        let mut cur = m.get(key).cloned().unwrap_or_else(|| json!({}));
-        for (k, v) in changes.as_object().into_iter().flatten() {
-            cur[k] = v.clone();
-        }
-        m.insert(key.to_owned(), cur);
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
+pub use relay_core::testkit::{Alerts, Store};
 
 /// Waits and ports turned down so a test runs in milliseconds and listens on loopback, not on the network.
 pub fn quick() -> Tuning {
@@ -386,12 +340,12 @@ pub async fn rig_with(tuning: Tuning) -> Rig {
 /// As [`rig_with`], with every socket the module asks for coming from `net` (a test makes a Dante port that is not there).
 pub async fn rig_on(tuning: Tuning, net: relay_core::Net) -> Rig {
     let pool = memory_db().await;
-    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store(Mutex::new(HashMap::new())))).with_net(net);
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store::default())).with_net(net);
     let board = Arc::new(Board::default());
-    *board.buttons.lock().unwrap() = vec![("dante".into(), "Dante".into()), ("other".into(), "Other".into())];
+    board.alerts.set_buttons(&[("dante", "Dante"), ("other", "Other")]);
     *board.local.lock().unwrap() = vec![LocalPort { addresses: vec!["10.9.0.2".into()], mac: "00:11:22:33:44:55".into(), virtual_: false }];
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
-    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(Arc::new(Buttons(std::sync::Arc::clone(&board))))));
+    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(std::sync::Arc::clone(&board.alerts) as _)));
     let b = std::sync::Arc::clone(&board);
     host.provide("core", INTERFACES, Arc::new(InterfacesCap(Box::new(move || b.local.lock().unwrap().clone()))));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));

@@ -11,6 +11,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use relay_core::caps::{PlanCap, PLAN};
 use relay_core::future::BoxFuture;
+use relay_core::testkit::Store;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
 use relay_module_planning_center::client::{Download, Kind, Op, PcError, Rate, Services};
 use relay_module_planning_center::follower::{now, Follower, MakeClient};
@@ -88,22 +89,6 @@ impl Services for World {
     }
 }
 
-struct Store(Mutex<HashMap<String, Value>>);
-
-impl SettingsStore for Store {
-    fn read(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
-    }
-    fn save(&self, _key: &str, _changes: &Value) -> Result<(), relay_core::AppError> {
-        Ok(())
-    }
-    fn replace(&self, key: &str, value: &Value) -> Result<(), relay_core::AppError> {
-        self.0.lock().unwrap().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-    fn add_secret(&self, _key: &str, _field: &str) {}
-}
-
 struct Open;
 
 impl Authorizer for Open {
@@ -113,7 +98,7 @@ impl Authorizer for Open {
 }
 
 fn rig() -> (PlanningCenter, Arc<World>, Host, Arc<Follower>) {
-    let store = Arc::new(Store(Mutex::new(HashMap::new())));
+    let store = Arc::new(Store::default());
     let saved = json!({"app_id": "id", "secret": "s", "service_types": ["7"], "rundown": {"screen": true}});
     store.replace("planning_center", &relay_module_planning_center::settings::clean_stored(&saved)).unwrap();
     let host = Host::new(Shutdown::new()).with_store(store);
