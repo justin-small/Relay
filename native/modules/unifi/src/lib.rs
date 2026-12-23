@@ -200,7 +200,8 @@ impl Module for UniFi {
             let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
             c.service.check().await;
             let (level, detail) = c.service.health();
-            json!({"ok": level == "ok", "detail": detail})
+            // The test is of the connection: a warning about a device does not fail it.
+            json!({"ok": matches!(level, "ok" | "warn") && c.service.readable(), "detail": detail})
         })
     }
 

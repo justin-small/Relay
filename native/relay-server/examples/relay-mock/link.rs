@@ -63,6 +63,29 @@ impl Link {
         Ok(link)
     }
 
+    /// A fake that only answers datagrams, on `port` itself. Nothing is kept per sender: an SNMP manager asks from a new
+    /// port every time, which would leave `udp` with a socket for each poll.
+    pub async fn answering(port: u16, answer: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> Result<Arc<Self>, String> {
+        let sock = UdpSocket::bind(("127.0.0.1", port)).await.map_err(|e| format!("UDP port {port} is not free: {e}"))?;
+        let link = Self::new(sock.local_addr().map_err(|e| e.to_string())?.port());
+        let me = Arc::clone(&link);
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            loop {
+                let Ok((n, from)) = sock.recv_from(&mut buf).await else { continue };
+                if !me.online() {
+                    continue;
+                }
+                me.heard.fetch_add(1, Ordering::SeqCst);
+                let out = buf.get(..n).and_then(&answer);
+                if let Some(out) = out {
+                    let _ = sock.send_to(&out, from).await;
+                }
+            }
+        });
+        Ok(link)
+    }
+
     /// The same for datagrams: each sender gets its own socket to the fake, so answers and pushes find their way back.
     pub async fn udp(port: u16, target: u16) -> Result<Arc<Self>, String> {
         let near = Arc::new(UdpSocket::bind(("127.0.0.1", port)).await.map_err(|e| format!("UDP port {port} is not free: {e}"))?);

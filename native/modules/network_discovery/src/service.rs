@@ -206,7 +206,8 @@ impl Service {
     pub fn view(&self) -> Value {
         let now = self.settings();
         let last = *lock(&self.last);
-        json!({"ranges": now["ranges"], "every_min": now["every_min"], "found": now["found"],
+        let ranges: Vec<String> = now["ranges"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        json!({"left_out": scope::left_out(&ranges), "ranges": now["ranges"],"every_min": now["every_min"], "found": now["found"],
                "has_community": now["community"].as_str().is_some_and(|c| !c.is_empty()),
                "searching": self.searching.load(Ordering::Relaxed), "searched_at": last.map(|l| l.0), "answered": last.map(|l| l.1),
                "network": self.host.net().problem(KEY)})
@@ -216,7 +217,13 @@ impl Service {
     pub fn gear(&self) -> Option<Value> {
         let settings = self.settings();
         let known = settings["found"].as_array()?;
-        (lock(&self.last).is_some() || !known.is_empty()).then(|| json!({"devices": found::gear(known)}))
+        let searched = *lock(&self.last);
+        // What the last search did not hear is old; before the first of this run, so is anything older than two searches.
+        let since = searched.map_or_else(
+            || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()).saturating_sub(settings["every_min"].as_u64().unwrap_or(30) * 120),
+            |l| l.0,
+        );
+        (searched.is_some() || !known.is_empty()).then(|| json!({"devices": found::gear(known, since)}))
     }
 
     pub fn forget(&self) -> bool {

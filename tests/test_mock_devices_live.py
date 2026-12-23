@@ -39,6 +39,11 @@ def start_mock(osm_port: int) -> tuple[subprocess.Popen, str]:
             return proc, line.split(": ", 1)[1].strip().rstrip("/")
 
 
+def switch_findable(d: dict) -> bool:
+    """Whether the mock got port 161, the only one discovery asks: macOS and Linux usually refuse it to an ordinary user."""
+    return dict(d["snmp_switch"]["setup"])["Range to search"] == "127.0.0.1"
+
+
 def config_for(d: dict) -> dict:
     """The settings file of a Relay that has typed in everything the mock's page says."""
     def at(device: str, field: str = "Port") -> str:
@@ -49,8 +54,12 @@ def config_for(d: dict) -> dict:
 
     host = "127.0.0.1"
     modules = ["obs", "propresenter", "reaper", "blackmagic", "unifi", "dante", "audio_mixers", "lighting", "wireless_mics",
-               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube", "cameras", "alert_events"]
+               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube", "cameras", "alert_events",
+               "ups", "network_discovery"]
     config: dict = {"modules": {m: {"enabled": True} for m in modules}}
+    config["ups"] = {"units": [{"name": "Rack", "host": host, "port": port("ups")}], "interval_s": 5}
+    if switch_findable(d):
+        config["network_discovery"] = {"ranges": [host]}
     config["obs"] = {"machines": [{"id": "m1", "name": "OBS", "host": host, "port": port("obs")}],
                      "passwords": json.dumps({"m1": at("obs", "Password")})}
     config["propresenter"] = {"enabled": True, "computers": [{"id": "main", "name": "Pro", "host": host, "port": port("propresenter")}]}
@@ -97,7 +106,8 @@ with section("relay-mock and Relay together"):
         d = devices()
         env = dict(pair for x in d.values() for pair in x["env"])
         # The webhook hears of an event only when there is one, and Lightkey and Vista only when a cue is pressed.
-        talked_to = [k for k, v in d.items() if v["online"] is not None and k not in ("webhook", "lightkey", "vista")]
+        quiet = ("webhook", "lightkey", "vista") + (() if switch_findable(d) else ("snmp_switch",))
+        talked_to = [k for k, v in d.items() if v["online"] is not None and k not in quiet]
         with Live(config=config_for(d), env=env) as relay:
             owner = relay.owner()
             # These three are asked only when someone looks, so the test looks.
@@ -143,6 +153,17 @@ with section("relay-mock and Relay together"):
             reads("Open Sound Meter's packets are read", "open-sound-meter", lambda x: x["heard"])
             reads("YouTube's account is connected", "youtube", lambda x: x["account"]["account"] == "Mock Church")
             reads("the UniFi console is read", "unifi", lambda x: x["configured"] and x["api"] == "v2")
+            reads("the UPS is read", "ups", lambda x: x["units"][0]["status"] == "mains" and x["units"][0]["charge"] == 100)
+            # Each control on the mock's page, read back at the UPS module's next poll.
+            for action, value, status in [("source", "battery", "battery"), ("low", "", "low"), ("low", "", "battery"), ("source", "mains", "mains")]:
+                eq(f"the fake UPS takes {action}", page.post(f"/act/ups/{action}", json={"value": value}).status_code, 200)
+                reads(f"the UPS is shown as {status}", "ups", lambda x, status=status: x["units"][0]["status"] == status, 15)
+            if switch_findable(d):
+                reads("discovery finds the switch, its addresses and its neighbour", "discovery",
+                      lambda x: x["found"][0]["name"] == "mock-switch" and len(x["found"][0]["macs"]) == 2
+                      and x["found"][0]["neighbours"] == [{"port": 3, "name": "mock-camera", "their": "eth0"}], 15)
+            else:
+                print(f"{SKIP_MARK} port 161 is not free to the mock, so discovery was not checked against its switch")
 
             # And the other way: what Relay is told to do arrives at the fake.
             def does(label: str, path: str, body: dict, arrived, method: str = "POST") -> None:
@@ -281,6 +302,8 @@ with section("relay-mock and Relay together"):
                      ("battery", "33"), lambda x: "33" in json.dumps(x["cards"][0]["battery"]))
                 away("tally_arbiter", "tally-arbiter", lambda x: x["connected"], lambda x: not x["connected"],
                      ("program", "d2"), lambda x: x["cameras"][1]["program"])
+                away("ups", "ups", lambda x: x["units"][0]["status"] == "mains", lambda x: x["units"][0]["status"] == "lost",
+                     ("charge", "55"), lambda x: x["units"][0]["charge"] == 55)
                 # The sound levels go to the meters, not into these documents. Relay drops the count and the signal with a
                 # connection, so both can only come from the new one.
                 away("rta", "prodmesh-rta", lambda x: x["connected"], lambda x: not x["connected"] and x["messages"] == 0,
@@ -383,7 +406,8 @@ with section("relay-mock and Relay together"):
             eq("an action is accepted", ok.status_code, 200)
             eq("and done", devices()["obs"]["state"]["program"], "Worship")
             eq("a wrong value is refused", page.post("/act/obs/scene", json={"value": "Nowhere"}).status_code, 400)
-            for name in ("lightkey", "vista", "open_sound_meter", "reaper"):
+            eq("a wrong power source is refused", page.post("/act/ups/source", json={"value": "solar"}).status_code, 400)
+            for name in ("lightkey", "vista", "open_sound_meter", "reaper", "ups", "snmp_switch"):
                 page.post(f"/act/{name}/offline", json={})
                 eq(f"{name} can be taken offline", devices()[name]["online"], False)
             page.post("/act/obs/offline", json={})

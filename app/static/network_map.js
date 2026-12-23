@@ -402,6 +402,8 @@
   }
   function label(id) { var s = data.sources.filter(function (x) { return x.id === id; })[0]; return s ? s.label : id; }
   function stale(d) { return d.seen_by && d.seen_by.length && d.seen_by.every(function (s) { return d.stale_by.indexOf(s) !== -1; }); }
+  // Only remembered: every source that lists it says its latest look did not hear it.
+  function missed(d) { return d.seen_by && d.seen_by.length && d.seen_by.every(function (s) { return (d.missed_by || []).indexOf(s) !== -1; }); }
   function portOf(d) {
     var up = d.parent ? byId[d.parent] : null;
     return up && d.uplink_port != null ? (up.ports || []).filter(function (p) { return p.port === d.uplink_port; })[0] : null;
@@ -414,7 +416,10 @@
     var warn = port && port.warn;
     var hd = el('div', 'nmbetween');
     hd.appendChild(el('b', '', d.name));
-    hd.appendChild(el('span', 'badge ' + (stale(d) ? 'err' : warn ? 'warn' : 'ok'), stale(d) ? 'Not answering' : warn ? 'Check' : 'Online'));
+    var down = stale(d) || d.offline;
+    var old = missed(d);
+    var seen = old && d.last_seen ? 'Last seen ' + new Date(d.last_seen * 1000).toLocaleDateString() : 'Not seen recently';
+    hd.appendChild(el('span', 'badge ' + (down ? 'err' : old || warn ? 'warn' : 'ok'), down ? 'Not answering' : old ? seen : warn ? 'Check' : 'Online'));
     c.appendChild(hd);
     var illustration = root.relayUI.deviceFace(d.model, d.own_name, d.name);
     if (illustration) c.appendChild(illustration);

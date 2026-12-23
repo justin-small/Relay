@@ -4,7 +4,7 @@
 //! A phone drops off Wi-Fi for a while when its screen is off, so a client missing from a poll is kept as online until it has been gone for `away_s` seconds;
 //! only then is it a leave. The first poll after starting fills the list without making joins, so a restart does not look like everyone arriving at once.
 //!
-//! In memory only: the last [`KEEP`] events, for the admin page. A listener must not call back into the presence it hears from.
+//! In memory only: the last [`KEEP`] events, for the admin page.
 
 use serde_json::{json, Value};
 
@@ -12,16 +12,12 @@ use crate::controller::truthy;
 
 pub const KEEP: usize = 300;
 
-type Listener = Box<dyn Fn(&Value) + Send + Sync>;
-
 #[derive(Default)]
 pub struct Presence {
     /// Each client in the order it first appeared, with `since`, `seen` and `missing` (seconds, `null` while seen).
     clients: Vec<(String, Value)>,
     /// Newest first.
     pub events: Vec<Value>,
-    listeners: Vec<(u64, Listener)>,
-    next_id: u64,
     primed: bool,
 }
 
@@ -58,22 +54,11 @@ impl Presence {
         self.primed = false;
     }
 
-    /// Call `f(event)` for every join, roam and leave. Returns what [`Presence::unlisten`] takes.
-    pub fn listen(&mut self, f: impl Fn(&Value) + Send + Sync + 'static) -> u64 {
-        self.next_id += 1;
-        self.listeners.push((self.next_id, Box::new(f)));
-        self.next_id
-    }
-
-    pub fn unlisten(&mut self, id: u64) {
-        self.listeners.retain(|(i, _)| *i != id);
-    }
-
     fn index(&self, mac: &str) -> Option<usize> {
         self.clients.iter().position(|(m, _)| m == mac)
     }
 
-    /// Take one poll's client list. Returns the events it made (also kept and sent to listeners).
+    /// Take one poll's client list. Returns the events it made (also kept).
     pub fn update(&mut self, found: &[Value], now: f64, away_s: f64) -> Vec<Value> {
         let mut seen: Vec<(String, &Value)> = Vec::new();
         for c in found {
@@ -127,9 +112,6 @@ impl Presence {
         self.clients.retain(|(m, _)| !gone.contains(m));
         for e in &events {
             self.events.insert(0, e.clone());
-            for (_, f) in &self.listeners {
-                f(e);
-            }
         }
         self.events.truncate(KEEP);
         events

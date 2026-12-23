@@ -34,7 +34,14 @@ be sent elsewhere by it.
 
 OBS, ProPresenter, REAPER, Blackmagic (ATEM, HyperDeck, Videohub), UniFi, Dante, audio mixers (Allen & Heath, Yamaha, X32,
 WING), lighting (TheLightingController, QLC+, Lightkey, Vista), wireless mics (Shure), Tally Arbiter, ProdMesh RTA, Open Sound
-Meter, Alert events out (a webhook receiver), Planning Center, YouTube and cameras (RTSP video, ONVIF PTZ, VISCA over IP).
+Meter, Alert events out (a webhook receiver), Planning Center, YouTube, cameras (RTSP video, ONVIF PTZ, VISCA over IP), UPS
+monitoring (an SNMP UPS) and Network discovery (an SNMP switch).
+
+The UPS answers the standard UPS-MIB on the port the mock lists, with the community `public`; APC's own variables are not
+faked. Its power source, charge and "battery low" are set on the control page. The switch has two ports in its MAC address
+table and hears one LLDP neighbour, `mock-camera`, which does not answer itself. Search `127.0.0.1` to find it. Discovery
+asks port 161 only, so the mock tries to take that port on this computer: macOS and Linux usually refuse it to an ordinary
+user, and then the mock says so and discovery cannot find the switch.
 The cameras module's other inputs (RTMP, SRT, RTP, MPEG-TS, WebRTC) and NDI PTZ have fakes only in its tests
 (`native/modules/cameras/tests/`).
 

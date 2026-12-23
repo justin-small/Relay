@@ -105,6 +105,8 @@ pub struct State {
     pub logouts: Mutex<u32>,
     /// Answer every read of the site with JSON cut off part way.
     pub cut: Mutex<bool>,
+    /// The MAC addresses of gear the console says is offline.
+    pub down: Mutex<Vec<&'static str>>,
 }
 
 pub struct Console {
@@ -181,7 +183,16 @@ fn route(state: &State, method: &str, path: &str, headers: &HashMap<String, Stri
             return reply(200, &json!({"data": rows}), &[]);
         }
         "/proxy/network/api/s/default/stat/health" => return reply(200, &json!({"data": health()}), &[]),
-        "/proxy/network/api/s/default/stat/device" => return reply(200, &json!({"data": devices()}), &[]),
+        "/proxy/network/api/s/default/stat/device" => {
+            let down = lock(&state.down).clone();
+            let mut rows = devices();
+            for d in &mut rows {
+                if down.iter().any(|mac| d["mac"] == json!(mac)) {
+                    d["state"] = json!(0);
+                }
+            }
+            return reply(200, &json!({"data": rows}), &[]);
+        }
         "/proxy/network/api/s/default/stat/device-basic" => return reply(200, &basic(), &[]),
         "/proxy/network/api/s/default/stat/rogueap" => return reply(200, &json!({"data": [{"channel": 11, "is_ubnt": false}, {"channel": 11, "is_ubnt": true}]}), &[]),
         "/proxy/network/api/s/default/stat/report/5minutes.site" => return reply(200, &json!({"data": [{"time": 1_700_000_000_000i64, "wan-rx_bytes": 3e8, "wan-tx_bytes": 3e7, "latency_avg": 20}]}), &[]),
@@ -293,6 +304,7 @@ pub async fn console() -> Console {
         stream_cookies: Mutex::new(Vec::new()),
         logouts: Mutex::new(0),
         cut: Mutex::new(false),
+        down: Mutex::new(Vec::new()),
     });
     let shared = Arc::clone(&state);
     tokio::spawn(async move {
@@ -349,17 +361,22 @@ pub struct Rig {
 
 /// Short waits, so a test is not held up by the seconds a real console is given.
 pub fn quick() -> Tuning {
-    Tuning { stream_wait: Duration::from_millis(100), timeout: Duration::from_secs(3) }
+    Tuning { stream_wait: Duration::from_millis(100), timeout: Duration::from_secs(3), ..Tuning::default() }
 }
 
 pub async fn rig() -> Rig {
+    rig_with(quick()).await
+}
+
+/// A rig with its own waits.
+pub async fn rig_with(tuning: Tuning) -> Rig {
     let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.expect("database");
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
-    let module = Arc::new(UniFi::new().with_tuning(quick()));
+    let module = Arc::new(UniFi::new().with_tuning(tuning));
     relay_core::Module::attach(&*module, &host);
     Rig { module, host, store, board, pool }
 }

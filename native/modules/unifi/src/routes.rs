@@ -130,8 +130,9 @@ async fn admin_history(State(c): State<Ctx>, RawQuery(query): RawQuery) -> Respo
     let unavailable = || error(503, "The history is not available right now.");
     let Some(pool) = c.service.pool() else { return unavailable() };
     let at = now();
-    let Ok(rows) = history::series(&pool, hours, at).await else { return unavailable() };
-    let peaks = history::worst(&rows);
+    let Ok(all) = history::kept(&pool, hours, at).await else { return unavailable() };
+    let peaks = history::worst(&all);
+    let rows = history::thin(all, hours);
     Json(json!({"hours": hours, "rows": rows, "peaks": peaks})).into_response()
 }
 

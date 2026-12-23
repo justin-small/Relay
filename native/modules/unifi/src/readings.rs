@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::controller::truthy;
 use crate::settings::{clean_mac, text};
@@ -116,20 +116,6 @@ pub fn speedtests(rows: &[Value]) -> Vec<Value> {
         .filter(|(at, _)| *at != 0.0)
         .collect();
     out.sort_by(|a, b| b.0.total_cmp(&a.0));
-    out.into_iter().map(|(_, v)| v).collect()
-}
-
-/// The controller's own 5-minute WAN report: bytes per 5 minutes become average bits per second.
-pub fn wan_report(rows: &[Value]) -> Vec<Value> {
-    let mut out: Vec<(f64, Value)> = Vec::new();
-    for r in rows {
-        let at = n(&r["time"]).unwrap_or(0.0) / 1000.0;
-        if at != 0.0 {
-            let (rx, tx) = (n(&r["wan-rx_bytes"]), n(&r["wan-tx_bytes"]));
-            out.push((at, json!({"at": at, "down_bps": num(rx.map(|x| x * 8.0 / 300.0)), "up_bps": num(tx.map(|x| x * 8.0 / 300.0)), "latency_ms": num(n(&r["latency_avg"])), "clients": num(n(&r["num_sta"]))})));
-        }
-    }
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
     out.into_iter().map(|(_, v)| v).collect()
 }
 
@@ -417,9 +403,4 @@ pub fn av(flows: &[Value], clients: &[Value], window_s: f64) -> Vec<Value> {
                    "where": "", "wired": r.wired, "bps": if window_s == 0.0 { Value::Null } else { json!(r.bytes * 8.0 / window_s) }})
         })
         .collect()
-}
-
-/// Everything above as one object per key, for a caller that wants a map of names (`mac → name`).
-pub fn names(clients: &[Value]) -> Map<String, Value> {
-    clients.iter().filter_map(|c| Some((c["mac"].as_str()?.to_owned(), json!(py_str(or_v(&c["name"], or_v(&c["hostname"], &c["mac"]))))))).collect()
 }

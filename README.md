@@ -138,6 +138,20 @@ Switch **Network discovery** on and give it private address ranges (no wider tha
 **Discovery** page. Relay asks every address over SNMP v2c, reads hardware addresses and LLDP neighbours from those that
 answer, and adds them to the Network map with when each was last seen. It searches nothing until a range is set.
 
+### UniFi
+
+Switch **UniFi** on, then give it the console's address and a read-only API key under **Network → UniFi console**
+(make the key on the console under Control Plane, Integrations). The first time, Relay shows the console's certificate
+fingerprint there: check it against what your browser shows and choose **Trust this certificate**. Relay then reads the
+internet's health, the switches and access points, Wi-Fi and who is on the network, and draws them on the Network map.
+It never changes anything on the console. A local read-only user is optional and makes joins show within seconds.
+
+### Signal map
+
+Switch **Signal map** on and paste your patch list (channel, name, port, socket, upstream) on the **Signal map** page,
+or read one from a desk's show file. Each line is checked against the live Dante routing, so you see what is not on the
+network, what nobody receives and what cannot resolve. Without Dante on, the list shows as pasted.
+
 ### Racks and the network's paperwork
 
 - **Racks** (under System): lay gear out in each rack to scale, front and back, and cable port to port.
@@ -170,6 +184,101 @@ open it. An existing project is never overwritten without asking. Setup is in [d
 With the Relay Helper on the Live computer and Relay's script chosen in Live, Relay shows what Live is doing and which
 song marker (bridge, chorus) it is in, and can play, stop, jump to a marker, fire a scene, mix, and open or quit Live.
 Setup is in [docs/helper.md](docs/helper.md#ableton-version-1).
+
+The modules below are switched on the same way, from the **Modules** page.
+
+### Audio Mixers
+
+Mirrors and controls Allen & Heath, Behringer, Midas and Yamaha sound desks: channel names, mutes, faders and scenes on
+screens and boards.
+
+### Dante
+
+Finds the Dante devices on the network, lists their transmit channels and checks that Relay can reach them. Setup is in
+the [user guide](docs/guide/src/55-dante.md).
+
+### ProPresenter
+
+Follows ProPresenter's slides: lyrics and timers on panels and screens, control, the slide view, lobby rotation and
+slide-note tags. Setup is in the [user guide](docs/guide/src/54-propresenter.md).
+
+### Planning Center Services LIVE
+
+Shows today's service plan and its live item on caption panels, lets chosen panels move Services LIVE on, and puts the
+full rundown on screens. Setup is in the [user guide](docs/guide/src/52-planning-center.md).
+
+### Parent paging
+
+Kids workers page a parent from their room's page: the child's Check-Ins security code goes to a ProPresenter message,
+never the child's name. See the [user guide](docs/guide/src/51-panels.md) for paging from a panel.
+
+### OBS Studio
+
+Shows whether OBS is streaming and recording and how healthy it is, switches scenes, and sends captions into the stream.
+
+### YouTube
+
+Shows whether the church's channel is live and how many are watching, and schedules its live streams ahead of time.
+
+### REAPER
+
+Starts and stops REAPER recording with the service, drops a marker for each song, and warns when a track is not armed or
+goes silent.
+
+### Cameras and tally
+
+The Blackmagic module works with ATEM switchers (tally on camera screens; cut, take, fade and macros), HyperDeck
+recorders and Videohubs. The Tally Arbiter module shows the tally it serves (ATEM, OBS, vMix and others) on Relay's
+camera screens.
+
+### Sound level
+
+Shows the level Open Sound Meter measures in the room, or a remote ProdMesh analyser's level, loudness and spectrum,
+next to Relay's own meter. See the [user guide](docs/guide/src/57-sound.md).
+
+### RF monitor
+
+Watches the wireless mic frequencies with an RTL-SDR and alerts when one drops out.
+
+### Intercom
+
+Crew intercom on phones over the church network, using a media server Relay runs itself.
+
+### Intercom remote
+
+Lets allowed crew use the intercom from outside the building, through Cloudflare Realtime. See the
+[user guide](docs/guide/src/35-remote-access.md).
+
+### Talkback
+
+Transcribes the crew's talkback mic on a session of its own, apart from the caption feed.
+
+### Remote access
+
+Gives the viewer links an internet address, so people off the venue's Wi-Fi can follow along. See the
+[user guide](docs/guide/src/35-remote-access.md).
+
+### Crew app
+
+An installable page for the crew, signed in with a Relay account, that shows the plan and hosts the other crew features.
+
+### Panel buttons
+
+Puts your own buttons on a caption panel. Each one presses a Bitfocus Companion button or calls a webhook.
+
+### Alert events out
+
+Sends a webhook or an OSC message when an alert or stage message is sent or an alert is acknowledged, and shows alert
+state to Bitfocus Companion. See the [user guide](docs/guide/src/53-alerts.md).
+
+### Signage
+
+Plays your images and videos on any TV with a web browser, each screen at its own address.
+
+### Signage: web pages and YouTube
+
+Adds web pages and YouTube videos or playlists to signage playlists. They need the internet and are skipped while a
+screen cannot reach it.
 
 ---
 

@@ -35,6 +35,9 @@ const FRESH: Duration = Duration::from_secs(8);
 /// How often what the modules say about their gear is written down.
 pub const SYNC_EVERY: Duration = Duration::from_secs(5);
 const SCAN: Duration = Duration::from_secs(2);
+/// A search this young is used again unless one is asked for: the alert watcher reads the map every few seconds, and a
+/// search each time would fill a service with multicast.
+const SCAN_FRESH: Duration = Duration::from_secs(60);
 const RELAY_KEY: &str = "relay:this";
 const NOT_VALID: &str = "That request is not valid.";
 
@@ -59,6 +62,10 @@ struct Cache {
     map: Option<(Instant, Value)>,
     /// Source id to when and what it last said.
     last: HashMap<String, (f64, Vec<Value>)>,
+    /// The last mDNS search and when it ran.
+    scan: Option<(Instant, Vec<Value>)>,
+    /// The network alert raised here: its button, and which alert it was when the board says.
+    raised: Option<(String, Option<String>)>,
 }
 
 pub struct Ctx {
@@ -105,6 +112,14 @@ pub(crate) async fn manage(ctx: &Ctx, conn: Peer, headers: &HeaderMap) -> Result
 }
 
 impl Ctx {
+    pub(crate) fn raised(&self) -> Option<(String, Option<String>)> {
+        lock(&self.cache).raised.clone()
+    }
+
+    pub(crate) fn set_raised(&self, raised: Option<(String, Option<String>)>) {
+        lock(&self.cache).raised = raised;
+    }
+
     fn network_cfg(&self) -> Value {
         let _ = self.n.modules.config().reload();
         self.n.modules.config().get("network").unwrap_or(Value::Null)
@@ -257,16 +272,23 @@ impl Ctx {
         let ips: Vec<String> = ports.iter().filter(|p| !p.virtual_).flat_map(Port::addresses).collect();
         let own = json!({"name": "This Relay computer", "kind": "relay", "ips": ips, "tags": ["Relay"], "identified_by": []});
         sources.push(row("relay", "Relay", "core", true, "This computer and its network ports.", vec![own]));
-        let found = if self.n.discovery { crate::mdnsscan::scan(&ips, SCAN).await } else { Vec::new() };
-        let devices = found
-            .iter()
-            .map(|f| {
-                let ndi = f.service.starts_with("_ndi.");
-                let dante = f.service.starts_with("_netaudio");
-                json!({"ips": f.ips.iter().filter(|i| !i.contains(':')).collect::<Vec<_>>(), "host": f.host, "name": if ndi { f.label() } else { "" },
-                       "ndi": ndi.then_some(true), "dante": dante.then_some(true), "identified_by": [format!("mDNS {}", f.service.split('.').next().unwrap_or(""))]})
-            })
-            .collect();
+        let held = lock(&self.cache).scan.as_ref().filter(|(at, _)| !force && at.elapsed() < SCAN_FRESH).map(|(_, d)| d.clone());
+        let devices = if let Some(devices) = held {
+            devices
+        } else {
+            let found = if self.n.discovery { crate::mdnsscan::scan(&ips, SCAN).await } else { Vec::new() };
+            let devices: Vec<Value> = found
+                .iter()
+                .map(|f| {
+                    let ndi = f.service.starts_with("_ndi.");
+                    let dante = f.service.starts_with("_netaudio");
+                    json!({"ips": f.ips.iter().filter(|i| !i.contains(':')).collect::<Vec<_>>(), "host": f.host, "name": if ndi { f.label() } else { "" },
+                           "ndi": ndi.then_some(true), "dante": dante.then_some(true), "identified_by": [format!("mDNS {}", f.service.split('.').next().unwrap_or(""))]})
+                })
+                .collect();
+            lock(&self.cache).scan = Some((Instant::now(), devices.clone()));
+            devices
+        };
         sources.push(row("discovery", "Discovery (mDNS)", "core", true, "NDI and Dante devices that announce themselves on Relay's networks.", devices));
         {
             let mut cache = lock(&self.cache);
@@ -302,7 +324,9 @@ impl Ctx {
     async fn adopt_devices(&self, devices: &[Value], live: &[String]) -> Result<(), Error> {
         for d in devices {
             let keys = netmap::device_keys(d);
-            if keys.is_empty() || d["stale_by"].as_array().is_some_and(|s| !s.is_empty()) {
+            // Gear is not marked heard from on an old read, or when every source that knows it only remembers it.
+            let gone = d["missed_by"].as_array().is_some_and(|m| !m.is_empty() && d["seen_by"].as_array().is_some_and(|s| s.len() == m.len()));
+            if keys.is_empty() || gone || d["stale_by"].as_array().is_some_and(|s| !s.is_empty()) {
                 continue;
             }
             let kind = d["kind"].as_str().unwrap_or("");
@@ -331,7 +355,12 @@ impl Ctx {
             let parent = d["parent"].as_str().and_then(|p| by_id.get(p));
             let (Some(by), Some(parent), Some(number)) = (by, parent, d["uplink_port"].as_i64()) else { continue };
             let (Some(up), Some(mine)) = (gear_of(parent), gear_of(d)) else { continue };
-            let Some(top) = self.n.gear.port_by_key(up, &number.to_string()).await? else { continue };
+            // A switch whose source lists no ports (SNMP) still has the port a neighbour was heard on.
+            let top = match self.n.gear.port_by_key(up, &number.to_string()).await? {
+                Some(p) => p,
+                None if parent["ports"].as_array().is_none_or(Vec::is_empty) => self.n.gear.port_adopt(up, &number.to_string(), "eth", "both", "", true).await?,
+                None => continue,
+            };
             // The port a device is cabled by: the one its source flags as the uplink when it lists ports, else its one network port.
             let own = if netmap::SWITCHES.contains(&d["kind"].as_str().unwrap_or("")) && d["ports"].as_array().is_some_and(|p| !p.is_empty()) {
                 // A device that lists one port (an access point's network port) is cabled by it even when its source does not flag it.

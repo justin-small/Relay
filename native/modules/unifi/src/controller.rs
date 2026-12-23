@@ -305,12 +305,6 @@ impl Controller {
         self.data(s, d)
     }
 
-    pub async fn wan_report(&self, start_ms: i64, end_ms: i64) -> R<Vec<Value>> {
-        let body = json!({"attrs": ["wan-tx_bytes", "wan-rx_bytes", "latency_avg", "num_sta", "time"], "start": start_ms, "end": end_ms});
-        let (s, d) = self.query(&self.site_path("stat/report/5minutes.site"), &body).await?;
-        self.data(s, d)
-    }
-
     pub async fn speedtests(&self, start_ms: i64, end_ms: i64) -> R<Vec<Value>> {
         let body = json!({"attrs": ["xput_download", "xput_upload", "latency", "time"], "start": start_ms, "end": end_ms});
         let (s, d) = self.query(&self.site_path("stat/report/archive.speedtest"), &body).await?;

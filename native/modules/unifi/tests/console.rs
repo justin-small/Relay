@@ -85,7 +85,6 @@ async fn the_other_readings_come_back_as_rows() {
     assert_eq!(ctl.gear().await.unwrap().len(), 3);
     assert_eq!(ctl.neighbours().await.unwrap().len(), 2);
     assert_eq!(ctl.speedtests(0, 1).await.unwrap().len(), 1);
-    assert_eq!(ctl.wan_report(0, 1).await.unwrap().len(), 1);
     assert_eq!(ctl.changes(0, 1, 50).await.unwrap().len(), 2);
     assert_eq!(ctl.flows(0, 1, 10, 200).await.unwrap().len(), 3);
     let mut missing = ctl.get("/proxy/network/api/s/default/stat/nothing").await.unwrap();

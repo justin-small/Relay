@@ -1,6 +1,15 @@
 {# A tab of the Network page (#358, the network redesign): the gear's firmware, the console's change log and the connection settings. unifi.js fills it; the panel's own pieces only. #}
     <p class="note">Relay reads the church's UniFi console, read-only. Switch ports, PoE and which device is on each port
       are drawn on the Racks tab.</p>
+    <div class="note err" id="ufErr" hidden></div>
+    <section id="ufTrust" hidden>
+      <h3>Trust the console's certificate</h3>
+      <p class="note">The console uses a certificate this computer does not know, which is normal for a UniFi console.
+        Check that this fingerprint matches the one your browser shows when you open the console's address, then trust
+        it. Relay connects only while the console shows this certificate.</p>
+      <p class="mono" id="ufFp"></p>
+      <div class="ctl"><button type="button" class="primary" id="ufTrustBtn">Trust this certificate</button></div>
+    </section>
     <section data-task="Network gear" id="ufGearSect" hidden>
       <h3>Network gear</h3>
       <div id="ufGear"></div>

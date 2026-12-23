@@ -302,19 +302,27 @@ fn covered(ctx: &Ctx, devices: &[Value]) -> BTreeSet<String> {
 /// flashing is not marked alerted, so it is raised at a later look.
 fn press_alert(ctx: &Ctx, button: &str, on: bool) -> bool {
     let Some(buttons) = ctx.n.host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return false };
-    let Some((id, _)) = buttons.0.buttons().into_iter().find(|(_, name)| same_name(name, button)) else {
-        if on {
-            tracing::debug!("network: there is no alert button named {button}, so only the Network page shows this");
+    if !on {
+        // Only the alert raised here is stopped: one a person pressed on the same button stays.
+        if let Some((id, raised)) = ctx.raised() {
+            let mine = raised.is_none_or(|alert| buttons.0.latest(&id).is_none_or(|(latest, _)| latest == alert));
+            if mine && buttons.0.is_on(&id) {
+                buttons.0.cancel(&id);
+            }
+            ctx.set_raised(None);
         }
         return false;
+    }
+    let Some((id, _)) = buttons.0.buttons().into_iter().find(|(_, name)| same_name(name, button)) else {
+        tracing::debug!("network: there is no alert button named {button}, so only the Network page shows this");
+        return false;
     };
-    if on {
-        return !buttons.0.is_on(&id) && buttons.0.press(&id, "Network");
+    let pressed = !buttons.0.is_on(&id) && buttons.0.press(&id, "Network");
+    if pressed {
+        let alert = buttons.0.latest(&id).map(|(alert, _)| alert);
+        ctx.set_raised(Some((id, alert)));
     }
-    if buttons.0.is_on(&id) {
-        buttons.0.cancel(&id);
-    }
-    false
+    pressed
 }
 
 /// An alert does not outlast a restart, so a problem still there is raised again.

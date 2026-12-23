@@ -53,6 +53,12 @@ pub fn merge(known: &mut Vec<Value>, answers: &[Seen], now: u64) {
         };
         let mut fresh = entry(seen, now);
         fresh["first"] = old["first"].clone();
+        // A device that answers its name while its tables time out keeps the tables it gave before.
+        for table in ["macs", "neighbours"] {
+            if fresh[table].as_array().is_some_and(Vec::is_empty) && old[table].is_array() {
+                fresh[table] = old[table].clone();
+            }
+        }
         // Seen twice in this search: it answers on both addresses.
         if old["last"].as_u64() == Some(now) {
             let mut ips = strings(&old["ips"]);
@@ -85,15 +91,17 @@ fn kind(device: &Value) -> &'static str {
 }
 
 /// The devices as the network map takes them. A device a switch hears over LLDP on a port is joined to that port, unless
-/// it is itself a switch (two switches hear each other; which is above the other is not ours to guess).
-pub fn gear(known: &[Value]) -> Vec<Value> {
-    known
+/// it is itself a switch (two switches hear each other; which is above the other is not ours to guess). A neighbour that
+/// does not answer itself is listed by the name the switch hears. One not heard since `since` says so.
+pub fn gear(known: &[Value], since: u64) -> Vec<Value> {
+    let mut out: Vec<Value> = known
         .iter()
         .filter(|d| !strings(&d["ips"]).is_empty())
         .map(|d| {
             let name = d["name"].as_str().unwrap_or("");
             let mut device = json!({"ips": d["ips"], "mac": strings(&d["macs"]).into_iter().next(), "name": name, "kind": kind(d),
-                                    "model": d["descr"].as_str().unwrap_or("").chars().take(60).collect::<String>(), "identified_by": ["SNMP"]});
+                                    "model": d["descr"].as_str().unwrap_or("").chars().take(60).collect::<String>(), "identified_by": ["SNMP"],
+                                    "last_seen": d["last"], "missed": d["last"].as_u64().unwrap_or(0) < since});
             if kind(d) != "switch" && !name.is_empty() {
                 let upstream = known.iter().filter(|s| kind(s) == "switch").find_map(|s| {
                     let n = s["neighbours"].as_array()?.iter().find(|n| n["name"].as_str() == Some(name))?;
@@ -107,5 +115,21 @@ pub fn gear(known: &[Value]) -> Vec<Value> {
             }
             device
         })
-        .collect()
+        .collect();
+    let mut listed: Vec<String> = known.iter().filter_map(|d| d["name"].as_str()).map(str::to_lowercase).collect();
+    for switch in known.iter().filter(|s| kind(s) == "switch") {
+        let Some(mac) = strings(&switch["macs"]).into_iter().next() else { continue };
+        for n in switch["neighbours"].as_array().into_iter().flatten() {
+            let name = n["name"].as_str().unwrap_or("");
+            // Only a name that can stand as a host name can be told apart from the next one.
+            let host = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            if !host || listed.contains(&name.to_lowercase()) || out.len() >= MOST {
+                continue;
+            }
+            listed.push(name.to_lowercase());
+            out.push(json!({"host": name, "name": name, "uplink_mac": mac, "uplink_port": n["port"], "identified_by": ["LLDP"],
+                            "last_seen": switch["last"], "missed": switch["last"].as_u64().unwrap_or(0) < since}));
+        }
+    }
+    out
 }
