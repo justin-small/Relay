@@ -50,7 +50,7 @@
   // ------------------------------------------------------------------------------------------ one desk, live
   function deskView(d) {
     let v = views[d.id];
-    const sig = d.model + '|' + d.can_name + '|' + d.colours + '|' + d.can_assign + '|' + d.gear_id + '|' + can('audio_mixers.control');
+    const sig = d.model + '|' + d.can_name + '|' + d.colours + '|' + d.colour_choices + '|' + d.can_assign + '|' + d.gear_id + '|' + can('audio_mixers.control');
     if (v && v.sig === sig) return v;
     const root = el('section', 'amdesk');
     v = views[d.id] = { root: root, rows: {}, sig: sig, tab: (v && v.tab) || 'in' };
@@ -214,7 +214,7 @@
     r.row.appendChild(r.name);
     if (ctl && d.colours && !only) {
       r.colour = el('select', { className: 'sm', ariaLabel: 'Colour of ' + key });
-      (data.colours || []).forEach(function (c) { r.colour.appendChild(el('option', { value: c, text: c })); });
+      (d.colour_choices || []).forEach(function (c) { r.colour.appendChild(el('option', { value: c, text: c })); });
       r.colour.onchange = function () { control(d, { action: 'colour', strip: key, value: r.colour.value }); };
       r.row.appendChild(r.colour);
     } else {
@@ -243,7 +243,7 @@
     v.pills.appendChild(el('span', 'badge', d.label));
     if (!d.tested) v.pills.appendChild(el('span', 'badge', 'Untested'));
     if (d.ahnet !== 'off') v.pills.appendChild(el('span', 'badge', 'AH-Net ' + d.ahnet));
-    v.error.textContent = d.connected ? '' : (d.error || (d.host ? 'Connecting…' : 'Set the desk’s address below.'));
+    v.error.textContent = d.connected ? (d.notice || '') : (d.error || (d.host ? 'Connecting…' : 'Set the desk’s address below.'));
     v.error.hidden = !v.error.textContent;
     v.diffs.textContent = '';
     (d.differences || []).forEach(function (x) { v.diffs.appendChild(el('div', '', x.text)); });
@@ -276,7 +276,10 @@
     });
     showTab(v);
     paintPicks(d, v);
-    if (v.editor && v.routes.open) v.editor.reload();
+    // Meters move several times a second: the sends are read again only when they changed.
+    const sends = JSON.stringify([d.connected, d.strips.map(function (s) { return [s.key, s.shown, s.sends]; })]);
+    if (v.editor && v.routes.open && sends !== v.sends) v.editor.reload();
+    v.sends = sends;
     return v.root;
   }
 
@@ -316,9 +319,14 @@
   }
 
   // ------------------------------------------------------------------------------------------ watchdog
+  let watchSig = '';
+  let deskSig = '';
   function watchForm() {
     const host = $('amWatchForm');
-    if (watchDirty && host.firstChild) return;
+    // Redrawn only when what it shows changed: the meters repaint the page several times a second.
+    const sig = JSON.stringify([data.settings.watchdog, people, data.desks.map(function (d) { return [d.id, d.name, d.baseline_at]; })]);
+    if (host.firstChild && (watchDirty || sig === watchSig)) return;
+    watchSig = sig;
     const w = JSON.parse(JSON.stringify(data.settings.watchdog));
     host.textContent = '';
     const on = el('input', { type: 'checkbox', checked: w.on });
@@ -435,7 +443,9 @@
   function modelOf(id) { return (data.models || []).filter(function (m) { return m.id === id; })[0] || {}; }
   function deskForm() {
     const host = $('amDeskForm');
-    if (draftDirty && host.firstChild) return;
+    const sig = JSON.stringify([data.settings.desks, data.models]);
+    if (host.firstChild && (draftDirty || sig === deskSig)) return;
+    deskSig = sig;
     if (!draftDirty) draft = JSON.parse(JSON.stringify(data.settings.desks));
     host.textContent = '';
     if (!draft.length) host.appendChild(el('p', 'note', 'No desk yet. Add one, then Save.'));
@@ -459,7 +469,7 @@
       card.appendChild(relayUI.field('Model', sel, 'amD' + i + 'model'));
       inp('host', { type: 'text', placeholder: '192.168.1.70' }, 'Address');
       inp('port', { type: 'number', min: '0', max: '65535', placeholder: String(m.port || '') }, 'Port (0: the model’s own, ' + (m.port || '') + ')');
-      if (m.family && /Allen/.test(m.family)) inp('midi_channel', { type: 'number', min: '1', max: '12' }, 'MIDI channel (as set on the desk)');
+      if (m.midi_max) inp('midi_channel', { type: 'number', min: '1', max: String(m.midi_max) }, 'MIDI channel (as set on the desk)');
       if (m.ahnet) {
         const b = el('input', { type: 'checkbox', checked: !!d.ahnet });
         b.onchange = function () { d.ahnet = b.checked; mark(); };

@@ -139,6 +139,8 @@ pub struct Service {
     timing: Timing,
     devices: RwLock<Vec<(String, Arc<Device>)>>,
     published: Mutex<BTreeSet<String>>,
+    /// Held from reading the switchers to recording what was published, so an older reading cannot bring back a dropped one's tally.
+    publishing: Mutex<()>,
     /// `{channel key: core channel ref}` for this module's video channels.
     channel_refs: Mutex<HashMap<String, String>>,
     channel_watch: Mutex<Option<JoinHandle<()>>>,
@@ -162,6 +164,7 @@ impl Service {
             timing,
             devices: RwLock::new(Vec::new()),
             published: Mutex::new(BTreeSet::new()),
+            publishing: Mutex::new(()),
             channel_refs: Mutex::default(),
             channel_watch: Mutex::new(None),
             running: Mutex::new(false),
@@ -363,6 +366,7 @@ impl Service {
 
     // -- tally ----------------------------------------------------------------------------------------------------------------------
     pub fn publish(&self) {
+        let _one = lock(&self.publishing);
         let tally = self.host.using::<TallyCap>(TALLY);
         let mut live: BTreeSet<String> = BTreeSet::new();
         for (_, dev) in self.device_list() {
@@ -415,6 +419,7 @@ impl Service {
     }
 
     pub fn clear_tally(&self) {
+        let _one = lock(&self.publishing);
         let old = std::mem::take(&mut *lock(&self.published));
         if let Some(t) = self.host.using::<TallyCap>(TALLY) {
             for s in old {
@@ -926,8 +931,12 @@ impl RouteProvider for HubRoutes {
             if !hub.read(|w| w.can_route(n)) {
                 return "Another control surface has locked that output.".to_owned();
             }
-            let (sent, _) = service.route(&device,&std::collections::BTreeMap::from([(n, input)]));
-            if sent == 0 { "The Videohub did not take that route.".to_owned() } else { String::new() }
+            if !(0..hub.read(|w| w.state.outputs)).contains(&n) || !(0..hub.read(|w| w.state.inputs)).contains(&input) {
+                return "The Videohub did not take that route.".to_owned();
+            }
+            drop(service);
+            let Some(text) = videohub::route_text(&std::collections::BTreeMap::from([(n, input)])) else { return String::new() };
+            if hub.send_asking(&text).await.is_err() { "The Videohub did not take that route.".to_owned() } else { String::new() }
         })
     }
 

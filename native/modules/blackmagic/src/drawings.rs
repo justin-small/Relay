@@ -144,7 +144,14 @@ fn tvs(v: &View, inputs: i64, title: &str) -> Value {
     b.push(port("usb", "usb", 740f64.max(xa + 250.0), 56.0, "USB-C", "", none()));
     b.push(port("pwr", "iec", 870.0, 88.0, "AC 100–240V", "", json!({"power": 1})));
     b.push(json!({"t": "zone", "x": 52, "y": 22, "w": xa - 72.0, "h": 152, "label": "VIDEO"}));
-    json!({"form": "rack", "u": 2, "front": {"w": 960, "h": 176, "items": f}, "back": {"w": 960, "h": 176, "items": b}})
+    // The front has room for twelve; every further input still gets its connector, in rows under the others.
+    let mut back = 176;
+    for i in (n + 1)..=inputs {
+        let (row, col) = ((i - n - 1) / 20, (i - n - 1) % 20);
+        b.push(port(&format!("in{i}"), "sdi", 74.0 + col as f64 * 42.0, 204.0 + row as f64 * 56.0, &format!("IN {i}"), "in", json!({"input": i})));
+        back = 240 + row * 56;
+    }
+    json!({"form": "rack", "u": 2, "front": {"w": 960, "h": 176, "items": f}, "back": {"w": 960, "h": back, "items": b}})
 }
 
 fn mini(v: &View, inputs: i64, title: &str) -> Value {
@@ -301,7 +308,7 @@ pub fn spec(dev: &Value) -> Value {
     let v = view(dev);
     match drawing_of(dev) {
         "tvs-hd8" => tvs(&v, 8, "ATEM Television Studio HD8"),
-        "atem-rack" => tvs(&v, (if v.external == 0 { 8 } else { v.external }).clamp(4, 12), if v.product.is_empty() { "ATEM switcher" } else { v.product.as_str() }),
+        "atem-rack" => tvs(&v, (if v.external == 0 { 8 } else { v.external }).clamp(4, 40), if v.product.is_empty() { "ATEM switcher" } else { v.product.as_str() }),
         "mini-extreme" => mini(&v, 8, "ATEM Mini Extreme"),
         "mini-pro" => mini(&v, 4, if v.product.is_empty() { "ATEM Mini" } else { v.product.as_str() }),
         "hyperdeck-studio" => deck(&v),

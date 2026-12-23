@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::textlink::{lines, Flags, Wire};
+use crate::textlink::{lines, Asked, Flags, Wire};
 use crate::timing::mono;
 
 pub const PORT: u16 = 9993;
@@ -129,12 +129,14 @@ pub struct DeckWire {
     pub state: State,
     pending: Option<Pending>,
     slot_asked: f64,
+    transport_asked: f64,
     scale: f64,
+    asked: Asked,
 }
 
 impl DeckWire {
     pub fn new(scale: f64) -> Self {
-        Self { state: State::default(), pending: None, slot_asked: 0.0, scale }
+        Self { state: State::default(), pending: None, slot_asked: 0.0, transport_asked: 0.0, scale, asked: Asked::default() }
     }
 
     pub fn current_clip(&self) -> Option<&Clip> {
@@ -232,8 +234,16 @@ impl DeckWire {
                 st.remote_enabled = f.get("enabled").is_none_or(|v| truthy(v));
                 st.remote_override = truthy(get("override"));
             }
-            200 => st.notice.clear(),
-            100..=199 => refused(code).clone_into(&mut st.notice),
+            _ => {}
+        }
+        // 500, 502, 508 and 512 come unasked; every other code answers the oldest command.
+        match code {
+            100..=199 => {
+                refused(code).clone_into(&mut st.notice);
+                self.asked.answer(Some(refused(code)));
+            }
+            // A ping's "ok" says nothing about the command that was refused before it.
+            200..=299 if !self.asked.answer(None) && code == 200 => st.notice.clear(),
             _ => {}
         }
     }
@@ -247,6 +257,18 @@ impl Wire for DeckWire {
         self.state = State::default();
         self.pending = None;
         self.slot_asked = 0.0;
+        self.transport_asked = 0.0;
+        self.asked = Asked::default();
+    }
+
+    fn sent(&mut self, text: &str) {
+        for command in text.lines().filter(|l| !l.trim().is_empty()) {
+            self.asked.push(command == "ping");
+        }
+    }
+
+    fn asked(&self) -> &Asked {
+        &self.asked
     }
 
     fn consume(&mut self, buf: &[u8], flags: &mut Flags, out: &mut Vec<String>) -> (usize, bool) {
@@ -271,6 +293,11 @@ impl Wire for DeckWire {
         if now - self.slot_asked >= every && (1..=MAX_SLOTS).contains(&self.state.slot) {
             self.slot_asked = now;
             out.push(format!("slot info: slot id: {}\r\n", self.state.slot));
+        }
+        // The timecode comes with the transport, which the deck only announces when it changes.
+        if matches!(self.state.status.as_str(), "record" | "play") && now - self.transport_asked >= self.scale {
+            self.transport_asked = now;
+            out.push("transport info\r\n".to_owned());
         }
     }
 }

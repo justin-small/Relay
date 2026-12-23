@@ -219,7 +219,8 @@
       const m = machines[i];
       if (!m) return;
       const st = live(m.id) || {};
-      const sig = JSON.stringify([st.reached, st.recording, st.playing, st.health, st.detail, st.marker, st.auto, st.wanted,
+      // Not the health sentence: it counts the recording's seconds, and a rebuild would lose what is being typed.
+      const sig = JSON.stringify([st.reached, st.recording, st.playing, st.health, st.marker, st.auto, st.wanted,
         (st.tracks || []).map(function (t) { return [t.n, t.name, t.armed, t.muted]; })]);
       const old = c.querySelector('.rplive');
       if (old && old.dataset.sig === sig) {
@@ -230,6 +231,8 @@
         const fresh = liveBox(m);
         const a = old.querySelector('.rpstatus .phead'), b = fresh.querySelector('.rpstatus .phead');
         if (a && b) a.replaceWith(b);
+        const na = old.querySelector('.rpstatus p.note'), nb = fresh.querySelector('.rpstatus p.note');
+        if (na && nb) na.replaceWith(nb);
         const da = old.querySelector('.rpstatus dl'), db = fresh.querySelector('.rpstatus dl');
         if (da && db) da.replaceWith(db);
         return;

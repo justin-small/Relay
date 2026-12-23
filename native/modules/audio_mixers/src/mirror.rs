@@ -302,6 +302,11 @@ impl Mirror {
         }
     }
 
+    /// The desk said something about the last change that the pages should show.
+    pub fn noticed(&self) {
+        self.tell(&[("notice", String::new())]);
+    }
+
     pub fn meters_read(&self) {
         self.tell(&[("meter", String::new())]);
     }

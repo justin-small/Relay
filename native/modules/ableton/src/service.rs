@@ -128,10 +128,11 @@ impl Service {
         };
         let announce = {
             let mut held = lock(&self.held);
-            let changed = held.section.is_some() && held.section != now && snapshot.is_object();
+            // No marker is held as `""`, so before the first one is the same answer twice, not a change.
+            let marker = now.clone().unwrap_or_default();
+            let changed = snapshot.is_object() && held.section.as_ref().is_some_and(|s| *s != marker);
             if snapshot.is_object() {
-                held.section.clone_from(&now);
-                held.section.get_or_insert_with(String::new);
+                held.section = Some(marker);
             }
             (held.helper, held.status, held.snapshot, held.error) = (true, status, snapshot, error);
             changed
@@ -181,6 +182,9 @@ impl Service {
         let held = lock(&self.held);
         if !held.helper {
             Health::idle()
+        } else if held.status.is_null() {
+            // The helper could not say: that is not the same as Live being closed.
+            Health::new(HealthState::Warn, "Live did not answer the last question.")
         } else if held.status["running"] != json!(true) {
             Health::new(HealthState::Idle, "Live is not open on its computer.")
         } else if held.status["bridge"] != json!(true) {

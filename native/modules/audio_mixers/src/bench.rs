@@ -139,8 +139,10 @@ async fn check(driver: &Arc<Driver>, mirror: &Arc<Mirror>, options: &Options) ->
 async fn write_check(driver: &Driver, mirror: &Mirror, key: &str, live: Option<bool>) -> Value {
     const LABEL: &str = "Mute a test channel";
     let muted = || mirror.strip(key).and_then(|s| s.muted);
-    // What to put back: the desk's own word, else what the followed desk last knew, else unmuted.
-    let before = muted().or(live).unwrap_or(false);
+    // What to put back: the desk's own word, else what the followed desk last knew. Unknown is not unmuted.
+    let Some(before) = muted().or(live) else {
+        return step(LABEL, Outcome::Skipped, format!("Relay does not know whether {key} is muted, so it was left alone. Mute or unmute it on the desk, then run the test again."));
+    };
     let said = driver.mute(key, !before);
     if !said.is_empty() {
         return step(LABEL, Outcome::Fail, said);

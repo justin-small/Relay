@@ -187,9 +187,9 @@ fn hyperdeck_polls_its_slot_and_pings() {
     w.state.status = "record".into();
     let mut out = Vec::new();
     w.tick(100.0, &f, &mut out);
-    assert_eq!(out, ["slot info: slot id: 2\r\n"], "while recording, the slot is asked for its time left");
+    assert_eq!(out, ["slot info: slot id: 2\r\n", "transport info\r\n"], "while recording, the slot is asked for its time left and the deck for its timecode");
     out.clear();
-    w.tick(101.0, &f, &mut out);
+    w.tick(100.5, &f, &mut out);
     assert!(out.is_empty(), "and not again straight away");
     w.ping(&mut out);
     assert_eq!(out, ["ping\r\n"], "a ping is a harmless command");
@@ -200,6 +200,29 @@ fn hyperdeck_polls_its_slot_and_pings() {
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------ Videohub
+#[test]
+fn a_switcher_with_more_than_twelve_inputs_has_every_connector() {
+    let inputs: Vec<_> = (1..=40).map(|i| json!({"id": i, "name": format!("Cam {i}")})).collect();
+    let face = relay_module_blackmagic::drawings::spec(&json!({"kind": "atem", "drawing": "atem-rack", "inputs": inputs}));
+    let ports: BTreeSet<String> = relay_module_blackmagic::drawings::connectors(&face).iter().filter_map(|c| c["key"].as_str().map(str::to_owned)).collect();
+    assert!((1..=40).all(|i| ports.contains(&format!("in{i}"))), "{ports:?}");
+}
+
+#[test]
+fn a_pings_ok_leaves_the_refusal_before_it_showing() {
+    let (mut w, mut f) = (DeckWire::new(1.0), Flags { connected: true, ..Flags::default() });
+    w.sent("play\r\n");
+    w.sent("ping\r\n");
+    feed_deck(&mut w, &mut f, b"105 no disk\r\n200 ok\r\n");
+    assert_eq!(w.state.notice, hyperdeck::refused(105));
+
+    let mut h = HubWire::new();
+    h.sent("VIDEO OUTPUT ROUTING:\n0 1\n\n");
+    h.sent("PING:\n\n");
+    feed_hub(&mut h, &mut f, b"NAK\n\nACK\n\n");
+    assert_eq!(h.state.notice, videohub::REFUSED);
+}
+
 fn feed_hub(w: &mut HubWire, f: &mut Flags, bytes: &[u8]) {
     let mut out = Vec::new();
     let (used, _) = w.consume(bytes, f, &mut out);

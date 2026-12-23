@@ -199,6 +199,17 @@ fn the_fader_law_and_strip_lists() {
     assert_eq!(strip_list("in30-40", m("x32")), ["in30", "in31", "in32"]);
 }
 
+/// Only what a desk can do is offered: its own colours, and its MIDI channels up to sixteen.
+#[test]
+fn colours_and_midi_channels_are_the_desks_own() {
+    let desk = |id: &str| relay_module_audio_mixers::models::model(id).unwrap();
+    assert!(!desk("x32").colour_choices().contains(&"orange"));
+    assert!(!desk("wing").colour_choices().contains(&"white"));
+    assert_eq!((desk("sq5").midi_channels(), desk("avantis").midi_channels(), desk("x32").midi_channels()), (16, 12, 0));
+    let s = clean_settings(&json!({"desks": [{"model": "sq5", "midi_channel": 16}]}));
+    assert_eq!(s["desks"][0]["midi_channel"], json!(16));
+}
+
 #[test]
 fn settings_are_cleaned() {
     let s = clean_settings(&json!({

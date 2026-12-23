@@ -67,7 +67,7 @@ pub fn clean_desk(raw: &Value, n: usize) -> Option<Value> {
         "host": host(obj.get("host").unwrap_or(&Value::Null)),
         "port": int_in(obj.get("port").unwrap_or(&Value::Null), 0, 65535, 0),
         // An Avantis leaves the factory on channels 12 to 16; on the wrong one it connects and says nothing.
-        "midi_channel": int_in(obj.get("midi_channel").unwrap_or(&Value::Null), 1, 12, if m.id == "avantis" { 12 } else { 1 }),
+        "midi_channel": int_in(obj.get("midi_channel").unwrap_or(&Value::Null), 1, m.midi_channels().max(12), if m.id == "avantis" { 12 } else { 1 }),
         "ahnet": obj.get("ahnet").is_some_and(truthy) && m.id == "avantis",
         "scene_names": int_in(obj.get("scene_names").unwrap_or(&Value::Null), 0, 500, 0),
     }))

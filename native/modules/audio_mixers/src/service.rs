@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use crate::ah::{PREAMP_MAX_DB, PREAMP_MIN_DB};
 use crate::drivers::{self, Cfg, Driver, Preamp, Tuning, NOT_CONNECTED, NO_ASSIGN, NO_NAMES, NO_PREAMPS, NO_SENDS, NO_SUCH_STRIP};
 use crate::mirror::Mirror;
-use crate::models::{clamp_db, clean_name, db_text, default_name, has_strip, model, parse_strip, wall, KINDS, COLOURS, OFF_DB, TESTED};
+use crate::models::{clamp_db, clean_name, db_text, default_name, has_strip, model, parse_strip, wall, KINDS, OFF_DB, TESTED};
 use crate::settings::clean_settings;
 
 pub const KEY: &str = "audio_mixers";
@@ -118,15 +118,31 @@ impl Service {
     }
 
     pub fn save(&self, changes: &Value) -> Result<Value, AppError> {
-        let mut merged = self.settings();
-        if let (Some(m), Some(c)) = (merged.as_object_mut(), changes.as_object()) {
-            for (k, v) in c {
-                m.insert(k.clone(), v.clone());
+        self.edit(|s| {
+            if let (Some(m), Some(c)) = (s.as_object_mut(), changes.as_object()) {
+                for (k, v) in c {
+                    m.insert(k.clone(), v.clone());
+                }
             }
-        }
-        let new = clean_settings(&merged);
-        self.host.replace_settings(KEY, &new)?;
-        Ok(new)
+            true
+        })
+    }
+
+    /// Change the settings as they are saved now, as one step, so two saves cannot undo each other. `change` must not read settings
+    /// (see [`Host::update_settings`]); `false` saves nothing. The settings as they then are.
+    ///
+    /// # Errors
+    /// The settings could not be written.
+    pub fn edit(&self, change: impl FnOnce(&mut Value) -> bool) -> Result<Value, AppError> {
+        let done = self.host.update_settings(KEY, |stored| {
+            let mut s = clean_settings(stored);
+            if !change(&mut s) {
+                return Err(s);
+            }
+            *stored = clean_settings(&s);
+            Ok(stored.clone())
+        })?;
+        Ok(done.unwrap_or_else(|as_they_are| as_they_are))
     }
 
     // -- life ---------------------------------------------------------------------------------------------------------
@@ -137,6 +153,23 @@ impl Service {
 
     pub async fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
+        // Wait for a reload under way, so it cannot put drivers back afterwards.
+        let _one = self.reloading.lock().await;
+        self.stop_desks().await;
+    }
+
+    /// Connect every desk again (the network port changed). Does nothing while the module is off.
+    pub async fn restart(self: &Arc<Self>) {
+        let _one = self.reloading.lock().await;
+        if !self.running.load(Ordering::SeqCst) {
+            return;
+        }
+        self.stop_desks().await;
+        self.bring_up().await;
+    }
+
+    /// The caller holds `reloading`.
+    async fn stop_desks(&self) {
         let desks: Vec<Arc<Desk>> = std::mem::take(&mut *lock(&self.desks));
         for d in &desks {
             d.driver.stop().await;
@@ -153,6 +186,11 @@ impl Service {
         if !self.running.load(Ordering::SeqCst) {
             return;
         }
+        self.bring_up().await;
+    }
+
+    /// The caller holds `reloading`.
+    async fn bring_up(self: &Arc<Self>) {
         let want: Vec<Value> = self.settings()["desks"].as_array().cloned().unwrap_or_default();
         let current: Vec<Arc<Desk>> = lock(&self.desks).clone();
         let mut kept = Vec::new();
@@ -242,11 +280,15 @@ impl Service {
     }
 
     pub fn health(&self) -> Health {
-        let desks = self.desks();
+        let mut desks = self.desks();
         if desks.is_empty() {
             return Health::new(HealthState::Idle, "No desk set up");
         }
-        let down: Vec<&str> = desks.iter().filter(|d| !d.cfg.host.is_empty() && !d.driver.connected()).map(|d| d.cfg.name.as_str()).collect();
+        desks.retain(|d| !d.cfg.host.is_empty());
+        if desks.is_empty() {
+            return Health::new(HealthState::Idle, "No desk has an address yet");
+        }
+        let down: Vec<&str> = desks.iter().filter(|d| !d.driver.connected()).map(|d| d.cfg.name.as_str()).collect();
         if down.is_empty() {
             let n = desks.len();
             return Health::owned(HealthState::Ok, format!("{n} desk{} connected", if n == 1 { "" } else { "s" }));
@@ -446,6 +488,7 @@ impl Service {
         if !d.driver.connected() {
             return NOT_CONNECTED.to_owned();
         }
+        d.driver.clear_notice();
         if action == "scene" {
             let n = value.as_i64().unwrap_or(0);
             if !(1..=i64::from(d.mirror.model.scenes)).contains(&n) {
@@ -569,7 +612,7 @@ impl Service {
                 }
                 said
             }
-            "colour" => match value.as_str().filter(|c| d.mirror.model.colours && COLOURS.contains(c)) {
+            "colour" => match value.as_str().filter(|c| d.mirror.model.colour_choices().contains(c)) {
                 Some(c) => d.driver.colour(strip, c),
                 None => "Pick one of the desk's colours.".to_owned(),
             },
@@ -602,9 +645,10 @@ impl Service {
             }
         }
         let b = json!({"names": names, "mutes": mutes, "scene": d.mirror.scene(), "saved_at": wall()});
-        let mut all = self.settings()["baselines"].as_object().cloned().unwrap_or_default();
-        all.insert(did.to_owned(), b.clone());
-        self.save(&json!({"baselines": all}))?;
+        self.edit(|s| {
+            s["baselines"][did] = b.clone();
+            true
+        })?;
         lock(&d.st).told.clear();
         self.bump();
         Ok(Some(b))
@@ -612,15 +656,19 @@ impl Service {
 
     /// Something Relay itself did: the baseline follows it, so the watchdog does not page about it.
     fn expect(&self, d: &Desk, strip: &str, what: Expect) {
-        let Some(mut b) = self.baseline(d.id()) else { return };
-        match what {
-            Expect::Name(n) => b["names"][strip] = json!(n),
-            Expect::Muted(m) => b["mutes"][strip] = json!(m),
-            Expect::Scene(s) => b["scene"] = json!(s),
+        // Without a baseline there is nothing to follow, and nothing to write.
+        if self.baseline(d.id()).is_none() {
+            return;
         }
-        let mut all = self.settings()["baselines"].as_object().cloned().unwrap_or_default();
-        all.insert(d.id().to_owned(), b);
-        let _ = self.save(&json!({"baselines": all}));
+        let _ = self.edit(|s| {
+            let Some(b) = s["baselines"].get_mut(d.id()) else { return false };
+            match what {
+                Expect::Name(n) => b["names"][strip] = json!(n),
+                Expect::Muted(m) => b["mutes"][strip] = json!(m),
+                Expect::Scene(n) => b["scene"] = json!(n),
+            }
+            true
+        });
     }
 
     /// What differs from the saved baseline now: `[{"id", "text"}]`. Unknown values are not differences.
@@ -815,7 +863,7 @@ impl Service {
             let mut o = json!({
                 "id": d.id(), "name": d.cfg.name, "model": m.id, "label": m.label, "host": d.cfg.host, "connected": d.driver.connected(), "error": d.driver.error(),
                 "tested": TESTED.contains(&m.id), "can_name": d.driver.can_name(), "can_send": d.driver.can_send(), "can_assign": d.driver.can_assign(), "name_len": m.name_len, "scenes": m.scenes,
-                "colours": m.colours, "meters": m.meters, "ahnet": d.driver.ahnet_state(), "gear_id": null,
+                "colours": m.colours, "colour_choices": m.colour_choices(), "meters": m.meters, "ahnet": d.driver.ahnet_state(), "notice": d.driver.notice(), "gear_id": null,
                 "baseline_at": self.baseline(d.id()).map_or(json!(0), |b| b["saved_at"].clone()), "differences": self.differences(&d),
             });
             if let (Some(o), Some(p)) = (o.as_object_mut(), publ.as_object()) {

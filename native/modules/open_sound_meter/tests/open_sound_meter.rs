@@ -54,6 +54,7 @@ fn cleans_settings() {
     assert_eq!(clean_settings(&json!({"group": "239.1.1.1", "port": 5000}))["group"], json!("239.1.1.1"), "a multicast address is kept");
     assert_eq!(clean_settings(&json!({"group": " 224.0.0.1 "}))["group"], json!("224.0.0.1"));
     assert_eq!(clean_settings(&json!({"group": "240.0.0.1"}))["group"], json!(""));
+    assert_eq!(clean_settings(&json!({"group": "239.300.1.1"}))["group"], json!(""), "not an address at all");
     assert_eq!(clean_settings(&json!({"port": true}))["port"], json!(9999), "a bool is not a port");
     assert_eq!(clean_settings(&json!({"port": 70000}))["port"], json!(9999));
     assert_eq!(clean_settings(&json!({"weighting": "C", "response": "fast"})), json!({"group": "", "port": 9999, "weighting": "C", "response": "fast", "warn_db": 85.0, "limit_db": 95.0}));

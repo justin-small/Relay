@@ -144,7 +144,7 @@ quickcheck! {
         once["desks"].as_array().unwrap().len() <= 8
             && (once == twice || again == twice)
             && (0..=65535).contains(&d["port"].as_i64().unwrap())
-            && (1..=12).contains(&d["midi_channel"].as_i64().unwrap())
+            && (1..=16).contains(&d["midi_channel"].as_i64().unwrap())
             && d["name"].as_str().unwrap().chars().count() <= 40
     }
 

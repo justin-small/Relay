@@ -3,9 +3,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use axum::http::request::Parts;
+use axum::response::Response;
 use relay_core::caps::{HelperError, HelperSeen, Helpers, HelpersCap, HELPERS};
 use relay_core::future::BoxFuture;
-use relay_core::{Host, Shutdown};
+use relay_core::{Authorizer, HealthState, Host, Shutdown};
 use relay_module_ableton::service::{Service, NO_HELPER};
 use serde_json::{json, Value};
 
@@ -93,6 +95,63 @@ async fn nothing_is_shown_when_no_helper_offers_live_or_live_is_closed() {
     assert_eq!((&view["helper"], &view["running"], &view["bridge"]), (&json!(true), &json!(false), &json!(false)));
     assert!(view["song"].is_null());
     assert!(!closed.calls.lock().unwrap().iter().any(|(_, a)| a["op"] == "snapshot"), "no question goes to a Live that is not open");
+}
+
+/// What Relay wrote to its log of its own accord.
+#[derive(Default)]
+struct Log(Mutex<Vec<String>>);
+
+impl Authorizer for Log {
+    fn require<'a>(&'a self, _r: &'a Parts, _p: &'static str) -> BoxFuture<'a, Result<(), Response>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn record<'a>(&'a self, _a: &'a str, summary: &'a str, _t: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.0.lock().unwrap().push(summary.to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn the_log_gets_one_entry_for_each_change_of_marker_and_none_before_the_first() {
+    let live = Live::new(true);
+    let host = host_with(Some(&live));
+    let log = Arc::new(Log::default());
+    host.set_authorizer(Arc::clone(&log) as _);
+    let service = Service::new(host);
+    for beat in [0.0, 1.0, 2.0, 16.0, 17.0] {
+        *live.beat.lock().unwrap() = beat;
+        service.poll().await;
+    }
+    assert_eq!(*log.0.lock().unwrap(), ["Ableton is at Bridge"]);
+}
+
+/// A helper that is there and cannot answer.
+struct Broken;
+
+impl Helpers for Broken {
+    fn find(&self, _cap: &str, _op: &str) -> Option<String> {
+        Some("Live PC".to_owned())
+    }
+    fn paired(&self) -> usize {
+        1
+    }
+    fn list(&self, _cap: &str, _op: &str) -> Vec<HelperSeen> {
+        Vec::new()
+    }
+    fn call_on<'a>(&'a self, _id: &'a str, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
+        self.call(cap, op, args)
+    }
+    fn call<'a>(&'a self, _cap: &'a str, _op: &'a str, _args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
+        Box::pin(async { Err(HelperError("The helper did not answer.".to_owned())) })
+    }
+}
+
+#[tokio::test]
+async fn a_helper_that_cannot_say_is_not_reported_as_live_closed() {
+    let host = Host::new(Shutdown::new());
+    host.provide("core", HELPERS, Arc::new(HelpersCap(Arc::new(Broken) as _)));
+    let service = Service::new(host);
+    service.poll().await;
+    assert_eq!(service.health().state, HealthState::Warn);
 }
 
 #[tokio::test]

@@ -18,11 +18,13 @@ pub struct Service {
     timing: Timing,
     client: Mutex<Option<Arc<Client>>>,
     running: Mutex<bool>,
+    /// Held from closing the old client to opening the new one, so two restarts never leave two running.
+    changing: tokio::sync::Mutex<()>,
 }
 
 impl Service {
     pub fn new(host: Host, timing: Timing) -> Arc<Self> {
-        Arc::new(Self { host, timing, client: Mutex::new(None), running: Mutex::new(false) })
+        Arc::new(Self { host, timing, client: Mutex::new(None), running: Mutex::new(false), changing: tokio::sync::Mutex::new(()) })
     }
 
     pub fn settings(&self) -> Value {
@@ -73,11 +75,13 @@ impl Service {
 
     pub async fn stop(&self) {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        let _one = self.changing.lock().await;
         self.close().await;
     }
 
     /// Connect again to what the settings say now.
     pub async fn restart(&self) {
+        let _one = self.changing.lock().await;
         self.close().await;
         self.open();
     }

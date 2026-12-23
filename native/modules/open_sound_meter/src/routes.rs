@@ -39,6 +39,9 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     };
     let group = payload.get("group").cloned().unwrap_or_else(|| json!(""));
     let Some(group) = group.as_str() else { return error("Enter a multicast address such as 239.1.1.1, or leave it empty.") };
+    if payload.get("port").is_some_and(|p| !p.as_i64().is_some_and(|p| (1..=65535).contains(&p))) {
+        return error("Enter a port from 1 to 65535.");
+    }
     let s = clean_settings(&payload);
     if !strip(group).is_empty() && s["group"] == json!("") {
         return error("That is not a multicast address. Use one from 224.0.0.0 to 239.255.255.255, or leave it empty to listen for plain UDP.");

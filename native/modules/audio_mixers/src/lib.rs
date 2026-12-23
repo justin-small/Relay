@@ -311,10 +311,7 @@ impl Module for AudioMixers {
     fn network_changed(&self) {
         if let Some(c) = self.ctx.get() {
             let service = Arc::clone(&c.service);
-            tokio::spawn(async move {
-                service.stop().await;
-                service.start().await;
-            });
+            tokio::spawn(async move { service.restart().await });
         }
     }
 }
