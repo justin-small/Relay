@@ -40,7 +40,8 @@ This is the panel during a session, with two languages live.
 1. The status pill is **green** and says **RUNNING**.
 2. **37 viewers**: people with a viewer page open right now. This number can
    lag a little behind.
-3. **Sessions** shows one row per language, both **connected**.
+3. **Sessions** shows the transcription connection and the translator, both
+   **connected**.
 4. The stream control says **Running** and shows when it started.
 
 ## Starting and stopping {#start-stop}
@@ -48,8 +49,8 @@ This is the panel during a session, with two languages live.
 ![Stream control while capture is running.](images/admin-stream-control.png){width=100%}
 
 1. **Start** opens the stream. While **Run live captions and translation with Start** is ticked (it is by default), it
-   begins listening and opens one connection to OpenAI for
-   each target language that is switched on. Untick it and Start opens the stream without captions, with no key or
+   begins listening, opens one transcription connection and starts one
+   translator for all the languages that are switched on. Untick it and Start opens the stream without captions, with no key or
    sound input needed, for the modules that follow Start and Stop. It is greyed out while capture
    runs.
 2. **Stop** ends capture and closes every connection. Billing stops at once.
@@ -61,13 +62,13 @@ This is the panel during a session, with two languages live.
 
 ### To start a session
 
-1. Check that at least one language is switched on in **Target languages**.
-   If none is, nothing appears on the viewer pages.
+1. Check which languages are switched on in **Target languages**. If none is,
+   the viewer pages show only the English captions.
 2. Click **Start**.
 3. You should see the status pill turn green and the state change to
    **Running**.
-4. Within a few seconds, **Session health** should show one row per language,
-   each **connected**.
+4. Within a few seconds, **Session health** should show the transcription
+   connection as **connected**, with the translator's row beside it.
 5. Speak, or ask someone to. The level meter should move and captions should
    appear on the viewer pages.
 
@@ -78,9 +79,9 @@ This is the panel during a session, with two languages live.
    **Session health** says **Not started.**
 
 ::: warning
-**Press Stop between sessions.** Each language is billed per minute for as
+**Press Stop between sessions.** Transcription is billed per minute for as
 long as capture runs, including silence. A session left running over lunch
-costs the same as one full of speech.
+is billed for the whole lunch.
 :::
 
 ### If Start shows an error
@@ -96,15 +97,16 @@ costs the same as one full of speech.
 
 ## Session health {#session-health}
 
-Session health shows how each connection to OpenAI is doing. There is one row
-for each target language while capture runs. When capture is stopped it says
+Session health shows how captions and translation are doing. While capture
+runs there is one row for the transcription connection and one for the
+translator, however many languages are on. When capture is stopped it says
 **Not started.**
 
 ![Session health with two healthy sessions (test data).](images/admin-session-health.png){width=100%}
 
-1. **Session**: which language this connection is for, for example
-   `translate:SPANISH`. Each one carries both the English transcript and that
-   language's translation.
+1. **Session**: `transcribe` is the connection that turns the room's sound into
+   English text. The row starting `text:` is the translator, named after the
+   model it uses.
 2. **State**: how the connection is doing. See the table below.
 3. **Last delta**: how long ago the last piece of text arrived. **now** or a
    few seconds during speech is healthy. During silence it grows, and that is
@@ -252,28 +254,26 @@ picked on **System** > **AI models**.
 
 You can switch languages while capture is running:
 
-- **Turning one on** opens its connection straight away. It appears in the
-  viewers' language picker within a few seconds.
-- **Turning one off** closes it at once. Viewers reading that language see
-  their captions stop.
+- **Turning one on** starts translating it from the next line. It appears in
+  the viewers' language picker within a few seconds.
+- **Turning one off** stops it. Viewers reading that language see their
+  captions stop.
 
 ### What each language costs
 
-In **Realtime** mode, each live language is its own connection to OpenAI,
-billed per minute for as long as capture runs, speech or silence. (In **Text**
-mode there is one connection and extra languages add only a little.) Two languages cost twice as much as
-one. The English transcript comes with each connection. Viewers cost nothing:
-a hundred phones cost the same as one.
+Relay transcribes the room once and translates the text. Transcription is
+billed by the minute for as long as capture runs, speech or silence, and costs
+the same however many languages are on. Translation is billed by the words
+said; each extra language adds cents per event, not dollars. Viewers cost
+nothing: a hundred phones cost the same as one.
 
-As a rough guide: at the price published in September 2026, one language
-costs about **$2 an hour**. Three languages for a two-hour event cost about
-**$12**, possibly a little more. Part 2, "Understanding the cost", shows how
-to work it out and where to check current prices.
+As a rough guide, a two-hour event with three languages costs a little over
+**$2** at the price in Part 2. "Understanding the cost" there shows how to work
+it out and where to check current prices.
 
-::: warning
-At least one language must be on for **anything** to appear, including the
-English transcript. With every language off, the panel says so and the viewer
-pages stay empty.
+::: note
+With every language off, the English captions still run. The panel says that no
+target language is enabled.
 :::
 
 ::: note
@@ -800,7 +800,7 @@ Windows). Replace `YOURNAME` with the username.
 | macOS | `/Applications/Relay.app/Contents/MacOS/relay-desktop --reset-owner YOURNAME` |
 | Windows | `"%LOCALAPPDATA%\Relay\relay-desktop.exe" --reset-owner YOURNAME` |
 | Linux, service install | `sudo tools/install-service.sh reset-owner YOURNAME` (from the Relay folder) |
-| From a source checkout | `python tools/reset_owner.py YOURNAME` |
+| From a source checkout | `native/target/release/relay-server --reset-owner YOURNAME` (after building `relay-server`) |
 
 Relay asks you to type a new password twice (it does not show as you type),
 makes that person an Owner (or creates them), ends their sessions and clears
@@ -816,10 +816,18 @@ folder beside it, and keeps the newest 7. A copy opens only on this computer,
 unless an Owner sets a backup passphrase on the **Credentials** page; then it also
 opens with that passphrase anywhere. The **Credentials** page shows when the last
 copy was made, and says if a later one failed. To restore one, quit Relay (the
-restore is refused while it runs) and run `relay --restore-backup <file>` (add
-`--passphrase` on another computer). The database it replaces is kept beside it,
-named `relay.db.before-restore-` and the time. Deleting
-`relay.db` deletes all accounts, and Relay asks for the first Owner again.
+restore is refused while it runs) and run one of these, with the path of the
+copy in place of `FILE`:
+
+| Computer | Command |
+|---|---|
+| macOS | `/Applications/Relay.app/Contents/MacOS/relay-desktop --restore-backup FILE` |
+| Windows | `"%LOCALAPPDATA%\Relay\relay-desktop.exe" --restore-backup FILE` |
+| Linux, service install | `sudo systemctl stop relay`, then `sudo runuser -u relay -- env RELAY_HOME=/var/lib/relay /opt/relay/relay-server --restore-backup FILE`, then `sudo systemctl start relay` |
+
+Add `--passphrase` on another computer. The database it replaces is kept beside
+it, named `relay.db.before-restore-` and the time. Deleting `relay.db` deletes
+all accounts, and Relay asks for the first Owner again.
 
 ## AI models {#aimodels}
 

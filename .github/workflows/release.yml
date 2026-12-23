@@ -4,6 +4,11 @@ name: Release
 #
 #   git tag v1.2.0 && git push origin v1.2.0
 #
+# Tag a commit whose message has no [skip ci]: GitHub applies the marker to the tag push too, and no run starts.
+# If that happens, start it by hand on the tag (a branch is refused):
+#
+#   gh workflow run release.yml --ref v1.2.0
+#
 # The tag is the one place a version is written: tools/release_tools.py puts it in the Tauri app's
 # version, which the app hands to the server it runs (and Relay announces in its mDNS `v` record); the Linux
 # server archives are compiled with it as RELAY_VERSION. Nothing released needs Python (#664).
@@ -29,6 +34,7 @@ name: Release
 #                                    the Relay Helper for the show computer (#636). The names do not end in
 #                                    -setup.exe or .app.tar.gz, so the updater's latest.json never lists them;
 #                                    the admin page's Helpers page links to them on the latest release.
+#   Relay-Ableton-Script.zip         the RelaySpike control script for Ableton Live (docs/helper.md)
 #
 # A tag with a hyphen (v1.2.0-rc.1) is published as a pre-release, which releases/latest skips: installs
 # update from releases/latest/download/latest.json, so they are never offered one.
@@ -41,6 +47,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # For a tag whose push started nothing (see the top of this file). Run it on the tag, not a branch.
+  workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -61,6 +69,17 @@ permissions:
   contents: read
 
 jobs:
+  # A hand-started run on a branch would build everything and publish nothing while looking like a release.
+  on-a-tag:
+    name: Started on a tag
+    if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "::error::Run this workflow on a version tag: gh workflow run release.yml --ref v1.2.0" >&2
+          exit 1
+
   # Everything a pull request runs, on every system, against the tagged commit: main may have skipped CI. Only for a
   # tag (a pull request already runs tests.yml itself), and only the publish job waits on it.
   test:
@@ -223,8 +242,11 @@ jobs:
             Windows) files=("$bundle"/nsis/*-setup.exe "$bundle"/nsis/*-setup.exe.sig) ;;
             macOS)
               # Both Macs build a file called Relay.app.tar.gz: name it for its architecture before they meet.
-              cp "$bundle/macos/Relay.app.tar.gz" "staged/Relay_${ver}_${ARCH}.app.tar.gz" 2>/dev/null || true
-              [[ -f "$bundle/macos/Relay.app.tar.gz.sig" ]] && cp "$bundle/macos/Relay.app.tar.gz.sig" "staged/Relay_${ver}_${ARCH}.app.tar.gz.sig"
+              # Only a tag builds the update archive, and a tag without it or its signature fails here.
+              if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+                cp "$bundle/macos/Relay.app.tar.gz" "staged/Relay_${ver}_${ARCH}.app.tar.gz"
+                cp "$bundle/macos/Relay.app.tar.gz.sig" "staged/Relay_${ver}_${ARCH}.app.tar.gz.sig"
+              fi
               files=("$bundle"/dmg/*.dmg) ;;
             Linux) files=("$bundle"/appimage/*.AppImage "$bundle"/appimage/*.AppImage.sig "$bundle"/deb/*.deb) ;;
           esac
@@ -420,7 +442,7 @@ jobs:
   release:
     name: Publish release
     needs: [test, guide, panel-firmware, desktop, server, helper]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -454,6 +476,8 @@ jobs:
           merge-multiple: true
       - name: Write latest.json for the in-app updater
         run: python3 tools/release_tools.py latest-json dist --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+      - name: Package the Ableton Live script
+        run: python3 tools/release_tools.py ableton-script dist
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}

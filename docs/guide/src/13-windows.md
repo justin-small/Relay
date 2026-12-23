@@ -80,8 +80,8 @@ input under **Audio input**: the meter should move when someone speaks.
 
 ## The Relay menu {#windows-menu}
 
-Click the Relay icon in the system tray (right-click works too) to see
-Relay's menu:
+A left click on the Relay icon in the system tray opens the panel. Right-click
+the icon to see Relay's menu:
 
 | Item | What it does |
 |---|---|
@@ -158,6 +158,12 @@ on the PC already uses one of them (a web server such as IIS, or another copy
 of Relay), Relay uses **8080** and **8443** instead. The **Viewer links** page
 says so, and the viewer link then carries the port, for example
 `http://192.168.1.50:8080/`.
+
+### Sleep
+
+While captions run, Relay asks Windows not to sleep for being idle. The screen
+may still turn off. Closing a laptop's lid or choosing **Sleep** still puts the
+PC to sleep, and captions stop.
 
 ## Rehearsal mode
 

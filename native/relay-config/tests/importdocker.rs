@@ -23,15 +23,26 @@ fn a_second_run_changes_nothing_and_an_edited_blocklist_is_kept() {
     std::fs::write(&packaged, "shipped").unwrap();
     std::fs::write(dir.join("new/blocklist.txt"), "shipped").unwrap();
 
-    let first = import_from(old.to_str().unwrap(), &config, &packaged).unwrap();
-    assert_eq!(first.copied, ["config.json", "blocklist.txt"], "the seeded list is replaced");
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
-    assert_eq!((saved["recording"]["dir"].as_str(), saved["audio_device"].as_str()), (Some("recordings"), Some("Mic")));
-    let second = import_from(old.to_str().unwrap(), &config, &packaged).unwrap();
+    let first = import_from(old.to_str().unwrap(), &config, &packaged, false).unwrap();
+    assert_eq!(
+        first.copied,
+        ["config.json", "blocklist.txt"],
+        "the seeded list is replaced"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(
+        (
+            saved["recording"]["dir"].as_str(),
+            saved["audio_device"].as_str()
+        ),
+        (Some("recordings"), Some("Mic"))
+    );
+    let second = import_from(old.to_str().unwrap(), &config, &packaged, false).unwrap();
     assert!(second.copied.is_empty(), "{:?}", second.copied);
 
     std::fs::write(dir.join("new/blocklist.txt"), "mine").unwrap();
-    let third = import_from(old.to_str().unwrap(), &config, &packaged).unwrap();
+    let third = import_from(old.to_str().unwrap(), &config, &packaged, false).unwrap();
     assert!(third.copied.is_empty());
     assert!(third.notes.iter().any(|n| n.contains("its own blocklist.txt")));
     assert_eq!(std::fs::read_to_string(dir.join("new/blocklist.txt")).unwrap(), "mine");
@@ -41,8 +52,17 @@ fn a_second_run_changes_nothing_and_an_edited_blocklist_is_kept() {
 #[test]
 fn the_same_folder_a_bad_file_and_settings_of_its_own_are_refused() {
     let dir = folder("refused");
-    let (old, config, packaged) = (dir.join("old"), dir.join("new/config.json"), dir.join("packaged.txt"));
-    let refused = |source: &std::path::Path, config: &std::path::Path| match import_from(source.to_str().unwrap(), config, &packaged) {
+    let (old, config, packaged) = (
+        dir.join("old"),
+        dir.join("new/config.json"),
+        dir.join("packaged.txt"),
+    );
+    let refused = |source: &std::path::Path, config: &std::path::Path| match import_from(
+        source.to_str().unwrap(),
+        config,
+        &packaged,
+        false,
+    ) {
         Err(Failure::Refused(s)) => s,
         other => panic!("not refused: {other:?}"),
     };
@@ -56,6 +76,55 @@ fn the_same_folder_a_bad_file_and_settings_of_its_own_are_refused() {
     std::fs::write(&config, r#"{"openai_api_key": "sk-mine"}"#).unwrap();
     assert!(refused(&old, &config).contains("settings of its own"));
     assert!(std::fs::read_to_string(&config).unwrap().contains("sk-mine"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_repeat_import_is_unchanged_after_the_server_rewrote_the_file_and_replacing_keeps_a_copy() {
+    let dir = folder("repeat");
+    let (old, config, packaged) = (
+        dir.join("old"),
+        dir.join("new/config.json"),
+        dir.join("packaged.txt"),
+    );
+    let run = |replace| import_from(old.to_str().unwrap(), &config, &packaged, replace);
+    let read = |name: &str| std::fs::read_to_string(dir.join("new").join(name)).unwrap();
+    std::fs::write(old.join("config.json"), r#"{"admin_token": "tok-old"}"#).unwrap();
+    run(false).unwrap();
+    // What the server does next: seals the token and adds settings of its own.
+    std::fs::write(
+        &config,
+        r#"{"admin_token": "enc:v1:sealed", "modules": {}}"#,
+    )
+    .unwrap();
+    let again = run(false).unwrap();
+    assert_eq!(
+        (again.copied.len(), again.unchanged.as_slice()),
+        (0, ["config.json".to_owned()].as_slice())
+    );
+    assert!(read("config.json").contains("sealed"));
+    // A different old file is not that import: refused with a sentence that names what the page offers.
+    std::fs::write(old.join("config.json"), r#"{"admin_token": "tok-other"}"#).unwrap();
+    match run(false) {
+        Err(Failure::Refused(s)) => assert!(
+            s.contains("Replace the settings already on this computer") && !s.contains("--"),
+            "{s}"
+        ),
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(run(true).unwrap().copied, ["config.json"]);
+    assert!(
+        read("config.json.before-import").contains("sealed")
+            && read("config.json").contains("tok-other")
+    );
+    // A second replacement never writes over the first copy.
+    std::fs::write(old.join("config.json"), r#"{"admin_token": "tok-third"}"#).unwrap();
+    assert!(run(true)
+        .unwrap()
+        .notes
+        .iter()
+        .any(|n| n.contains("config.json.before-import.2")));
+    assert!(read("config.json.before-import").contains("sealed"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -87,10 +156,19 @@ fn folders_merge_and_only_a_key_or_token_stops_the_replacement() {
     std::fs::write(old.join("panel-firmware/sub/b.bin"), "b").unwrap();
     // Settings with no key or token of their own are replaced.
     std::fs::write(&config, r#"{"history_lines": 3, "openai_api_key": "  "}"#).unwrap();
-    let first = import_from(old.to_str().unwrap(), &config, &packaged).unwrap();
+    let first = import_from(old.to_str().unwrap(), &config, &packaged, false).unwrap();
     assert_eq!(first.copied, ["config.json", "panel-firmware/ (2 files)"]);
-    assert_eq!(std::fs::read_to_string(dir.join("new/panel-firmware/sub/b.bin")).unwrap(), "b");
-    let second = import_from(old.to_str().unwrap(), &config, &packaged).unwrap();
-    assert_eq!((second.copied.len(), second.unchanged.as_slice()), (0, ["config.json".to_owned(), "panel-firmware/".to_owned()].as_slice()));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new/panel-firmware/sub/b.bin")).unwrap(),
+        "b"
+    );
+    let second = import_from(old.to_str().unwrap(), &config, &packaged, false).unwrap();
+    assert_eq!(
+        (second.copied.len(), second.unchanged.as_slice()),
+        (
+            0,
+            ["config.json".to_owned(), "panel-firmware/".to_owned()].as_slice()
+        )
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

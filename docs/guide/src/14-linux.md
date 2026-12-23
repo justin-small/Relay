@@ -53,7 +53,9 @@ applications menu:
 sudo apt install ~/Downloads/Relay_3.0.0_amd64.deb
 ```
 
-Then open **Relay** from the applications menu.
+Then open **Relay** from the applications menu. The package does not update
+itself: when a new version is out, Relay opens the release page, and you
+download and install the new `.deb`.
 
 Either way, a Relay icon appears in the system tray (where your desktop shows
 it; on GNOME this needs the **AppIndicator** extension, which Ubuntu has
@@ -81,6 +83,12 @@ The Relay menu in the tray has the same items as on Windows: see
 [The Relay menu](#windows-menu). To open the panel from another computer, and
 check the certificate fingerprint there, see
 [Opening the panel from another computer](#windows-remote-panel).
+
+### Sleep
+
+While captions run, Relay asks Linux (through `systemd`) not to suspend the
+computer for being idle. The screen may still turn off. Closing a laptop's lid
+can still suspend it, and captions stop.
 
 ### Ports 8080 and 8443
 

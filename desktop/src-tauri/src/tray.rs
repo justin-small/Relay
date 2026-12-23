@@ -100,6 +100,7 @@ impl Tray {
     pub fn set_update(&self, st: &crate::updater::State) {
         let (text, enabled) = match st.kind {
             "checking" => ("Checking for updates...".to_string(), false),
+            "available" if st.manual => (format!("Download Relay {}...", st.version), true),
             "available" => (format!("Install Relay {} and restart...", st.version), true),
             "downloading" => (format!("Downloading Relay {}: {}%", st.version, st.percent), false),
             "installing" => ("Installing update...".to_string(), false),

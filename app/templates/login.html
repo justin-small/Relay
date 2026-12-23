@@ -40,6 +40,7 @@
   <p class="sub">Import your settings from the old Docker install. Type the path of the old Relay folder (or the <code>docker-config</code> folder inside it). Nothing in it is changed.</p>
   <label for="folder">Old Relay folder</label>
   <input id="folder" type="text" name="folder" autocomplete="off" spellcheck="false" required>
+  <label><input type="checkbox" name="replace"> Replace the settings already on this computer <span class="opt">(a copy is kept as <code>config.json.before-import</code>)</span></label>
   <button class="primary" type="submit">Import from a previous Relay</button>
 </form>
 {% endif %}

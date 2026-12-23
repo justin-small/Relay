@@ -10,10 +10,10 @@ appeared then.
 ::: warning
 Relay now has user accounts, and once the first account exists it no longer
 accepts the admin token from any program. The Companion module signed in with
-that token, so **it cannot connect to a Relay that has users** until Relay
-supports per-user API tokens, which are planned and not built yet. The steps
-below describe the module as it was written; they will work again once the
-module signs in with an API token.
+that token, so **it cannot connect to a Relay that has users**. Relay has
+per-user [API tokens](#api-tokens), but the Companion module does not use them
+yet. The steps below describe the module as it was written; they will work
+again once the module signs in with an API token.
 :::
 
 This chapter takes you from nothing to working Stream Deck buttons for Relay.
@@ -276,7 +276,8 @@ one connection for your Relay computer.
    A normal Relay install serves the operator panel on port 443, and
    Companion uses the same door. A **port** is a numbered door on a computer;
    one computer offers different services on different ports.
-3. **Admin token**: the admin token you chose during Relay setup.
+3. **Admin token**: the module asks for one, but a Relay with accounts no
+   longer accepts it (see the warning at the top of this chapter).
    The picture shows this box empty on purpose. Companion shows what you
    type in plain text, so check who can see your screen.
 4. **Use HTTPS**: leave it on. **HTTPS** is the secure, encrypted form of the

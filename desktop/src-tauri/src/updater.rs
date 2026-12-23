@@ -8,6 +8,8 @@
 //! * **Nothing is installed unasked.** It checks at start and daily and only *shows* what it found (tray,
 //!   and a banner on the panel). Installing is the operator's click; if captions are running there is one
 //!   more question first.
+//! * **A .deb or .rpm install is updated by hand.** latest.json has no package entry (the plugin would get the
+//!   AppImage and refuse it), so the same click opens the release's page and Relay keeps running.
 //! * **The backend stops first.** Its files are replaced by the update, so it is asked to quit (SQLite
 //!   checkpoint, mDNS goodbye) before the installer touches them, then Relay restarts.
 //! * **A tampered download is refused** by the plugin: every artifact is checked against the minisign
@@ -27,7 +29,10 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Url};
+use tauri::{
+    utils::{config::BundleType, platform::bundle_type},
+    AppHandle, Manager, Url,
+};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::oneshot;
@@ -50,11 +55,20 @@ pub struct State {
     pub notes: String,
     pub percent: u8,
     pub message: String,
+    /// This install cannot replace itself: the offer is a download page.
+    pub manual: bool,
 }
 
 impl State {
     fn of(kind: &'static str) -> State {
-        State { kind, version: String::new(), notes: String::new(), percent: 0, message: String::new() }
+        State {
+            kind,
+            version: String::new(),
+            notes: String::new(),
+            percent: 0,
+            message: String::new(),
+            manual: by_hand(bundle_type()),
+        }
     }
 }
 
@@ -102,6 +116,22 @@ pub fn update_url() -> String {
     chosen.map_or_else(|| DEFAULT_URL.to_string(), |v| resolve_url(&v))
 }
 
+/// Installed from a system package, which the package manager owns: the updater cannot replace it.
+fn by_hand(bundle: Option<BundleType>) -> bool {
+    matches!(bundle, Some(BundleType::Deb | BundleType::Rpm))
+}
+
+/// The page of the release a download belongs to (GitHub's address layout), else the download itself.
+fn release_page(download: &str) -> String {
+    match download
+        .split_once("/releases/download/")
+        .and_then(|(repo, rest)| Some((repo, rest.split_once('/')?.0)))
+    {
+        Some((repo, tag)) => format!("{repo}/releases/tag/{tag}"),
+        None => download.to_string(),
+    }
+}
+
 fn set(app: &AppHandle, st: State) {
     *updates(app).state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = st.clone();
     if let Some(t) = tray::get(app) {
@@ -143,12 +173,12 @@ const BANNER_JS: &str = r##"
       var row = document.createElement("div");
       row.style.marginTop = "8px";
       var go = document.createElement("button");
-      go.textContent = "Install and restart";
+      go.textContent = s.manual ? "Open download page" : "Install and restart";
       var later = document.createElement("button");
       later.textContent = "Later";
       later.style.marginLeft = "8px";
       go.onclick = function () {
-        go.disabled = true;
+        go.disabled = !s.manual;
         fetch("/__shell/update/install", { method: "POST", headers: { "X-Relay-Shell": TOKEN } });
       };
       later.onclick = function () {
@@ -250,6 +280,19 @@ async fn confirm_live(app: &AppHandle, version: &str) -> bool {
     rx.await.unwrap_or(false)
 }
 
+/// Whether to install now. `question` is only asked during a capture; `declined` runs when the answer is no.
+async fn go_ahead(
+    capturing: bool,
+    question: impl std::future::Future<Output = bool>,
+    declined: impl FnOnce(),
+) -> bool {
+    let yes = !capturing || question.await;
+    if !yes {
+        declined();
+    }
+    yes
+}
+
 /// Download the offered update, stop the backend cleanly, replace the files and restart. Only ever started
 /// by the operator (the tray item or the banner button).
 pub async fn install(app: &AppHandle) {
@@ -263,9 +306,25 @@ pub async fn install(app: &AppHandle) {
         return;
     };
     let version = update.version.clone();
+    if by_hand(bundle_type()) {
+        let page = release_page(update.download_url.as_str());
+        let opened =
+            matches!(update.download_url.scheme(), "http" | "https") && open::that(&page).is_ok();
+        let how = if opened {
+            "The download page has been opened in your browser."
+        } else {
+            "Download it from the releases page."
+        };
+        let text = format!("This Relay was installed from a package, so it does not update itself. {how} Install the new package over this one.\n\n{page}");
+        notify(app, &format!("Install Relay {version} by hand"), text);
+        u.busy.store(false, Ordering::SeqCst);
+        return;
+    }
     let offered_state = current(app);
     let sh = crate::shell(app);
-    if sh.backend.snapshot().status == Status::Capturing && !confirm_live(app, &version).await {
+    let capturing = sh.backend.snapshot().status == Status::Capturing;
+    // The banner's button disabled itself on the click, so a "Not now" draws the banner again.
+    if !go_ahead(capturing, confirm_live(app, &version), || push(app)).await {
         u.busy.store(false, Ordering::SeqCst);
         return;
     }
@@ -315,15 +374,17 @@ pub async fn install(app: &AppHandle) {
     sh.backend.quit().await;
     // Copy the app and the settings aside so a version that will not start can be undone (rollback.rs). If
     // that cannot be done, nothing is installed.
-    if let Err(e) = crate::rollback::prepare(&app.package_info().version.to_string(), &update.version) {
-        notify(app, "The update was not installed", format!("{e}\n\nRelay will restart with the version you have."));
+    if !crate::rollback::prepare_or_explain(
+        &app.package_info().version.to_string(),
+        &update.version,
+    ) {
         app.restart()
     }
     match update.install(bytes) {
         // On Windows the installer ends this process; elsewhere the new files are in place and Relay restarts.
         Ok(()) => app.restart(),
         Err(e) => {
-            notify(app, "The update was not installed", format!("{e}\n\nRelay will restart with the version you have."));
+            crate::rollback::not_installed(&e.to_string());
             app.restart()
         }
     }
@@ -384,8 +445,51 @@ mod tests {
     }
 
     #[test]
+    fn a_package_install_is_sent_to_the_release_page() {
+        assert!(by_hand(Some(BundleType::Deb)) && by_hand(Some(BundleType::Rpm)));
+        assert!([
+            Some(BundleType::AppImage),
+            Some(BundleType::Nsis),
+            Some(BundleType::App),
+            None
+        ]
+        .into_iter()
+        .all(|b| !by_hand(b)));
+        assert_eq!(
+            release_page(
+                "https://github.com/acme/Relay/releases/download/v1.2.0/Relay_1.2.0_amd64.AppImage"
+            ),
+            "https://github.com/acme/Relay/releases/tag/v1.2.0"
+        );
+        assert_eq!(
+            release_page("https://example.org/Relay.AppImage"),
+            "https://example.org/Relay.AppImage"
+        );
+    }
+
+    #[test]
     fn tokens_differ_between_runs() {
         assert_ne!(Updates::new().token, Updates::new().token);
         assert_eq!(Updates::new().token.len(), 32);
+    }
+
+    #[test]
+    fn only_a_declined_question_redraws_the_banner() {
+        // (capturing, answer) -> (install, redrawn)
+        for (capturing, answer, want) in [
+            (true, false, (false, true)),
+            (true, true, (true, false)),
+            (false, false, (true, false)),
+        ] {
+            let mut redrawn = false;
+            let yes = tauri::async_runtime::block_on(go_ahead(capturing, async { answer }, || {
+                redrawn = true;
+            }));
+            assert_eq!(
+                (yes, redrawn),
+                want,
+                "capturing {capturing}, answer {answer}"
+            );
+        }
     }
 }
