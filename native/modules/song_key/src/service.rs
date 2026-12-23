@@ -241,30 +241,40 @@ impl Service {
 
     /// Send a key to every output that is set.
     pub async fn send(&self, key: &Key, title: &str, source: &str) {
-        let (settings, rtp) = {
+        let settings = {
             let mut st = self.lock();
             st.unread.clear();
             let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            st.last = Some(json!({"key": key.name, "pc": key.pc, "title": title, "source": source, "at": at}));
             let channel = u8::try_from(st.settings["channel"].as_u64().unwrap_or(1)).unwrap_or(1);
             let cc = st.settings["cc"].as_u64().and_then(|n| u8::try_from(n).ok());
             let messages = wire::midi(channel, cc, key.pc);
+            // What did not take the key, for the page.
+            let mut missed = Vec::new();
             if let Some(m) = &st.midi {
+                if !m.up() {
+                    missed.push("the MIDI port is not there");
+                }
                 if m.send.try_send(messages.clone()).is_err() {
                     tracing::warn!("the MIDI port is not taking messages");
+                    missed.push("the MIDI port is not taking messages");
                 }
             }
             // A link that is down drops the key: sent later it could be the wrong song's.
-            let up = *st.rtp_link.lock().unwrap_or_else(PoisonError::into_inner) == Link::Up;
-            let rtp = st.rtp_send.clone().filter(|_| up).map(|s| (s, messages));
-            (st.settings.clone(), rtp)
+            if let Some(send) = &st.rtp_send {
+                if *st.rtp_link.lock().unwrap_or_else(PoisonError::into_inner) != Link::Up {
+                    missed.push("rtpMIDI is down");
+                } else if send.try_send(messages).is_err() {
+                    tracing::warn!("the rtpMIDI session is not taking messages");
+                    missed.push("rtpMIDI is not taking messages");
+                }
+            }
+            if st.midi.is_none() && st.rtp_send.is_none() && str_of(&st.settings, "osc_host").is_empty() {
+                missed.push("no output is set");
+            }
+            st.last = Some(json!({"key": key.name, "pc": key.pc, "title": title, "source": source, "at": at, "missed": missed}));
+            st.settings.clone()
         };
         tracing::info!("song key {} sent ({source})", key.name);
-        if let Some((send, messages)) = rtp {
-            if send.try_send(messages).is_err() {
-                tracing::warn!("the rtpMIDI session is not taking messages");
-            }
-        }
         let problem = self.osc(&settings, key).await;
         self.lock().osc_problem = problem;
     }

@@ -408,6 +408,7 @@ impl Module for PlanningCenter {
             }
             if let Some(p) = self.parts.get() {
                 p.memory.forget();
+                p.ctx.feed.close();
                 p.ctx.host.withdraw_all(MANIFEST.id);
             }
         })
@@ -510,7 +511,7 @@ fn plan_label(f: &Follower) -> String {
 
 fn starts_at(f: &Follower) -> Option<f64> {
     let at = follower::now();
-    f.tracks().iter().flat_map(|t| t.plan.iter().flat_map(|p| p["times"].as_array().cloned().unwrap_or_default())).filter_map(|t| plan::f(&t, "starts_at")).filter(|s| *s > at).fold(None, |best: Option<f64>, s| Some(best.map_or(s, |b| b.min(s))))
+    f.tracks().iter().flat_map(|t| t.plan.iter().flat_map(|p| p["times"].as_array().cloned().unwrap_or_default())).filter(|t| t["type"] == "service").filter_map(|t| plan::f(&t, "starts_at")).filter(|s| *s > at).fold(None, |best: Option<f64>, s| Some(best.map_or(s, |b| b.min(s))))
 }
 
 fn service_times(f: &Follower, from: i64, to: i64) -> Vec<i64> {

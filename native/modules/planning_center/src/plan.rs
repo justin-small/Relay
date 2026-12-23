@@ -263,6 +263,11 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
+/// Whether the plan leaves this item out of the service time `time_id`.
+pub fn excluded(item: &Value, time_id: &str) -> bool {
+    item["times"].as_array().into_iter().flatten().any(|t| t["plan_time"] == time_id && t["exclude"] == Value::Bool(true))
+}
+
 /// Planning Center gives no time remaining, so it is worked out here.
 ///
 /// `item_left_s` is the current item's start + its length - now (negative = over). `service_over_s` is how far behind plan the service is
@@ -296,7 +301,8 @@ pub fn timers(plan: Option<&Value>, items: &[Value], live: Option<&Value>, now: 
         return Value::Object(out);
     }
     let seq = i(item, "sequence");
-    let before: f64 = items.iter().filter(|x| x["position"] == "during" && i(x, "sequence") < seq).map(|x| f(x, "length").unwrap_or(0.0)).sum();
+    let time = cur["plan_time"].as_str().unwrap_or("");
+    let before: f64 = items.iter().filter(|x| x["position"] == "during" && i(x, "sequence") < seq && !excluded(x, time)).map(|x| f(x, "length").unwrap_or(0.0)).sum();
     let used = (now - started).min(length);
     out["service_over_s"] = json!(round1((now - start) - before - used));
     Value::Object(out)

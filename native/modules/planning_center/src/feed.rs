@@ -20,11 +20,11 @@ use relay_core::caps::{FeedExtra, FEED_EXTRA};
 use relay_core::fanout::{Fanout, Framed};
 use relay_core::Host;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::follower::{now, Follower, Listener};
-use crate::plan::s;
+use crate::plan::{excluded, s};
 
 pub const QUEUE_MAX: usize = 32;
 /// A watched service type that says nothing for this long sends a tick.
@@ -66,11 +66,13 @@ pub struct ServiceFeed {
     on_offered_change: Mutex<Option<Listener>>,
     /// The `/screen` rundown's feeds, one producer per `(service type, service time, building)` asked for.
     pub(crate) rundowns: Arc<Fanout<crate::routes::RundownKey, Framed>>,
+    /// Moves when the module is switched off, ending the rundown's producers.
+    closing: watch::Sender<u64>,
 }
 
 impl ServiceFeed {
     pub fn new(host: Host, follower: Arc<Follower>) -> Arc<Self> {
-        let feed = Arc::new(Self { host, follower: Arc::clone(&follower), inner: Mutex::new(Inner::default()), on_offered_change: Mutex::new(None), rundowns: Arc::default() });
+        let feed = Arc::new(Self { host, follower: Arc::clone(&follower), inner: Mutex::new(Inner::default()), on_offered_change: Mutex::new(None), rundowns: Arc::default(), closing: watch::Sender::new(0) });
         let weak = Arc::downgrade(&feed);
         follower.on_change(Arc::new(move || {
             if let Some(f) = weak.upgrade() {
@@ -116,7 +118,10 @@ impl ServiceFeed {
         let notes = self.show_notes();
         let plan = &state["plan"];
         let mut items = Vec::new();
-        for i in state["items"].as_array().into_iter().flatten() {
+        // While LIVE runs a service time, what the plan leaves out of that time is not listed.
+        let time = state["live"]["current"]["plan_time"].as_str().unwrap_or("");
+        let current = &state["timers"]["current_item"];
+        for i in state["items"].as_array().into_iter().flatten().filter(|i| i["id"] == *current || !excluded(i, time)) {
             let kind = s(i, "type");
             let mut out = json!({"id": i["id"], "title": i["title"], "type": if ITEM_TYPES.contains(&kind.as_str()) { kind.as_str() } else { "item" },
                                  "length": i["length"], "position": i["position"]});
@@ -285,6 +290,22 @@ impl ServiceFeed {
                 subs.retain(|sub| sub.tx.try_send(data.clone()).is_ok());
             }
         }
+    }
+
+    /// What a rundown producer waits on to end.
+    pub(crate) fn closing(&self) -> watch::Receiver<u64> {
+        self.closing.subscribe()
+    }
+
+    /// End every open stream: nothing updates them while the module is off. Panels and screens connect again.
+    pub fn close(&self) {
+        let mut inner = self.inner();
+        inner.subs.clear();
+        inner.sigs.clear();
+        inner.latest.clear();
+        inner.sent.clear();
+        drop(inner);
+        self.closing.send_modify(|n| *n += 1);
     }
 
     pub fn viewer_count(&self) -> usize {

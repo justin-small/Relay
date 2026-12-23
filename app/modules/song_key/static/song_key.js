@@ -34,7 +34,8 @@
     $('skSum').textContent = last ? last.key : 'nothing sent';
     $('skLast').textContent = (last
       ? last.key + (last.title ? ' for ' + last.title : '') + ', ' + last.source + ', ' + new Date(last.at * 1000).toLocaleTimeString()
-      : 'No key has been sent.') + (s.unread ? ' ' + s.unread : '');
+      : 'No key has been sent.') + (last && last.missed && last.missed.length ? '. Not sent: ' + last.missed.join(', ') + '.' : '')
+      + (s.unread ? ' ' + s.unread : '');
     const links = [];
     if (s.midi !== 'off') links.push('MIDI port: ' + LINKS[s.midi] + '.');
     if (s.rtp !== 'off') links.push('rtpMIDI: ' + LINKS[s.rtp] + '.');

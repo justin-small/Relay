@@ -76,6 +76,13 @@ pub struct Track {
     pub fast: bool,
     pub error: Option<String>,
     pub reachable: bool,
+    /// What the last plan read and the last LIVE read each failed with, and whether it was the network. Neither clears the other's.
+    plan_failed: Option<(String, bool)>,
+    live_failed: Option<(String, bool)>,
+    /// The day and pick the plan was last asked for, so a failed read is not asked again at once.
+    tried: Option<(Date, Option<String>)>,
+    /// Counts the LIVE states an action answered with: a poll sent before one is out of date.
+    moved: u64,
     /// Last good LIVE read.
     pub updated_at: Option<f64>,
     /// Earliest item start seen, per plan time.
@@ -87,6 +94,12 @@ pub struct Track {
 impl Track {
     pub fn new(st: &str) -> Self {
         Self { st: st.to_owned(), reachable: true, ..Self::default() }
+    }
+
+    /// `error` and `reachable` from the two reads.
+    fn settle(&mut self) {
+        self.error = self.plan_failed.as_ref().or(self.live_failed.as_ref()).map(|(text, _)| text.clone());
+        self.reachable = ![&self.plan_failed, &self.live_failed].into_iter().flatten().any(|(_, network)| *network);
     }
 
     fn plan_id(&self) -> Option<String> {
@@ -108,6 +121,7 @@ struct State {
     me_id: Option<String>,
     me_due: f64,
     names_for: Option<Vec<String>>,
+    names_due: f64,
     sig: String,
     /// Something `sig` covers may have been written since it was last made. Most ticks fetch nothing, and then it is not made again.
     dirty: bool,
@@ -293,6 +307,7 @@ impl Follower {
                     st.token = None;
                     st.zone = None;
                     st.names_for = None;
+                    st.names_due = 0.0;
                     st.me_id = None;
                     st.names.clear();
                     st.zone_due = 0.0;
@@ -312,6 +327,7 @@ impl Follower {
                 st.zone = None;
                 st.zone_due = 0.0;
                 st.names_for = None;
+                st.names_due = 0.0;
                 st.me_id = None;
                 st.me_due = 0.0;
             }
@@ -329,7 +345,7 @@ impl Follower {
 
         let (zone_unset, zone_due, me_unset, me_due, names_stale) = {
             let st = self.st();
-            (st.zone.is_none(), st.zone_due, st.me_id.is_none(), st.me_due, st.names_for.as_ref() != Some(&ids))
+            (st.zone.is_none(), st.zone_due, st.me_id.is_none(), st.me_due, st.names_for.as_ref() != Some(&ids) && now >= st.names_due)
         };
         if zone_unset && now >= zone_due {
             self.read_zone(client.as_ref(), now).await;
@@ -345,7 +361,7 @@ impl Follower {
             }
         }
         if names_stale {
-            self.read_names(client.as_ref(), &ids).await;
+            self.read_names(client.as_ref(), &ids, now).await;
         }
         let zone = self.zone();
         let day = zone.day_of(now);
@@ -354,7 +370,8 @@ impl Follower {
             let ov = &stored["plan_overrides"][id.as_str()];
             let override_plan = (ov.is_object() && s(ov, "day") == plan::iso_day(day)).then(|| s(ov, "plan"));
             let Some(tr) = self.track(id) else { continue };
-            if now >= tr.plan_due || tr.day != Some(day) || tr.override_plan != override_plan {
+            let changed = tr.day != Some(day) || tr.override_plan != override_plan;
+            if now >= tr.plan_due || (changed && tr.tried != Some((day, override_plan.clone()))) {
                 let r = self.check_plan(client.as_ref(), id, now, &zone, day, override_plan.clone()).await;
                 self.guard(id, now, true, r);
             }
@@ -368,26 +385,23 @@ impl Follower {
     }
 
     fn guard(&self, st: &str, ts: f64, plan_due: bool, result: Result<(), PcError>) {
-        match result {
-            Ok(()) => {
-                self.upd(st, |t| {
-                    t.error = None;
-                    t.reachable = true;
-                });
+        let failed = result.err().map(|exc| {
+            let wait = exc.retry_after.unwrap_or(if exc.kind == Kind::Auth { AUTH_RETRY_S } else { ERROR_RETRY_S });
+            (exc, wait)
+        });
+        let first = self.upd(st, |t| {
+            let text = failed.as_ref().map(|(exc, _)| (exc.operator_message().to_owned(), exc.kind == Kind::Network));
+            let slot = if plan_due { &mut t.plan_failed } else { &mut t.live_failed };
+            let first = text.is_some() && *slot != text;
+            *slot = text;
+            t.settle();
+            if let Some((_, wait)) = &failed {
+                if plan_due { t.plan_due = ts + wait } else { t.live_due = ts + wait }
             }
-            Err(exc) => {
-                let wait = exc.retry_after.unwrap_or(if exc.kind == Kind::Auth { AUTH_RETRY_S } else { ERROR_RETRY_S });
-                let text = exc.operator_message().to_owned();
-                let first = self.upd(st, |t| t.error.as_deref() != Some(text.as_str())).unwrap_or(false);
-                if first {
-                    tracing::warn!("Planning Center, service type {st}: {}", exc.detail());
-                }
-                self.upd(st, |t| {
-                    t.error = Some(text);
-                    t.reachable = exc.kind != Kind::Network;
-                    if plan_due { t.plan_due = ts + wait } else { t.live_due = ts + wait }
-                });
-            }
+            first
+        });
+        if let (Some(true), Some((exc, _))) = (first, &failed) {
+            tracing::warn!("Planning Center, service type {st}: {}", exc.detail());
         }
     }
 
@@ -411,19 +425,26 @@ impl Follower {
         }
     }
 
-    async fn read_names(&self, client: &dyn Services, ids: &[String]) {
+    async fn read_names(&self, client: &dyn Services, ids: &[String], ts: f64) {
         // Names are a nicety; the ids still work.
-        if let Ok(types) = client.call(Op::ServiceTypes).await {
-            let names = types.as_array().into_iter().flatten().map(|t| (s(t, "id"), s(t, "name"))).collect();
-            self.st().names = names;
-        }
-        self.st().names_for = Some(ids.to_vec());
+        let Ok(types) = client.call(Op::ServiceTypes).await else {
+            self.st().names_due = ts + ERROR_RETRY_S;
+            return;
+        };
+        let names = types.as_array().into_iter().flatten().map(|t| (s(t, "id"), s(t, "name"))).collect();
+        let mut st = self.st();
+        st.names = names;
+        st.names_for = Some(ids.to_vec());
+        st.dirty = true;
     }
 
     async fn check_plan(&self, client: &dyn Services, st: &str, now: f64, zone: &Zone, day: Date, override_plan: Option<String>) -> Result<(), PcError> {
         // Set first: a failure must not retry every tick.
         let fast = self.track(st).is_some_and(|t| t.fast);
-        self.upd(st, |t| t.plan_due = now + if fast { PLAN_CHECK_FAST_S } else { PLAN_CHECK_S });
+        self.upd(st, |t| {
+            t.plan_due = now + if fast { PLAN_CHECK_FAST_S } else { PLAN_CHECK_S };
+            t.tried = Some((day, override_plan.clone()));
+        });
         let midnight = zone.midnight(day);
         let after = (midnight - LOOKBACK_S) as i64;
         let plans = client.call(Op::PlansFrom { st: st.to_owned(), after }).await?;
@@ -464,6 +485,8 @@ impl Follower {
                 t.team_due = 0.0;
                 t.notes.clear();
                 t.fast = false;
+                t.live_failed = None;
+                t.settle();
             });
         }
         self.upd(st, |t| t.plan.clone_from(&chosen));
@@ -540,7 +563,12 @@ impl Follower {
         // Set first, as above.
         self.upd(st, |t| t.live_due = ts + if t.fast { FAST_S } else { SLOW_S });
         let pid = s(&plan, "id");
-        let live = client.call(Op::Live { st: st.to_owned(), plan: pid.clone() }).await?;
+        let answer = client.call(Op::Live { st: st.to_owned(), plan: pid.clone() }).await;
+        // A button pressed while this was on its way has answered with something newer.
+        if self.track(st).is_none_or(|t| t.moved != track.moved) {
+            return Ok(());
+        }
+        let live = answer?;
         self.upd(st, |t| {
             t.live = Some(live.clone());
             t.updated_at = Some(ts);
@@ -593,8 +621,9 @@ impl Follower {
         let found = self.upd(st, |t| {
             t.live = Some(live.clone());
             t.updated_at = Some(ts);
-            t.error = None;
-            t.reachable = true;
+            t.live_failed = None;
+            t.settle();
+            t.moved += 1;
             let cur = &live["current"];
             if let (true, Some(started), pt) = (cur.is_object(), f(cur, "live_start_at").filter(|v| *v != 0.0), s(cur, "plan_time")) {
                 if !pt.is_empty() {
@@ -625,7 +654,7 @@ impl Follower {
                     json!([t.st, t.plan, t.items, t.notes, t.team, t.needed, t.catalog, t.live, t.error, t.override_plan, t.plans.iter().map(|p| p["id"].clone()).collect::<Vec<_>>()])
                 })
                 .collect();
-            json!([st.me_id, rows]).to_string()
+            json!([st.me_id, st.names, rows]).to_string()
         };
         let changed = {
             let mut st = self.st();

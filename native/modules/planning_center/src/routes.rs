@@ -787,7 +787,7 @@ pub fn rundown_stream(c: &Ctx, query: &BTreeMap<String, String>, headers: &Heade
         return detail(400, "not a building");
     }
     let key = (st, want, building);
-    let mut shared = c.feed.rundowns.subscribe(key.clone(), |out| rundown_produce(out, c.clone(), key.clone()));
+    let mut shared = c.feed.rundowns.subscribe(key.clone(), |out| rundown_produce(out, c.clone(), key.clone(), c.feed.closing()));
     shared.borrow_and_update();
     // This screen's own first frame: it counts from the frame's `now`.
     let first = rundown_frame(c, &key);
@@ -818,7 +818,7 @@ fn rundown_frame(c: &Ctx, (st, want, building): &RundownKey) -> Framed {
 pub type RundownKey = (String, String, String);
 
 /// The one producer for the screens asking for the same rundown.
-async fn rundown_produce(out: watch::Sender<Option<Framed>>, c: Ctx, key: RundownKey) {
+async fn rundown_produce(out: watch::Sender<Option<Framed>>, c: Ctx, key: RundownKey, mut closing: watch::Receiver<u64>) {
     let (mut last, mut sent): (Option<Arc<str>>, tokio::time::Instant) = (None, tokio::time::Instant::now());
     loop {
         let next = rundown_frame(&c, &key);
@@ -828,6 +828,7 @@ async fn rundown_produce(out: watch::Sender<Option<Framed>>, c: Ctx, key: Rundow
         }
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs_f64(RUNDOWN_TICK_S)) => {}
+            _ = closing.changed() => break,
             () = c.host.shutdown.wait() => break,
         }
     }

@@ -7,6 +7,7 @@
   const $ = function (id) { return document.getElementById(id); };
   const el = relayUI.el;
   let picked = '';          // the item being looked at, or "" to follow LIVE
+  let type = '';            // the service type chosen, or "" to follow LIVE's
   let shown = '';           // what is drawn, so an unchanged answer does not move the page
   let busy = false;
 
@@ -25,7 +26,7 @@
     $('pcChartType').hidden = d.types.length < 2;
     options($('pcChartItem'), d.items.map(function (i) { return [i.id, (i.id === d.live ? 'Live: ' : '') + i.title]; }), d.item ? d.item.id : '');
     $('pcChartItem').hidden = !d.items.length;
-    $('pcChartLive').hidden = !(picked && d.live && picked !== d.live);
+    $('pcChartLive').hidden = !(type || (picked && d.live && picked !== d.live));
     const it = d.item;
     $('pcChartBox').hidden = !it;
     $('pcChartState').textContent = !d.plan ? 'There is no plan for today.'
@@ -58,7 +59,7 @@
     if (busy || (panel && panel.hidden) || document.hidden) return;
     busy = true;
     const q = new URLSearchParams();
-    if ($('pcChartType').value) q.set('type', $('pcChartType').value);
+    if (type) q.set('type', type);
     if (picked) q.set('item', picked);
     try {
       draw(await relayUI.api('GET', '/api/crew/planning-center/chart?' + q));
@@ -69,8 +70,8 @@
   }
 
   $('pcChartItem').addEventListener('change', function () { picked = $('pcChartItem').value; load(); });
-  $('pcChartType').addEventListener('change', function () { picked = ''; load(); });
-  $('pcChartLive').addEventListener('click', function () { picked = ''; load(); });
+  $('pcChartType').addEventListener('change', function () { type = $('pcChartType').value; picked = ''; load(); });
+  $('pcChartLive').addEventListener('click', function () { type = ''; picked = ''; load(); });
   document.addEventListener('crew:tab', function () { setTimeout(load, 0); });
   setInterval(load, 3000);
 })();
