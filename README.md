@@ -238,7 +238,10 @@ next to Relay's own meter. See the [user guide](docs/guide/src/57-sound.md).
 
 ### RF monitor
 
-Watches the wireless mic frequencies with an RTL-SDR and alerts when one drops out.
+Watches the wireless mic frequencies with an RTL-SDR and alerts when one drops out. A **Wireless mic levels** widget
+on Boards shows the roster live, read only, on a crew board or a screen. With the Crew app on, choose an **Audio
+position**: its people on today's plan are told about dropouts and unknown carriers, and **Check before service** puts
+each mic's pass or fail on that position's checklist.
 
 ### Intercom
 

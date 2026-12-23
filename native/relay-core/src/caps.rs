@@ -142,6 +142,32 @@ pub type NotifyFn = dyn Fn(String, Vec<i64>) -> BoxFuture<'static, Option<i64>> 
 
 pub struct CrewNotify(pub Box<NotifyFn>);
 
+/// `Arc<CrewPosition>` provided as `crew.position` while the crew module is on: who is serving a team or position today, and a checklist another
+/// module keeps for one. The RF monitor writes its pre-service check there and pages the audio position (#365).
+pub const CREW_POSITION: &str = "crew.position";
+
+pub type PositionMembersFn = dyn Fn(String, String) -> BoxFuture<'static, Vec<i64>> + Send + Sync;
+pub type PositionCheckFn = dyn Fn(PositionCheck) -> BoxFuture<'static, bool> + Send + Sync;
+
+/// A checklist a module writes for one position: one per `source`, replaced by the next write. An item that passed is ticked for the people in the
+/// position, one that failed is left open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PositionCheck {
+    pub source: String,
+    pub title: String,
+    pub position_ref: String,
+    pub position: String,
+    /// `(text, passed)`.
+    pub items: Vec<(String, bool)>,
+}
+
+pub struct CrewPosition {
+    /// The account ids of the people on today's plan in `(position_ref, position name)`.
+    pub members: Box<PositionMembersFn>,
+    /// Whether the checklist was written.
+    pub check: Box<PositionCheckFn>,
+}
+
 /// `Arc<WirelessReadings>` provided as `wireless_mics.readings` while Wireless mics is on: every receiver channel and manual mic as it is now,
 /// `[{"name", "present", "online", "rf_dbm", "battery"}]` (`present`: its transmitter is on and heard; `rf_dbm` and `battery` are null when not
 /// known). The RF monitor compares its SDR readings with them (#365).

@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use relay_core::caps::{AlertButtons, AlertButtonsCap, WirelessReadings, ALERT_BUTTONS, WIRELESS_READINGS};
+use relay_core::caps::{AlertButtons, AlertButtonsCap, CrewNotify, CrewPosition, PositionCheck, WirelessReadings, ALERT_BUTTONS, CREW_NOTIFY, CREW_POSITION, WIRELESS_READINGS};
 use relay_core::store::PlainStore;
 use relay_core::{Config, Host, Module, Shutdown};
 use relay_module_rf_monitor::reader::{Device, Opener, Radio};
 use relay_module_rf_monitor::service::Service;
 use relay_module_rf_monitor::store::Store;
-use relay_module_rf_monitor::RfMonitor;
+use relay_module_rf_monitor::{widgets, RfMonitor};
 use relay_rf::rtltcp::Tunable;
 use relay_rf::{dsp, IqSource};
 use serde_json::{json, Value};
@@ -322,6 +322,53 @@ async fn the_pre_service_check_says_which_mics_have_a_carrier() {
     assert_eq!(results[1]["ok"], false);
     assert!(results[1]["detail"].as_str().unwrap().contains("No carrier"));
     assert_eq!(service.view()["preflight"]["at"], report["at"], "kept for the page");
+    service.stop().await;
+}
+
+/// #1133 and #1134: the board widget reads the roster; with Crew on, the check is written for the audio position and its people are paged, and
+/// with Crew off neither happens.
+#[tokio::test]
+async fn the_audio_position_gets_the_check_and_the_pages_and_boards_get_the_levels() {
+    let rig = rig(&json!({"audio": {"ref": "team:pco:12", "name": ""}, "notify": [4]}), true);
+    let service = Arc::clone(rig.service());
+    service.start();
+    rig.air.lock().unwrap().retain(|(hz, _)| *hz < 520e6); // the choir mic is off
+    until("the pastor", || mic(&service.view(), "m1")["status"] == "on").await;
+    assert_eq!(service.preflight().await.unwrap()["checklist"], false, "Crew is off");
+
+    let items = [json!({"id": "w1", "type": widgets::WIDGET})];
+    let lines = widgets::data(&items, &service.meters())["w1"]["lines"].clone();
+    assert!(lines[0].as_str().unwrap().starts_with("Pastor") && lines[0].as_str().unwrap().ends_with("on air"), "{lines}");
+    assert!(lines[1].as_str().unwrap().ends_with("off"), "{lines}");
+
+    let written: Arc<Mutex<Vec<PositionCheck>>> = Arc::default();
+    let told: Arc<Mutex<Vec<Vec<i64>>>> = Arc::default();
+    let (w, t) = (Arc::clone(&written), Arc::clone(&told));
+    rig.host.provide(
+        "crew",
+        CREW_POSITION,
+        Arc::new(CrewPosition {
+            members: Box::new(|reference, _| Box::pin(async move { if reference == "team:pco:12" { vec![7, 4] } else { Vec::new() } })),
+            check: Box::new(move |c| {
+                w.lock().unwrap().push(c);
+                Box::pin(async { true })
+            }),
+        }),
+    );
+    rig.host.provide(
+        "crew",
+        CREW_NOTIFY,
+        Arc::new(CrewNotify(Box::new(move |_, ids| {
+            t.lock().unwrap().push(ids);
+            Box::pin(async { Some(1) })
+        }))),
+    );
+    assert_eq!(service.preflight().await.unwrap()["checklist"], true);
+    let check = written.lock().unwrap()[0].clone();
+    assert_eq!(check.position_ref, "team:pco:12");
+    assert_eq!(check.items, [("Pastor: pass".to_owned(), true), ("Choir: FAIL, no carrier".to_owned(), false)]);
+    until("the page", || !told.lock().unwrap().is_empty()).await;
+    assert_eq!(told.lock().unwrap()[0], [4, 7], "the chosen account and the position, once each");
     service.stop().await;
 }
 

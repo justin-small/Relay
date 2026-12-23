@@ -14,11 +14,12 @@ pub mod service;
 pub mod settings;
 pub mod store;
 pub mod watch;
+pub mod widgets;
 
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use relay_core::caps::GearFeed;
+use relay_core::caps::{BoardWidgets, GearFeed, BOARD_WIDGETS};
 use relay_core::commands::{self, Command};
 use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, Host, Manifest, Module, Permission};
@@ -141,6 +142,12 @@ impl Module for RfMonitor {
             if let Some(service) = self.service.get() {
                 let feed = Arc::clone(service);
                 host.provide(MANIFEST.id, "gear.rf_monitor", Arc::new(GearFeed(Box::new(move || Some(feed.gear())))));
+                let board = Arc::clone(service);
+                host.provide(
+                    MANIFEST.id,
+                    &format!("{BOARD_WIDGETS}{}", MANIFEST.id),
+                    Arc::new(BoardWidgets { definitions: Box::new(widgets::definitions), data: Box::new(move |items: &[Value]| widgets::data(items, &board.meters())) }),
+                );
                 service.start();
             }
             Ok(())
