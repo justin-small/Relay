@@ -155,6 +155,31 @@ fn opposite_channels_read_minus_one_and_cancel_in_the_mono_mix() {
 }
 
 #[test]
+fn a_side_that_drops_out_does_not_leave_the_pair_out_of_step() {
+    // Two devices playing the same thing: a tone that rises, so samples from different moments do not match.
+    let sweep = || -> Signal {
+        Box::new(|n, f| {
+            let t = n as f64 / 48_000.0;
+            f[0] = 0.5 * (TAU * (200.0 * t + 25.0 * t * t)).sin() as f32;
+        })
+    };
+    let fake = FakeBackend::new();
+    fake.add_input("l", DeviceSpec::new(1, 48_000, 480), sweep());
+    fake.add_input("r", DeviceSpec::new(1, 48_000, 480), sweep());
+    let eng = Arc::new(Engine::new(Arc::clone(&fake) as _));
+    eng.apply(&Config { enabled: true, lanes: vec![device_lane(1, "l", ChannelSel::Index(0)), device_lane(2, "r", ChannelSel::Index(0))], ..Default::default() }).unwrap();
+    let hub = ProbeHub::manual(eng);
+    let id = hub.open(ProbeSpec::Loudness { left: 1, right: 2, silence_dbfs: -50.0 }).unwrap();
+    let t = run(&fake, &hub, 0.0, 3.0);
+    within("correlation before", loud(&hub, id).correlation.unwrap(), 1.0, 0.01);
+    fake.stall_input("r", true);
+    let t = run(&fake, &hub, t, 5.0);
+    fake.stall_input("r", false);
+    run(&fake, &hub, t, 5.0);
+    within("correlation after", loud(&hub, id).correlation.unwrap(), 1.0, 0.05);
+}
+
+#[test]
 fn a_row_a_second_says_whether_there_was_sound() {
     let amp = 10f32.powf(-23.0 / 20.0);
     let (fake, eng) = rig2(sine_lr(997.0, amp, amp));

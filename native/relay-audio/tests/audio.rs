@@ -513,6 +513,53 @@ async fn a_meter_reads_its_lane_and_calibrates_against_a_reference() {
 }
 
 #[tokio::test]
+async fn a_meter_moved_to_another_lane_is_no_longer_calibrated() {
+    let w = world().await;
+    let meters = Metering::new(std::sync::Arc::clone(&w.bus), std::sync::Arc::clone(&w.store) as _);
+    let save = |lane: i64, extra: Value| {
+        let mut m = json!({"id": "m1", "name": "Room", "lane": lane});
+        m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let meters = std::sync::Arc::clone(&meters);
+        async move { meters.save(&json!({"meters": [m]})).await["config"]["meters"][0]["calibrated"].clone() }
+    };
+    save(1, json!({})).await;
+    meters.save_calibration("m1", 110.0);
+    // The page sends a whole number for 110.0, which is not a new calibration.
+    assert_eq!(save(1, json!({"calibration_db": 110})).await, true);
+    assert_eq!(save(2, json!({"calibration_db": 110})).await, false);
+    assert_eq!(save(2, json!({"calibration_db": 110})).await, false);
+    assert_eq!(save(3, json!({"calibration_db": 101.5})).await, true, "a figure typed for the new input counts");
+    meters.stop();
+    w.bus.close();
+}
+
+#[tokio::test]
+async fn changes_to_one_destination_at_the_same_time_all_stay() {
+    let w = world().await;
+    let mut found: Vec<Value> = (1..=12).map(|n| report(&format!("s{n}"), "audio", "source", &format!("Src {n}"), n)).collect();
+    found.push(report("d", "audio", "destination", "Mix", 1));
+    w.channels.sync("x", &found, None, "").await.unwrap();
+    let mix = json!(w.channels.listing("").await.unwrap().iter().find(|c| c.shown == "Mix").unwrap().reference());
+    let sources: Vec<Value> = w.channels.listing("").await.unwrap().iter().filter(|c| c.shown != "Mix").map(|c| json!(c.reference())).collect();
+    let add = |source: Value| {
+        let (routing, mix) = (std::sync::Arc::clone(&w.routing), mix.clone());
+        tokio::spawn(async move { routing.set(&mix, &source, &Value::Null, false).await.map(|_| ()) })
+    };
+    for t in sources.iter().cloned().map(add).collect::<Vec<_>>() {
+        t.await.unwrap().unwrap();
+    }
+    assert_eq!(w.routing.wanted(&mix).await.unwrap().len(), 12);
+    let take = |source: Value| {
+        let (routing, mix) = (std::sync::Arc::clone(&w.routing), mix.clone());
+        tokio::spawn(async move { routing.clear(&mix, &source, false).await.map(|_| ()) })
+    };
+    for t in sources.into_iter().map(take).collect::<Vec<_>>() {
+        t.await.unwrap().unwrap();
+    }
+    assert!(w.routing.wanted(&mix).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn other_tools_readings_go_stale_and_junk_is_dropped() {
     let w = world().await;
     let meters = Metering::new(std::sync::Arc::clone(&w.bus), std::sync::Arc::clone(&w.store) as _);

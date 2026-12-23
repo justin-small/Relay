@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 const READ_FRAMES: usize = 24_000;
 /// A loudness probe whose two lanes drift apart (one unpatched) keeps at most this much of the one that runs ahead.
 const MAX_PENDING: usize = 4 * LANE_RATE as usize;
+/// A side that delivers nothing while the other delivers more than this has stopped, not just fallen between two blocks.
+const MAX_GAP: usize = LANE_RATE as usize / 10;
 const ROUND: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +52,8 @@ pub struct ProbeStatus {
 
 enum Kind {
     Spl(Box<SplAnalyzer>),
-    Loudness { meter: Box<LoudnessMeter>, left: Vec<f32>, right: Vec<f32> },
+    /// `starved` is, for each side, what the other has delivered since this one last did.
+    Loudness { meter: Box<LoudnessMeter>, left: Vec<f32>, right: Vec<f32>, starved: [usize; 2] },
 }
 
 struct Probe {
@@ -107,9 +110,22 @@ impl Inner {
                         a.feed(s);
                     }
                 }
-                Kind::Loudness { meter, left, right } => {
-                    left.extend_from_slice(&got[0]);
-                    right.extend_from_slice(&got[1]);
+                Kind::Loudness { meter, left, right, starved } => {
+                    let [l, r] = got.as_slice() else { continue };
+                    let stopped = |s: &[usize; 2]| s.iter().any(|&n| n > MAX_GAP);
+                    let was_stopped = stopped(starved);
+                    for (n, (mine, other)) in starved.iter_mut().zip([(l, r), (r, l)]) {
+                        *n = if mine.is_empty() { n.saturating_add(other.len()) } else { 0 };
+                    }
+                    if was_stopped || stopped(starved) {
+                        // What one side heard alone has no partner. The round a side returns in goes too, as it may
+                        // have come back part way through it.
+                        left.clear();
+                        right.clear();
+                    } else {
+                        left.extend_from_slice(l);
+                        right.extend_from_slice(r);
+                    }
                     let n = left.len().min(right.len());
                     if n > 0 {
                         meter.feed(&left[..n], &right[..n]);
@@ -168,7 +184,7 @@ impl ProbeHub {
             ProbeSpec::Spl { lane, calibration_db } => (vec![lane], Kind::Spl(Box::new(SplAnalyzer::new(calibration_db)))),
             ProbeSpec::Loudness { left, right, silence_dbfs } => (
                 vec![left, right],
-                Kind::Loudness { meter: Box::new(LoudnessMeter::new(silence_dbfs)), left: Vec::new(), right: Vec::new() },
+                Kind::Loudness { meter: Box::new(LoudnessMeter::new(silence_dbfs)), left: Vec::new(), right: Vec::new(), starved: [0; 2] },
             ),
         };
         let mut taps = Vec::with_capacity(lanes.len());
