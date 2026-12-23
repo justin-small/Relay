@@ -24,7 +24,7 @@ use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_intercom_remote::bridge::{backoff, mic_name, track_name, State};
 use relay_module_intercom_remote::cloud::{Realtime, TURN_REUSE};
 use relay_module_intercom_remote::media::{ice_config, watch_publisher, Media};
-use relay_module_intercom_remote::mixbus::{MixBus, FRAME, LANES};
+use relay_module_intercom_remote::mixbus::{Mix, MixBus, FRAME, LANES, MAX_PHONES};
 use relay_module_intercom_remote::{routes, IntercomRemote};
 use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
@@ -202,6 +202,21 @@ impl Media for Audio {
     }
     fn untalk(&self, channel: i64, device: i64) -> BoxFuture<'_, ()> {
         Box::pin(async move { note(&self.0.calls, format!("untalk {channel} {device}")) })
+    }
+    fn listen_phone<'a>(&'a self, conn: u64, device: i64, channels: &'a [i64], name: &'a str) -> BoxFuture<'a, Result<bool, CloudFailure>> {
+        Box::pin(async move {
+            let room = self.0.mix.open_phone(conn, device, channels);
+            if room {
+                note(&self.0.calls, format!("listen_phone {device} {name}"));
+            }
+            Ok(room)
+        })
+    }
+    fn unlisten_phone(&self, conn: u64) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.0.mix.close_phone(conn);
+            note(&self.0.calls, format!("unlisten_phone {conn}"));
+        })
     }
     fn mix(&self) -> Option<Arc<MixBus>> {
         Some(Arc::clone(&self.0.mix))
@@ -619,15 +634,121 @@ async fn taking_remote_access_away_signs_the_phones_out() {
     assert_eq!(cut["cut"], 0);
 }
 
-/// A phone hearing channels 1 and 2 and talking on 1, and its Cloudflare session.
+/// A phone hearing channels 1 and 2 by their own tracks and talking on 1, and its Cloudflare session: it pulled before it offered its microphone.
 async fn on_air(r: &Rig) -> (Phone, String) {
     let phone = r.phone().await;
     let cf = r.say(phone, json!({"type": "cf.open"})).await["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(r.say(phone, json!({"type": "cf.pull"})).await["type"], "cf.pulled");
     r.say(phone, json!({"type": "cf.push", "sessionDescription": {"type": "offer", "sdp": "v=0"}, "mid": "0"})).await;
     r.say(phone, json!({"type": "cf.connected"})).await;
-    assert_eq!(r.say(phone, json!({"type": "cf.pull"})).await["type"], "cf.pulled");
     eventually("talking", || count(&r.media.calls, "talk 1 ") == 1).await;
     (phone, cf)
+}
+
+/// Connect audio as the page and the app do: the microphone first, then what it pulls. Returns the tracks it was told to pull.
+async fn connect_talker(r: &Rig, phone: Phone) -> Value {
+    r.say(phone, json!({"type": "cf.open"})).await;
+    r.say(phone, json!({"type": "cf.push", "sessionDescription": {"type": "offer", "sdp": "v=0"}, "mid": "0"})).await;
+    r.say(phone, json!({"type": "cf.connected"})).await;
+    let pulled = r.say(phone, json!({"type": "cf.pull"})).await;
+    assert_eq!((pulled["type"].clone(), pulled["channels"].clone()), (json!("cf.pulled"), json!([1, 2])), "{pulled}");
+    let bodies = r.cloud.bodies.lock().unwrap();
+    bodies.iter().rev().find(|(_, body)| body["tracks"][0]["location"] == "remote").unwrap().1["tracks"].clone()
+}
+
+#[tokio::test]
+async fn a_talking_phone_pulls_one_return_of_its_own_in_place_of_the_channels() {
+    let r = rig().await;
+    let phone = r.phone().await;
+    assert_eq!(connect_talker(&r, phone).await, json!([{"location": "remote", "trackName": "ph1", "sessionId": "mixes"}]));
+    assert!(has(&r.media.calls, &format!("listen_phone {} ph1", phone.device)));
+    assert!(has(&r.media.calls, "listen 1 ch1") && has(&r.media.calls, "listen 2 ch2"), "the channels' mixes feed it, and listeners still have them");
+
+    // One channel taken away: the same track carries the other, so nothing is closed on the phone's session.
+    r.config.lock().unwrap().retain(|c| c["id"] != 2);
+    r.hooks().changed(phone);
+    eventually("channel 2 is let go", || has(&r.media.calls, "unlisten 2")).await;
+    assert!(closed_tracks(&r).is_empty());
+    assert_eq!(count(&r.media.calls, "unlisten_phone"), 0);
+    // The last one too.
+    r.config.lock().unwrap().clear();
+    r.hooks().changed(phone);
+    eventually("its return stops", || has(&r.media.calls, "unlisten_phone 1") && has(&r.media.calls, "unlisten 1")).await;
+    assert_eq!(closed_tracks(&r), [json!({"tracks": [{"mid": "m-ph1"}], "force": true})]);
+    assert_eq!(count(&r.intercom, "hang_up"), 0);
+}
+
+#[tokio::test]
+async fn a_talking_phone_that_leaves_gives_its_return_back() {
+    let r = rig().await;
+    let phone = r.phone().await;
+    connect_talker(&r, phone).await;
+    r.hooks().closed(phone, "gone");
+    eventually("freed", || has(&r.media.calls, "unlisten_phone 1") && has(&r.media.calls, "unlisten 1") && has(&r.media.calls, "unlisten 2")).await;
+    assert_eq!(closed_tracks(&r)[0]["tracks"], json!([{"mid": "m-ph1"}]));
+}
+
+#[tokio::test]
+async fn a_talker_past_the_limit_still_hears_the_channels() {
+    let r = rig().await;
+    let phone = r.phone().await;
+    for conn in 100..100 + MAX_PHONES as u64 {
+        assert!(r.media.mix.open_phone(conn, 1000, &[1]));
+    }
+    let tracks = connect_talker(&r, phone).await;
+    assert_eq!((tracks[0]["trackName"].clone(), tracks[1]["trackName"].clone()), (json!("ch1"), json!("ch2")));
+    assert_eq!(count(&r.media.calls, "listen_phone"), 0);
+}
+
+#[tokio::test]
+async fn a_phones_return_leaves_out_only_its_own_microphone() {
+    let mix = MixBus::default();
+    mix.open_channel(1);
+    mix.open_channel(2);
+    assert!(mix.add_track(1, "1/ann/t") && mix.add_track(1, "1/bea/t") && mix.add_track(2, "2/cat/t"));
+    let tracks = [("1/ann/t", 1000), ("1/bea/t", 2000), ("2/cat/t", 4000)];
+    assert!(mix.open_phone(1, 10, &[1]), "made before the microphone is published");
+    mix.set_own(10, "ann");
+    assert!(mix.open_phone(2, 20, &[1, 2]));
+    mix.set_own(20, "bea");
+    assert!(hears(&mix, &mut Mix::phone(1), &tracks, 2000).await, "ann hears bea, not herself, nor a channel she does not hear");
+    assert!(hears(&mix, &mut Mix::phone(2), &tracks, 5000).await, "bea hears ann and cat");
+    assert!(settles(&mix, 1, &tracks, 3000).await, "the channel's mix still has everyone");
+
+    // A microphone that joins another channel later is left out there too.
+    assert!(mix.add_track(2, "2/ann/u"));
+    let more = [tracks[0], tracks[1], tracks[2], ("2/ann/u", 8000)];
+    assert!(mix.open_phone(1, 10, &[1, 2]));
+    assert!(hears(&mix, &mut Mix::phone(1), &more, 6000).await, "bea and cat");
+
+    mix.forget_own(10);
+    assert!(hears(&mix, &mut Mix::phone(2), &tracks, 4000).await, "ann's tracks went with her microphone: only cat is left for bea");
+    assert!(settles(&mix, 1, &tracks, 2000).await);
+    mix.close_phone(1);
+    mix.close_phone(2);
+    assert_eq!(mix.status().outputs.len(), 2, "only the channels' are left");
+    mix.close();
+}
+
+#[tokio::test]
+async fn returns_are_bounded_and_the_engine_can_wire_them_all() {
+    let mix = MixBus::default();
+    mix.open_channel(1);
+    assert!(mix.add_track(1, "1/a/t"));
+    for conn in 0..MAX_PHONES as u64 {
+        assert!(mix.open_phone(conn, 100, &[1]));
+    }
+    assert!(!mix.open_phone(99, 100, &[1]), "no more");
+    assert!(mix.open_phone(0, 100, &[1]), "one that has a return may change it");
+    let status = mix.status();
+    assert_eq!(status.outputs.len(), MAX_PHONES + 1);
+    assert!(status.outputs.iter().all(|o| o.error.is_none()), "one lane reaches every output");
+    for conn in [0, MAX_PHONES as u64 - 1] {
+        assert!(hears(&mix, &mut Mix::phone(conn), &[("1/a/t", 1000)], 1000).await);
+    }
+    mix.close_phone(0);
+    assert!(mix.open_phone(99, 100, &[1]), "room again");
+    mix.close();
 }
 
 fn closed_tracks(r: &Rig) -> Vec<Value> {
@@ -801,11 +922,16 @@ async fn saved_feeds_are_checked_and_carried_only_on_channels_being_heard() {
 
 /// Pull 20 ms after pushing each track once, as a caller's clock does, until the mix reads `want`.
 async fn settles(mix: &MixBus, channel: i64, tracks: &[(&str, i16)], want: i32) -> bool {
+    hears(mix, &mut Mix::new(channel), tracks, want).await
+}
+
+/// [`settles`], for any output.
+async fn hears(mix: &MixBus, out: &mut Mix, tracks: &[(&str, i16)], want: i32) -> bool {
     for _ in 0..250 {
         for (key, level) in tracks {
             mix.push(key, &[*level; FRAME]);
         }
-        let got = i32::from(*mix.pull(channel).last().unwrap());
+        let got = i32::from(*mix.pull_into(out).last().unwrap());
         if (got - want).abs() <= 3 {
             return true;
         }

@@ -3,8 +3,8 @@
 //! Listening: for each channel a remote phone hears, a hidden participant joins the channel's room (subscribe only, under an identity the talk arbiter
 //! ignores), hands every audio track in it to the mixer, and the mix goes to Cloudflare as the track `ch<id>`, which phones pull. Talking: a remote
 //! phone's microphone is pulled from the phone's Cloudflare session and published into the room under that phone's own identity, so the arbiter arms,
-//! unmutes and mutes it exactly as for a local phone. One mix per channel means a remote talker also hears themselves a little (a return per talker is
-//! #614).
+//! unmutes and mutes it exactly as for a local phone. A remote talker would hear themselves in the channel mixes, so it pulls a track of its own instead,
+//! `ph<conn>`: the channels it hears without its microphone (#1141).
 //!
 //! Two Cloudflare connections: the mixes go out on one, where the bridge makes every offer, and the microphones come in on the other, where Cloudflare
 //! makes every offer. On one connection the bridge's offers renumber its Opus payload type while Cloudflare forwards a phone's microphone as the phone
@@ -67,6 +67,9 @@ pub trait Media: Send + Sync + 'static {
     fn unlisten(&self, channel: i64) -> BoxFuture<'_, ()>;
     fn talk<'a>(&'a self, channel: i64, user: i64, device: i64, cf_session: &'a str, name: &'a str) -> BoxFuture<'a, Result<(), CloudFailure>>;
     fn untalk(&self, channel: i64, device: i64) -> BoxFuture<'_, ()>;
+    /// Push the talking phone's own return as `name`. `false` when no more phones can have one.
+    fn listen_phone<'a>(&'a self, conn: u64, device: i64, channels: &'a [i64], name: &'a str) -> BoxFuture<'a, Result<bool, CloudFailure>>;
+    fn unlisten_phone(&self, conn: u64) -> BoxFuture<'_, ()>;
     /// The mixer, once there is one.
     fn mix(&self) -> Option<Arc<MixBus>>;
 }
@@ -178,6 +181,12 @@ struct Listen {
     mid: String,
 }
 
+/// A talking phone's own return, as pushed to Cloudflare.
+struct Own {
+    feeder: JoinHandle<()>,
+    mid: String,
+}
+
 /// One remote phone's microphone, pulled from Cloudflare and fanned out to every room it may talk in.
 struct Mic {
     mid: String,
@@ -223,7 +232,9 @@ pub struct LiveMedia {
     out: Link,
     into: Link,
     listens: Mutex<HashMap<i64, Listen>>,
-    /// Mixes being started, not yet in `listens`.
+    /// Talking phones' returns, by connection. The mixer bounds how many.
+    phones: Mutex<HashMap<u64, Own>>,
+    /// Mixes being started, not yet in `listens` or `phones`.
     starting: AtomicUsize,
     /// A lock for each phone: starting one's microphone takes seconds, and the others do not wait for it.
     mics: Mutex<HashMap<i64, Slot>>,
@@ -245,6 +256,7 @@ impl LiveMedia {
             out: Link::default(),
             into: Link::default(),
             listens: Mutex::default(),
+            phones: Mutex::default(),
             starting: AtomicUsize::new(0),
             mics: Mutex::default(),
             held: AtomicUsize::new(0),
@@ -316,8 +328,8 @@ impl LiveMedia {
         Ok(Listen { room: Arc::new(room), gone, events, feeder, mid: String::new() })
     }
 
-    /// Offer the channel's mix on the bridge's outgoing session, and keep it fed. Returns its mid.
-    async fn push_mix(&self, channel: i64, name: &str) -> Result<(String, JoinHandle<()>), CloudFailure> {
+    /// Offer a mix on the bridge's outgoing session, and keep it fed. Returns its mid.
+    async fn push_mix(&self, mut buffers: Mix, name: &str) -> Result<(String, JoinHandle<()>), CloudFailure> {
         let mut conn = self.out.conn.lock().await;
         let (pc, session) = self.out.ensure(&self.factory, &self.realtime, &mut conn).await?;
         let feed = source();
@@ -328,7 +340,6 @@ impl LiveMedia {
         let mix = self.mixer();
         let feeder = tokio::spawn(async move {
             let mut every = tokio::time::interval(Duration::from_millis(20));
-            let mut buffers = Mix::new(channel);
             loop {
                 every.tick().await;
                 let samples = mix.pull_into(&mut buffers);
@@ -387,7 +398,23 @@ impl LiveMedia {
         }
         entry.room.close().await.ok();
         self.out.close_track(&self.realtime, &entry.mid).await;
-        self.out.reset(&self.realtime, || lock(&self.listens).is_empty() && self.starting.load(Ordering::SeqCst) == 0).await;
+        self.reset_out().await;
+    }
+
+    async fn stop_phone(&self, conn: u64) {
+        let Some(own) = lock(&self.phones).remove(&conn) else { return };
+        own.feeder.abort();
+        if let Some(mix) = lock(&self.mix).clone() {
+            mix.close_phone(conn);
+        }
+        self.out.close_track(&self.realtime, &own.mid).await;
+        self.reset_out().await;
+    }
+
+    /// With no mix left to send, the outgoing connection goes back.
+    async fn reset_out(&self) {
+        let idle = || lock(&self.listens).is_empty() && lock(&self.phones).is_empty() && self.starting.load(Ordering::SeqCst) == 0;
+        self.out.reset(&self.realtime, idle).await;
     }
 
     /// Pull another session's track into the bridge's incoming session. Returns its mid and the track.
@@ -425,6 +452,8 @@ impl LiveMedia {
         let joined = intercom.0.talker(channel, user, device).await.map_err(|e| broke(&e))?;
         let connected = tokio::time::timeout(JOIN_WAIT, Room::connect(&joined.url, &joined.token, RoomOptions::default())).await;
         let Ok(Ok((room, events))) = connected else { return Err(broke("a talker could not join a room")) };
+        // Before anything is published, so that the phone's own return never carries it.
+        self.mixer().set_own(device, room.local_participant().identity().as_str());
         let feed = source();
         let local = LocalAudioTrack::create_audio_track(name, RtcAudioSource::Native(feed.clone()));
         // Publishing is off at join until the arbiter arms this participant. Asked before that, LiveKit leaves the request hanging for about 10 s.
@@ -453,7 +482,7 @@ impl LiveMedia {
         Arc::clone(all.entry(device).or_default())
     }
 
-    async fn stop_mic(&self, slot: &mut Option<Mic>) {
+    async fn stop_mic(&self, device: i64, slot: &mut Option<Mic>) {
         let Some(mic) = slot.take() else { return };
         if let Some(pump) = mic.pump {
             pump.abort();
@@ -461,6 +490,9 @@ impl LiveMedia {
         lock(&mic.sources).clear();
         for publisher in mic.rooms.into_values() {
             publisher.close().await;
+        }
+        if let Some(mix) = lock(&self.mix).clone() {
+            mix.forget_own(device);
         }
         self.into.close_track(&self.realtime, &mic.mid).await;
         self.give_back_mic().await;
@@ -502,9 +534,13 @@ impl Media for LiveMedia {
             for channel in channels {
                 self.stop_listen(channel).await;
             }
-            let slots: Vec<Slot> = lock(&self.mics).values().cloned().collect();
-            for slot in slots {
-                self.stop_mic(&mut *slot.lock().await).await;
+            let conns: Vec<u64> = lock(&self.phones).keys().copied().collect();
+            for conn in conns {
+                self.stop_phone(conn).await;
+            }
+            let slots: Vec<(i64, Slot)> = lock(&self.mics).iter().map(|(device, slot)| (*device, Arc::clone(slot))).collect();
+            for (device, slot) in slots {
+                self.stop_mic(device, &mut *slot.lock().await).await;
             }
             self.out.reset(&self.realtime, || true).await;
             self.into.reset(&self.realtime, || true).await;
@@ -533,7 +569,7 @@ impl Media for LiveMedia {
             }
             let mut entry = self.hear(channel).await?;
             self.starting.fetch_add(1, Ordering::SeqCst);
-            let pushed = self.push_mix(channel, name).await.map(|(mid, feeder)| {
+            let pushed = self.push_mix(Mix::new(channel), name).await.map(|(mid, feeder)| {
                 entry.mid = mid;
                 entry.feeder = feeder;
             });
@@ -572,7 +608,7 @@ impl Media for LiveMedia {
                 Err(e) => {
                     // A microphone that is in no room is not kept: Cloudflare would go on sending it.
                     if slot.as_ref().is_some_and(|m| m.rooms.is_empty()) {
-                        self.stop_mic(&mut slot).await;
+                        self.stop_mic(device, &mut slot).await;
                     }
                     return Err(e);
                 }
@@ -597,9 +633,32 @@ impl Media for LiveMedia {
                 publisher.close().await;
             }
             if mic.rooms.is_empty() {
-                self.stop_mic(&mut slot).await;
+                self.stop_mic(device, &mut slot).await;
             }
         })
+    }
+
+    fn listen_phone<'a>(&'a self, conn: u64, device: i64, channels: &'a [i64], name: &'a str) -> BoxFuture<'a, Result<bool, CloudFailure>> {
+        Box::pin(async move {
+            let mix = self.mixer();
+            if !mix.open_phone(conn, device, channels) {
+                return Ok(false);
+            }
+            self.starting.fetch_add(1, Ordering::SeqCst);
+            let pushed = self.push_mix(Mix::phone(conn), name).await.map(|(mid, feeder)| {
+                lock(&self.phones).insert(conn, Own { feeder, mid });
+            });
+            self.starting.fetch_sub(1, Ordering::SeqCst);
+            if pushed.is_err() {
+                mix.close_phone(conn);
+                self.reset_out().await;
+            }
+            pushed.map(|()| true)
+        })
+    }
+
+    fn unlisten_phone(&self, conn: u64) -> BoxFuture<'_, ()> {
+        Box::pin(self.stop_phone(conn))
     }
 
     fn mix(&self) -> Option<Arc<MixBus>> {
