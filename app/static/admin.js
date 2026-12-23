@@ -2451,15 +2451,55 @@
     read.className = 'meterread' + (dropped ? ' clipped' : '');
   }
 
+  // The audio part of the last full status: a meter frame carries only what moves.
+  let lastAudio = {};
+
+  function paintAudioState(a) {
+    $('audioDot').className = 'dot ' + (a.error ? 'err' : a.running ? (a.speaking ? 'ok' : 'warn') : '');
+    $('audioState').textContent = a.reconnecting
+      ? 'Waiting for input'
+      : a.error
+      ? 'Error'
+      : a.running
+        ? (a.speaking ? 'Speaking' : 'Signal quiet') + ' · ' + a.native_rate + ' Hz → ' + a.target_rate + ' Hz'
+        : 'Idle';
+  }
+
+  // Names and errors can carry a provider's own words, so every cell is set as text.
+  function paintSessions(sessions) {
+    const tb = $('sessions'), td = relayUI.el;
+    tb.textContent = '';
+    if (!sessions.length) {
+      const none = td('td', 'muted', 'Not started.');
+      none.colSpan = 6;
+      tb.appendChild(td('tr', '', none));
+      return;
+    }
+    sessions.forEach(function (s) {
+      const dropped = s.dropped_audio || 0;
+      const state = td('td', stateClass(s.state), s.state);
+      if (s.error) state.append(' ', td('span', 'muted mono', s.error.slice(0, 90)));
+      tb.appendChild(td('tr', '',
+        td('td', '', s.name), state,
+        td('td', 'muted', ago(s.last_delta_ts)),
+        td('td', 'muted', String(s.reconnects)),
+        td('td', dropped ? 'err' : 'muted', String(dropped)),
+        td('td', 'muted', s.cost_usd == null ? '' : '$' + s.cost_usd.toFixed(2))));
+    });
+  }
+
   // The 1 Hz tick sends a small meter frame; full status arrives only on a real
-  // change. Update the live bits in place and leave the table to full status.
+  // change. Update the live bits in place.
   function applyMeter(st) {
     $('masterDot').className = 'dot ' + (st.running ? 'ok' : '');
     paintPill(st.running);
     $('masterState').textContent = masterText(st.running);
     $('startBtn').disabled = st.running && !st.captions_down;
     $('stopBtn').disabled = !st.running;
-    if (st.running && !st.lost) $('audioDot').className = 'dot ' + (st.speaking ? 'ok' : 'warn');
+    if (lastAudio.running || lastAudio.reconnecting) {
+      paintAudioState(Object.assign({}, lastAudio, { speaking: st.speaking, reconnecting: st.lost }));
+    }
+    if (st.sessions) paintSessions(st.sessions);
     paintMeter(st);
   }
 
@@ -2483,14 +2523,8 @@
     $('viewerCount').textContent = st.viewers + (st.viewers === 1 ? ' connection' : ' connections');
 
     const a = st.audio || {};
-    $('audioDot').className = 'dot ' + (a.error ? 'err' : a.running ? (a.speaking ? 'ok' : 'warn') : '');
-    $('audioState').textContent = a.reconnecting
-      ? 'Waiting for input'
-      : a.error
-      ? 'Error'
-      : a.running
-        ? (a.speaking ? 'Speaking' : 'Signal quiet') + ' · ' + a.native_rate + ' Hz → ' + a.target_rate + ' Hz'
-        : 'Idle';
+    lastAudio = a;
+    paintAudioState(a);
     paintMeter(a);
     const drops = a.dropped_capture || 0;
     const ch = a.channel === 'mix'
@@ -2518,25 +2552,7 @@
       if (el) el.textContent = targetState(t);
     });
 
-    const tb = $('sessions');
-    tb.innerHTML = '';
-    if (!st.sessions.length) {
-      tb.innerHTML = '<tr><td colspan="6" class="muted">Not started.</td></tr>';
-    } else {
-      st.sessions.forEach(function (s) {
-        const dropped = s.dropped_audio || 0;
-        const tr = document.createElement('tr');
-        tr.innerHTML =
-          '<td>' + s.name + '</td>' +
-          '<td class="' + stateClass(s.state) + '">' + s.state +
-            (s.error ? ' <span class="muted mono">' + s.error.slice(0, 90) + '</span>' : '') + '</td>' +
-          '<td class="muted">' + ago(s.last_delta_ts) + '</td>' +
-          '<td class="muted">' + s.reconnects + '</td>' +
-          '<td class="' + (dropped ? 'err' : 'muted') + '">' + dropped + '</td>' +
-          '<td class="muted">' + (s.cost_usd == null ? '' : '$' + s.cost_usd.toFixed(2)) + '</td>';
-        tb.appendChild(tr);
-      });
-    }
+    paintSessions(st.sessions);
     if (st.error) alertMsg(st.error);
   }
 

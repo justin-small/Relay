@@ -4,6 +4,7 @@
 //! blocklist takes effect at once.
 
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Query, Request, State};
@@ -71,6 +72,37 @@ fn blocklist_parts(v: &Value) -> Option<Vec<String>> {
         other if !truthy(other) => Some(Vec::new()),
         _ => None,
     }
+}
+
+/// The blocklist as written, and what the file held before.
+struct Blocklist {
+    path: PathBuf,
+    previous: Option<Vec<u8>>,
+    terms: Vec<String>,
+    duplicates: usize,
+    dropped: usize,
+}
+
+impl Blocklist {
+    fn put_back(self) {
+        let undone = match self.previous {
+            Some(bytes) => std::fs::write(&self.path, bytes),
+            None => std::fs::remove_file(&self.path),
+        };
+        if let Err(e) = undone {
+            tracing::error!("the blocklist could not be put back: {e}");
+        }
+    }
+}
+
+fn write_blocklist(path: PathBuf, parsed: &redact::ParsedTerms) -> std::io::Result<Blocklist> {
+    let previous = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let terms = redact::write_blocklist_file(&path, &parsed.terms)?;
+    Ok(Blocklist { path, previous, terms, duplicates: parsed.duplicates, dropped: parsed.dropped })
 }
 
 /// The modules, provided to the settings reads under this name, so each shows its settings its own way.
@@ -222,8 +254,22 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         None => None,
     };
 
+    // The blocklist file (the source of truth; the panel is one way to edit it) is written first, and put back if the settings then
+    // cannot be saved, so the request is kept or refused whole.
+    let before = api.settings.get_value();
+    let mut blocklist = None;
+    if let Some(parsed) = terms {
+        let path = api.settings.blocklist_path_for(&before);
+        let Ok(Ok(written)) = tokio::task::spawn_blocking(move || write_blocklist(path, &parsed)).await else { return detail(500, NOT_SAVED) };
+        blocklist = Some(written);
+    }
     let saved = { let (settings, updates) = (Arc::clone(&api.settings), Value::Object(updates.clone())); tokio::task::spawn_blocking(move || settings.save_checked(&updates)).await };
-    let Ok(Ok(cfg)) = saved else { return detail(500, NOT_SAVED) };
+    let Ok(Ok(cfg)) = saved else {
+        if let Some(written) = blocklist {
+            let _ = tokio::task::spawn_blocking(move || written.put_back()).await;
+        }
+        return detail(500, NOT_SAVED);
+    };
     let captions = &api.captions;
     captions.hub().set_history_lines(cfg.get("history_lines").and_then(Value::as_i64).unwrap_or(40).max(1) as usize);
     if updates.contains_key("timezone") {
@@ -250,22 +296,20 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
     }
 
     let mut report = None;
-    if let Some(parsed) = terms {
-        // The file is the source of truth; the panel is one way to edit it.
-        let path = api.settings.blocklist_path_for(&cfg);
-        let written = tokio::task::spawn_blocking(move || redact::write_blocklist_file(&path, &parsed.terms).map(|t| (t, parsed.duplicates, parsed.dropped))).await;
-        let Ok(Ok((terms, duplicates, dropped))) = written else { return detail(500, NOT_SAVED) };
-        captions.hub().set_blocklist(&terms);
+    if let Some(written) = blocklist {
+        captions.hub().set_blocklist(&written.terms);
         captions.push_status();
         for site in &others {
-            site.captions.hub().set_blocklist(&terms);
+            site.captions.hub().set_blocklist(&written.terms);
             site.captions.push_status();
         }
         // Collapsed or cut-off entries vanish from the textarea; say so.
-        report = Some(json!({"terms": terms.len(), "duplicates": duplicates, "dropped": dropped, "max_terms": redact::MAX_TERMS}));
+        report = Some(json!({"terms": written.terms.len(), "duplicates": written.duplicates, "dropped": written.dropped, "max_terms": redact::MAX_TERMS}));
     }
 
-    // Changes that alter the audio path or model behaviour need a session cycle.
+    // Changes that alter the audio path or model behaviour need a session cycle. The Appearance page sends its caption timing with
+    // every save, so these count only when what is saved differs.
+    let differs = |k: &str| updates.contains_key(k) && before.get(k) != cfg.get(k);
     let has = |keys: &[&str]| keys.iter().any(|k| updates.contains_key(*k));
     let every = std::iter::once((captions, true)).chain(others.iter().map(|s| (&s.captions, false)));
     for (engine, first) in every {
@@ -273,7 +317,7 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
             engine.apply_parts().await;
         }
         // The lane set here is the first building's.
-        if engine.running() && (has(&["source_language", "realtime"]) || (first && has(&["audio_lane"]))) {
+        if engine.running() && (differs("source_language") || differs("realtime") || (first && differs("audio_lane"))) {
             engine.restart().await;
         } else if engine.running() && has(&["openai_api_key", "vercel_api_key", "elevenlabs_api_key"]) {
             // Captions keep running; only a session that gave up is opened again.

@@ -22,9 +22,10 @@
   function problem(text) { relayUI.say(alert, text, true, { plain: true, hide: true }); }
   function of(ref) { return '?building=' + encodeURIComponent(ref); }
 
-  async function act(fn) {
+  // A refused change leaves its card `stale`, so the reload puts the saved value back.
+  async function act(fn, card) {
     problem('');
-    try { await fn(); } catch (e) { problem(e.message); }
+    try { await fn(); } catch (e) { problem(e.message); if (card) card.stale = true; }
     await load();
   }
 
@@ -51,7 +52,7 @@
   }
 
   function save(card, patch) {
-    return act(function () { return request('PUT', '/api/admin/captions/buildings/' + encodeURIComponent(card.row.ref), patch); });
+    return act(function () { return request('PUT', '/api/admin/captions/buildings/' + encodeURIComponent(card.row.ref), patch); }, card);
   }
 
   function laneField(card) {
@@ -66,7 +67,7 @@
     const set = el('fieldset', '', el('legend', '', 'Languages'));
     (card.row.targets || []).forEach(function (t) {
       set.appendChild(tick(t.label, t.enabled, !relayUI.can('targets.manage'), function (on) {
-        act(function () { return request('POST', '/api/admin/target/' + encodeURIComponent(t.target) + of(card.row.ref), { enabled: on }); });
+        act(function () { return request('POST', '/api/admin/target/' + encodeURIComponent(t.target) + of(card.row.ref), { enabled: on }); }, card);
       }));
     });
     return set;
@@ -74,6 +75,7 @@
 
   function scheduleTicks(card) {
     const set = el('fieldset', '', el('legend', '', 'Start and stop by these schedules'));
+    // What the boxes show, kept until the card is filled again, so two quick ticks are both sent.
     const picked = new Set(card.row.schedules);
     schedules.forEach(function (s) {
       set.appendChild(tick(s.name, picked.has(s.ref), !relayUI.can('schedules.manage'), function (on) {
@@ -108,9 +110,17 @@
     });
   }
 
+  // What a card's set-up part shows.
+  function settingsOf(row) {
+    return JSON.stringify([row.audio_lane, row.targets, row.schedules, row.cue, schedules]);
+  }
+
   async function fill(card) {
-    const into = card.setup.lastChild;
-    into.textContent = '';
+    card.filled = settingsOf(card.row);
+    card.stale = false;
+    // A new box each time: an answer still on its way for the old one lands nowhere.
+    const into = el('div');
+    card.setup.replaceChild(into, card.setup.lastChild);
     into.append(laneField(card), languages(card), scheduleTicks(card));
     try {
       await cueField(card, into);
@@ -165,8 +175,12 @@
       frame.buildings.forEach(function (row) { list.appendChild(build(row)); });
     }
     frame.buildings.forEach(function (row) {
-      cards[row.ref].row = row;
-      paint(cards[row.ref]);
+      const card = cards[row.ref];
+      card.row = row;
+      paint(card);
+      // An open card follows the saved settings. A change made elsewhere waits while one of its fields has focus.
+      if (!card.setup || !card.setup.open) return;
+      if (card.stale || (card.filled !== settingsOf(row) && !card.setup.lastChild.contains(document.activeElement))) fill(card);
     });
   }
 

@@ -18,6 +18,7 @@ pub struct CoreRoutes {
 fn err(e: Error) -> RouteError {
     match e {
         Error::Refused(key) => RouteError::Refused(relay_audio::error::sentence(key)),
+        Error::NotSaved => RouteError::Unavailable,
         Error::Unavailable(why) => {
             tracing::info!("routes: the database is not available ({why})");
             RouteError::Unavailable

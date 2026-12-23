@@ -212,7 +212,7 @@ async fn site_in(tag: &str, config: Value, events: Vec<Vec<Value>>, sound: bool,
         None
     };
     if let Some(m) = &sound {
-        m.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}, {"id": "m2", "name": "Spare", "lane": 1, "enabled": false}]})).await;
+        m.save(&json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}, {"id": "m2", "name": "Spare", "lane": 1, "enabled": false}]})).await.unwrap();
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while !m.snapshot("m1").is_some_and(|s| s["state"] == "ok") {
             assert!(std::time::Instant::now() < end, "the meter hears its lane");
@@ -1499,4 +1499,113 @@ async fn a_schedule_an_automation_rule_names_is_not_deleted() {
     s.settings.save_checked(&json!({"engine_schedules": [], "automation": {"rules": [{"name": "Lights", "trigger": {"kind": "schedule.opened", "value": "Sunday service"}}]}})).unwrap();
     let r = s.admin(Method::DELETE, &format!("/api/admin/schedules/{sid}"), &admin, None).await;
     assert_eq!((r.status, r.json()["used_by"].clone()), (StatusCode::CONFLICT, json!([{"where": "Automation", "what": "Rule Lights"}])));
+}
+
+// ---------------------------------------------------------------- audit findings
+
+/// While this is held no file can be made in the folder, so config.json cannot be written (the database, already open, still can).
+#[cfg(unix)]
+struct Full(PathBuf);
+
+#[cfg(unix)]
+impl Full {
+    fn disk(dir: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        Self(dir.to_owned())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Full {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_language_that_cannot_be_saved_is_not_reported_as_switched() {
+    let s = site("target-full", config(false), vec![]).await;
+    let op = s.cookie("pat", "admin").await;
+    let _full = Full::disk(&s.dir);
+    let r = s.admin(Method::POST, "/api/admin/target/french", &op, Some(json!({"enabled": true}))).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(r.json()["detail"], "The language could not be saved right now. Try again in a moment.");
+    assert!(s.audited("session.target").await.is_empty());
+}
+
+#[tokio::test]
+async fn saving_the_same_caption_timing_again_does_not_restart_captions() {
+    let s = site("same-timing", config(false), vec![]).await;
+    let op = s.cookie("pat", "admin").await;
+    let appearance = |idle: f64| json!({"default_font_px": 52, "realtime": {"segment_idle_s": idle}, "source_language": "ENGLISH"});
+    s.admin(Method::POST, "/api/admin/config", &op, Some(appearance(2.0))).await;
+    s.admin(Method::POST, "/api/admin/start", &op, None).await;
+    let started = s.starts.load(Ordering::SeqCst);
+    assert_eq!(s.admin(Method::POST, "/api/admin/config", &op, Some(appearance(2.0))).await.status, StatusCode::OK);
+    assert_eq!(s.starts.load(Ordering::SeqCst), started, "nothing about the sound changed");
+    assert_eq!(s.admin(Method::POST, "/api/admin/config", &op, Some(appearance(3.0))).await.status, StatusCode::OK);
+    assert_eq!(s.starts.load(Ordering::SeqCst), started + 1, "a changed timing is applied");
+    s.captions.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_save_with_a_blocklist_is_kept_or_refused_whole() {
+    // The list is in a folder of its own, so it can be written while config.json cannot.
+    let mut cfg = config(false);
+    cfg["blocklist_file"] = json!("lists/blocklist.txt");
+    let s = site("blocklist-whole", cfg, vec![]).await;
+    let op = s.cookie("pat", "admin").await;
+    std::fs::create_dir(s.dir.join("lists")).unwrap();
+    let list = s.dir.join("lists/blocklist.txt");
+    let save = json!({"blocklist": "heck", "default_font_px": 60});
+
+    // The settings cannot be written: the blocklist file is put back, and nothing is applied.
+    std::fs::write(&list, "darn\n").unwrap();
+    let full = Full::disk(&s.dir);
+    assert_eq!(s.admin(Method::POST, "/api/admin/config", &op, Some(save.clone())).await.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "darn\n");
+    drop(full);
+
+    // The blocklist cannot be written: the other settings are not saved either.
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    assert_eq!(s.admin(Method::POST, "/api/admin/config", &op, Some(save)).await.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_ne!(s.settings.get_value()["default_font_px"], 60);
+}
+
+#[tokio::test]
+async fn a_role_held_in_one_building_reaches_that_buildings_recordings() {
+    let s = site_in("building-recordings", config(false), vec![], false, true).await;
+    let org = relay_show::org::Org::new(s.auth.pool().clone());
+    let youth = org.building_add("Youth Hall").await.unwrap()["ref"].as_str().unwrap().to_owned();
+    let user = s.auth.create_user(NewUser { username: "youthop", name: "youthop", role: "viewer", password: password(), temporary: false }, None).await.unwrap();
+    s.auth.set_building_roles(user.id, &std::collections::BTreeMap::from([(youth.clone(), "operator".to_owned())]), None).await.unwrap();
+    let cookie = format!("relay_admin={}", s.auth.start_session(&user, "password", None, "").await.unwrap().token);
+    let there = s.admin(Method::GET, &format!("/api/admin/recordings?building={youth}"), &cookie, None).await;
+    assert_eq!(there.status, StatusCode::OK);
+    assert_eq!(there.json()["runs"], json!([]));
+    let gone = s.admin(Method::GET, &format!("/api/admin/recordings/20260101-000000?building={youth}"), &cookie, None).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND, "let in, and there is no such run");
+    assert_eq!(s.admin(Method::GET, "/api/admin/recordings", &cookie, None).await.status, StatusCode::FORBIDDEN, "not the first building's");
+    let delete = s.admin(Method::DELETE, &format!("/api/admin/recordings/20260101-000000?building={youth}"), &cookie, None).await;
+    assert_eq!(delete.status, StatusCode::FORBIDDEN, "deleting is more than an operator holds");
+}
+
+#[tokio::test]
+async fn only_a_chosen_language_pins_a_screen_or_an_overlay() {
+    let s = site("screenpin", config(false), vec![]).await;
+    let op = s.cookie("pat", "admin").await;
+    s.admin(Method::POST, "/api/admin/start", &op, None).await;
+    let page = |uri: &'static str| async { String::from_utf8(s.viewer(uri).await.body).unwrap() };
+    let filled = page("/screen").await;
+    assert!(filled.contains(r#"data-lang="SPANISH""#) && filled.contains(r#"screenLang: """#), "{filled}");
+    assert!(page("/screen?lang=spanish").await.contains(r#"screenLang: "SPANISH""#));
+    let filled = page("/overlay").await;
+    assert!(filled.contains(r#"data-lang="SPANISH""#) && filled.contains(r#"overlayLang: """#), "{filled}");
+    assert!(page("/overlay?lang=spanish").await.contains(r#"overlayLang: "SPANISH""#));
+    s.captions.stop().await;
 }

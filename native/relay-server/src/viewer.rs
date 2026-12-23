@@ -148,7 +148,9 @@ async fn screen(State(v): State<Ctx>, RawQuery(raw): RawQuery) -> Response {
     }
     let stream = FEEDS.into_iter().find(|f| get_str(&q, "stream") == *f).unwrap_or("translation");
     let mut lang = get_str(&q, "lang").to_uppercase();
-    if !languages::is_target(&lang) {
+    // A language the server fills in is only where the screen starts: the page follows the live set, unlike a chosen one.
+    let lang_auto = !languages::is_target(&lang);
+    if lang_auto {
         lang = first_live(&v, get_str(&q, "building"));
     }
     let number = |key: &str| q.get(key).and_then(|s| s.trim().parse::<i64>().ok());
@@ -159,6 +161,7 @@ async fn screen(State(v): State<Ctx>, RawQuery(raw): RawQuery) -> Response {
         "mode": stream,
         "screen": true,
         "screen_lang": lang,
+        "screen_lang_auto": lang_auto,
         "screen_iso": iso_of(&lang),
         "screen_lines": lines,
         "screen_align": align,
@@ -218,7 +221,8 @@ fn overlay_feed(v: &Viewer, stream: &str, target: &str) -> Value {
 fn overlay_page(v: &Viewer, q: &BTreeMap<String, String>, s: &Map<String, Value>) -> Response {
     let text = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
     let (mut lang, lang2, stream) = (text("lang"), text("lang2"), text("stream"));
-    if lang.is_empty() {
+    let lang_auto = lang.is_empty();
+    if lang_auto {
         lang = first_live(v, s.get("building").and_then(Value::as_str).unwrap_or(""));
     }
     let feeds = match stream.as_str() {
@@ -243,6 +247,7 @@ fn overlay_page(v: &Viewer, q: &BTreeMap<String, String>, s: &Map<String, Value>
         "ov": s,
         "overlay_labels": s.get("labels") == Some(&Value::Bool(true)) && feeds.len() > 1,
         "overlay_feeds": feeds,
+        "overlay_lang_auto": lang_auto,
         // Title-safe inset in px on the fixed canvas, so the layout does not depend on the browser-source window's size.
         "overlay_pad_x": pad("w"),
         "overlay_pad_y": pad("h"),

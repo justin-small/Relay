@@ -349,3 +349,24 @@ async fn two_outputs_with_one_id_are_refused_and_not_dropped() {
     assert_eq!(r.json()["error"], "Each output needs an id of its own: letters, numbers or underscores, and not \"bus\".");
     assert!(s.config()["audio_bus"].is_null(), "nothing was saved");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn audio_settings_that_cannot_be_written_are_not_reported_as_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |dir: &Path, mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    let s = site("full").await;
+    let owner = s.cookie("boss", "owner").await;
+    assert_eq!(s.post("/api/admin/metering", &owner, json!({"meters": [{"id": "m1", "name": "Room", "lane": 1}]})).await.status, StatusCode::OK);
+    // No file can be made in the folder, so config.json cannot be written (the database, already open, still can).
+    mode(&s.dir, 0o500);
+    for (uri, body) in [("/api/admin/audiobus", fake_setup()), ("/api/admin/metering", json!({"meters": []}))] {
+        let r = s.post(uri, &owner, body).await;
+        assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {}", r.body);
+        assert_eq!(r.json()["error"], "The setting could not be saved right now. Try again in a moment.");
+    }
+    mode(&s.dir, 0o700);
+    assert!(s.audited("audio.bus").await.is_empty());
+    assert_eq!(s.audited("audio.metering").await.len(), 1);
+    assert_eq!(s.config()["metering"]["meters"][0]["id"], "m1");
+}

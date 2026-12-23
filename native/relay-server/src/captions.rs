@@ -21,7 +21,7 @@ use axum::{Json, Router};
 use relay_audio::AudioBus;
 use relay_captions::capture::{Consumers, Pump, INPUT_LOST_SENTENCE, LOST_AFTER_S, NOT_PATCHED_SENTENCE, TARGET_RATE};
 use relay_captions::clock;
-use relay_captions::engine::{Captions, Capture, Outside, Parts, Settings};
+use relay_captions::engine::{Captions, Capture, NotSaved, Outside, Parts, Settings, TargetError};
 use relay_captions::exporting::{build_exports, zip_bytes, Row};
 use relay_captions::aimodels::{Catalogue, Get};
 use relay_captions::net::{Https, WebSockets};
@@ -85,11 +85,12 @@ impl Settings for ConfigSettings {
         self.config.get().map_or(Value::Null, |c| Value::clone(&c))
     }
 
-    fn save(&self, patch: &Value) {
+    fn save(&self, patch: &Value) -> Result<(), NotSaved> {
         let keys: Vec<&str> = patch.as_object().map_or_default(|o| o.keys().map(String::as_str).collect());
-        if let Err(e) = self.config.save(patch, &[]) {
+        self.config.save(patch, &[]).map(drop).map_err(|e| {
             tracing::error!("the settings {keys:?} were not saved: {e:?}");
-        }
+            NotSaved
+        })
     }
 
     /// `RELAY_BLOCKLIST` wins over the config key, as in Python; a relative path is in the state folder.
@@ -850,7 +851,8 @@ async fn admin_target(State(api): State<Api>, Path(target): Path<String>, conn: 
             api.acc.record(&who, "session.target", &format!("Changed a target language{}", in_building(&site)), "", None).await;
             Json(status).into_response()
         }
-        Err(_) => detail(404, "unknown target"),
+        Err(TargetError::Unknown) => detail(404, "unknown target"),
+        Err(TargetError::NotSaved) => detail(500, "The language could not be saved right now. Try again in a moment."),
     }
 }
 
@@ -886,10 +888,11 @@ fn rows_of(dir: &std::path::Path) -> Vec<Row> {
 }
 
 async fn admin_recordings(State(api): State<Api>, conn: Ext, req: Request) -> Response {
-    if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
+    let building = building_of(req.uri().query());
+    if let Err(r) = guard_in(&api, conn, req.headers(), "recordings.view", &building).await {
         return r;
     }
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -907,10 +910,11 @@ async fn admin_recordings(State(api): State<Api>, conn: Ext, req: Request) -> Re
 /// One run's metadata plus the files a download would produce, with line counts: enough for the panel to show what is in there
 /// before fetching several megabytes of transcript.
 async fn admin_recording(State(api): State<Api>, Path(run_id): Path<String>, conn: Ext, req: Request) -> Response {
-    if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
+    let building = building_of(req.uri().query());
+    if let Err(r) = guard_in(&api, conn, req.headers(), "recordings.view", &building).await {
         return r;
     }
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -929,10 +933,11 @@ async fn admin_recording(State(api): State<Api>, Path(run_id): Path<String>, con
 }
 
 async fn admin_recording_zip(State(api): State<Api>, Path(run_id): Path<String>, conn: Ext, req: Request) -> Response {
-    if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
+    let building = building_of(req.uri().query());
+    if let Err(r) = guard_in(&api, conn, req.headers(), "recordings.view", &building).await {
         return r;
     }
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -951,10 +956,11 @@ async fn admin_recording_zip(State(api): State<Api>, Path(run_id): Path<String>,
 
 /// One derived file. `name` is matched against the set this run actually produces; it is never joined onto a path.
 async fn admin_recording_file(State(api): State<Api>, Path((run_id, name)): Path<(String, String)>, conn: Ext, req: Request) -> Response {
-    if let Err(r) = guard(&api, conn, req.headers(), "recordings.view").await {
+    let building = building_of(req.uri().query());
+    if let Err(r) = guard_in(&api, conn, req.headers(), "recordings.view", &building).await {
         return r;
     }
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -969,11 +975,12 @@ async fn admin_recording_file(State(api): State<Api>, Path((run_id, name)): Path
 }
 
 async fn admin_recording_delete(State(api): State<Api>, Path(run_id): Path<String>, conn: Ext, req: Request) -> Response {
-    let who = match guard(&api, conn, req.headers(), "recordings.manage").await {
+    let building = building_of(req.uri().query());
+    let who = match guard_in(&api, conn, req.headers(), "recordings.manage", &building).await {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let site = match api.site(&building_of(req.uri().query())).await {
+    let site = match api.site(&building).await {
         Ok(s) => s,
         Err(r) => return r,
     };
