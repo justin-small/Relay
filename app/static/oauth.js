@@ -55,7 +55,10 @@
       head.appendChild(pill);
       card.appendChild(head);
 
-      if (s.state === 'waiting' && !s.code) {
+      if (s.state === 'waiting' && !canManage) {
+        // The server leaves out the link and the code for anyone who may not connect.
+        card.appendChild(el('div', 'note', 'Someone is connecting this account.'));
+      } else if (s.state === 'waiting' && !s.code) {
         // Through relay-cloud: the operator signs in at the service and it sends them back to Relay's cloud.
         card.appendChild(el('p', 'oauthsteps', 'Sign in with the church\'s ' + (s.service || '') + ' account. The sign-in opens in a new tab; this card updates by itself once you have signed in.'));
         const go = el('div', 'pactions');

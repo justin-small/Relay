@@ -1,4 +1,5 @@
-//! YouTube admin routes (`routes.py`, #252, #411, and `oauth.add_routes`). Mounted by the registry, so each answers 404 while the module is off.
+//! YouTube admin routes (`routes.py`, #252, #411; the account's routes are `relay_core::oauth`). Mounted by the registry, so each answers 404 while the
+//! module is off.
 
 use std::sync::Arc;
 
@@ -23,55 +24,17 @@ pub struct Ctx {
     pub planner: Arc<Planner>,
 }
 
-// ---------------------------------------------------------------- the account (Connect, Cancel, Disconnect)
-async fn account_status(State(c): State<Ctx>) -> Response {
-    Json(c.service.account.status()).into_response()
-}
-
-async fn account_connect(State(c): State<Ctx>, req: Request) -> Response {
-    let (parts, _) = req.into_parts();
-    let actor = c.host.who(&parts).await;
-    match c.service.account.connect(actor).await {
-        Ok(out) => {
-            c.host.note(&parts, "youtube.connect_start", "Started connecting YouTube", "", None).await;
-            Json(merged(json!({"ok": true}), out)).into_response()
-        }
-        Err(e) => Json(merged(json!({"ok": false, "error": e.message()}), c.service.account.status())).into_response(),
-    }
-}
-
-async fn account_cancel(State(c): State<Ctx>) -> Response {
-    c.service.account.cancel().await;
-    Json(merged(json!({"ok": true}), c.service.account.status())).into_response()
-}
-
-async fn account_disconnect(State(c): State<Ctx>, req: Request) -> Response {
-    let (parts, _) = req.into_parts();
-    let done = c.service.account.disconnect().await;
-    if let Some(revoked) = done.revoked {
-        c.host.note(&parts, "youtube.disconnect", "Disconnected YouTube", &done.name, Some(json!({"revoked": revoked}))).await;
-    }
-    Json(merged(json!({"ok": done.saved}), done.status)).into_response()
-}
-
 /// Change the settings as they are saved now, as one step.
 fn change<T>(host: &Host, with: impl FnOnce(&mut Value) -> Result<T, Response>) -> Result<T, Response> {
     host.update_settings(KEY, with).unwrap_or_else(|_| Err(error(500, "The settings could not be saved.")))
 }
 
-/// `a | b`: the keys of `a`, then those of `b` (which win).
-fn merged(mut a: Value, b: Value) -> Value {
-    if let (Some(a), Some(b)) = (a.as_object_mut(), b.as_object()) {
-        for (k, v) in b {
-            a.insert(k.clone(), v.clone());
-        }
-    }
-    a
-}
-
 // ---------------------------------------------------------------- live status
-async fn admin_state(State(c): State<Ctx>) -> Response {
-    Json(c.service.snapshot()).into_response()
+async fn admin_state(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    let mut out = c.service.snapshot();
+    out["account"] = c.service.account.status_for(&parts, "youtube.manage").await;
+    Json(out).into_response()
 }
 
 /// How often to check, and the church's own Google app (bring your own). A blank secret keeps the saved one; `clear_client` removes both. Changing the app
@@ -276,11 +239,9 @@ pub fn router(c: Ctx) -> Router {
     let view = |r| gate(&h, "youtube.view", r);
     let manage = |r| gate(&h, "youtube.manage", r);
     let publish = |r| gate(&h, "youtube.publish", r);
+    // The account's status, Connect, Cancel and Disconnect are core's (#1130).
+    let account = relay_core::oauth::routes(Arc::clone(&c.service.account), "/api/admin/youtube/account", "youtube.view", "youtube.manage");
     Router::new()
-        .route("/api/admin/youtube/account", view(get(account_status)))
-        .route("/api/admin/youtube/account/connect", manage(post(account_connect)))
-        .route("/api/admin/youtube/account/cancel", manage(post(account_cancel)))
-        .route("/api/admin/youtube/account/disconnect", manage(post(account_disconnect)))
         .route("/api/admin/youtube", view(get(admin_state)))
         .route("/api/admin/youtube/settings", manage(put(admin_settings)))
         .route("/api/admin/youtube/check", manage(post(admin_check)))
@@ -292,4 +253,5 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/youtube/links", manage(put(links_save)))
         .route("/api/admin/youtube/links/{link_id}/send", publish(post(link_send)))
         .with_state(c)
+        .merge(account)
 }
