@@ -23,7 +23,7 @@ html.cl[data-collapse=offcanvas] .sbin{transform:translateX(-100%)}
 .sbhead h1{margin:0;font-size:0;line-height:0}
 .lk{display:block;color:var(--fg)}.lk svg{display:block;max-width:100%}.mk{display:none;color:var(--fg)}
 html.cl[data-collapse=icon] .lk{display:none}html.cl[data-collapse=icon] .mk{display:block}
-.sbscroll{flex:1;overflow:auto;overflow-x:hidden;margin:0 -2px;padding:0 2px}
+.sbscroll{flex:1;overflow:auto;overscroll-behavior:contain;overflow-x:hidden;margin:0 -2px;padding:0 2px}
 .qc{display:flex;gap:8px;align-items:center;margin:4px 0 8px}
 .qc .go{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border:0;border-radius:var(--r-ctl);background:var(--primary);color:var(--primary-fg);font-weight:500;cursor:pointer;white-space:nowrap;overflow:hidden;transition:background-color .2s linear,opacity .2s}
 .qc .go:hover{background:color-mix(in srgb,var(--primary) 90%,var(--fg))}
@@ -88,7 +88,7 @@ p.sub{margin:0 0 18px;color:var(--muted);max-width:70ch}
 .acct{display:none}
 
 /* ---------- popups: menu, popover, tooltip, command palette ---------- */
-.pop{position:fixed;z-index:40;min-width:200px;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--shadow-pop);padding:4px;opacity:0;transform:scale(.95);transition:opacity .1s ease-out,transform .1s ease-out}
+.pop{position:fixed;z-index:40;min-width:200px;background:var(--surface-menu);color:var(--fg);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--shadow-pop),var(--edge-lift);padding:4px;opacity:0;transform:scale(.95);transition:opacity .1s ease-out,transform .1s ease-out}
 .pop.in{opacity:1;transform:none}.pop.pp{width:288px;padding:16px}
 .mi{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;background:none;color:inherit;font-size:var(--fs-base);font-weight:400;border-radius:var(--r-ctl);cursor:pointer;text-align:left;min-height:0}
 .mi:hover,.mi:focus-visible{background:var(--hover);color:var(--hover-fg);box-shadow:none}.mi.dis{opacity:.5;pointer-events:none}
@@ -108,9 +108,9 @@ p.sub{margin:0 0 18px;color:var(--muted);max-width:70ch}
 .tip{position:fixed;z-index:50;background:var(--fg);color:var(--bg);font-size:var(--fs-sm);padding:6px 12px;border-radius:var(--r-ctl);pointer-events:none;opacity:0;transform:translateX(-4px) scale(.95);transition:opacity .1s,transform .1s}.tip.in{opacity:1;transform:none}
 #pal{position:fixed;inset:0;background:var(--scrim);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);display:flex;align-items:flex-start;justify-content:center;padding-top:14vh;z-index:60;opacity:0;visibility:hidden;transition:opacity .1s ease-out,visibility 0s .1s}
 #pal.on{opacity:1;visibility:visible;transition:opacity .1s ease-out}
-#pal .box{width:min(560px,92vw);background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;transform:scale(.95);transition:transform .1s ease-out}#pal.on .box{transform:none}
+#pal .box{width:min(560px,92vw);box-shadow:var(--edge-lift);background:var(--surface-dialog);border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;transform:scale(.95);transition:transform .1s ease-out}#pal.on .box{transform:none}
 #pal input{border:0;border-bottom:1px solid var(--border);border-radius:0;padding:14px 16px;font-size:var(--fs-lg);background:transparent}#pal input:focus-visible{box-shadow:none}
-#res{max-height:340px;overflow:auto;padding:4px}
+#res{max-height:340px;overflow:auto;overscroll-behavior:contain;padding:4px}
 #res h5{margin:8px 8px 4px;font-size:var(--fs-sm);font-weight:500;color:var(--muted)}
 #res a{display:flex;align-items:center;gap:10px;padding:8px;border-radius:var(--r-ctl);cursor:pointer;color:var(--fg);text-decoration:none}#res a.h{background:var(--hover);color:var(--hover-fg)}
 #res .none{padding:24px;text-align:center;color:var(--muted)}
@@ -330,7 +330,7 @@ main form.formsec h3 { font-size:var(--fs-lg); font-weight:600; margin:0 0 14px;
 .urls .urlqr { width:72px; height:72px; padding:4px; border-radius:var(--r-sm); }
 #pcTypes { margin-top:18px; }
 #pcNotesRow { margin-top:16px; }
-.feedbox { height:240px; overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:var(--r-ctl);
+.feedbox { height:240px; overflow:auto; overscroll-behavior:contain; background:var(--bg); border:1px solid var(--line); border-radius:var(--r-ctl);
              padding:10px 14px; font-size:var(--fs-lg); line-height:1.6; }
 .feedbox p { margin:0 0 4px; }
 .feedbox p.open { color:var(--fg); }
@@ -377,7 +377,7 @@ main form.formsec h3 { font-size:var(--fs-lg); font-weight:600; margin:0 0 14px;
             border-left:1px solid var(--line); z-index:21; display:flex; flex-direction:column; }
 #drawer > header { display:flex; align-items:center; gap:10px; padding:14px 18px; margin:0; border-bottom:1px solid var(--line); }
 #drawer > header h2 { margin:0; font-size:var(--fs-lg); flex:1; font-weight:600; overflow-wrap:anywhere; }
-#drawer .dbody { padding:16px 18px 28px; overflow:auto; flex:1; }
+#drawer .dbody { padding:16px 18px 28px; overflow:auto; overscroll-behavior:contain; flex:1; }
 #drawer .dfoot { padding:12px 18px; border-top:1px solid var(--line); display:flex; gap:8px; align-items:center; }
 #drawer .dfoot .forget { color:var(--err); }
 #drawer .dhead { font-size:var(--fs-lg); font-weight:600; margin:22px 0 10px; }
@@ -507,7 +507,7 @@ table.audit tr.failed .what { color:var(--err); }
 .fwbox{background:var(--inset)}
 .thisdev{color:var(--ok)}
 /* The panel drawer slides over the content and uses the card surface. */
-#drawer{background:var(--card);border-left:1px solid var(--border);z-index:30}
+#drawer{background:var(--surface-dialog);box-shadow:var(--edge-lift);border-left:1px solid var(--border);z-index:30}
 #drawerBg{z-index:25;background:var(--scrim)}
 
 /* The Network page (#437, the closets redesign: docs/mockups/network/b-closet.html). The switches and the map are drawn
@@ -567,7 +567,7 @@ table.audit tr.failed .what { color:var(--err); }
 .nmdevs .nmnameedit { min-height:var(--ctl-h-sm); padding:2px 8px; font-size:var(--fs-sm); font-weight:600; min-width:180px; }
 .nmdevs .badge { margin-left:var(--sp-2); }
 .nmdevs td > small { display:block; color:var(--muted); font-size:var(--fs-xs); }
-.nmtip { position:fixed; z-index:30; display:none; width:270px; background:var(--card); border:1px solid var(--border); border-radius:var(--r); box-shadow:var(--shadow-pop); padding:var(--sp-3); font-size:var(--fs-sm); pointer-events:none; }
+.nmtip { position:fixed; z-index:30; display:none; width:270px; background:var(--surface-menu); border:1px solid var(--border); border-radius:var(--r); box-shadow:var(--shadow-pop),var(--edge-lift); padding:var(--sp-3); font-size:var(--fs-sm); pointer-events:none; }
 .nmtip dl { display:grid; grid-template-columns:max-content 1fr; gap:2px var(--sp-2); margin:var(--sp-2) 0 0; } .nmtip dt { color:var(--muted); } .nmtip dd { margin:0; }
 /* a switch's front panel */
 .nmhw { display:block; width:100%; height:auto; user-select:none; }
@@ -712,7 +712,8 @@ html.cl #nav .directory{display:none}
 .health-feeds section{min-width:0}
 .health-feeds .feedbox{height:auto;min-height:calc(3 * var(--ctl-h));background:none;border:0;padding:0;overflow:visible;overflow-wrap:anywhere}
 .health-feeds .feedbox p:last-child{color:var(--fg);font-size:var(--fs-xl);font-weight:500}
-#page-health:not(:has(#feedHistory:checked)) .feedbox p:nth-last-child(n+4){display:none}
+/* A class on the right of a :has() rule, or Chrome restyles the whole page on every DOM change. */
+#page-health:not(:has(#feedHistory:checked)) .feedbox :is(.open,.settled,.empty):nth-last-child(n+4){display:none}
 #page-health:not(:has(#feedScroll:checked)) .health-head .muted:is(#feedState,#translationState){display:none}
 @media(min-width:901px){
   .health-feeds:has(#translationPanel:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -843,3 +844,14 @@ table.audit .mono,table.audit th:last-child{display:none}
 .rk-art select{max-width:100%}
 .nmunit .device-art{margin:0 auto}
 .nmunit .cap{max-width:90%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* The panel drawer eases in as it opens. */
+@media(prefers-reduced-motion:no-preference){
+  #drawer{transition:opacity .15s ease-out,translate .15s ease-out}
+  @starting-style{#drawer{opacity:0;translate:var(--sp-4) 0}}
+}
+
+/* One icon column, one text line: the brand, headings, search, Start and avatar share the nav icons' left edge. */
+.sbin .grp{padding-inline:var(--sp-3)}
+html:not(.cl) .sbin .sbhead,html:not(.cl) .sbin .qc .go,html:not(.cl) .sbin .user{padding-inline:var(--sp-3)}
+html:not(.cl) .sbin .search{padding-inline:calc(var(--sp-3) - 1px)}

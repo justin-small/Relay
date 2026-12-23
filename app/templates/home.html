@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="en"><head>
 <title>Relay</title>{% include "_auth_head.html" %}
-</head><body>
+</head><body class="chooser">
 <div class="card">
-  <img class="mark" src="/static/brand/relay-mark.svg" width="52" height="52" alt="Relay">
+  <img class="mark" src="/static/brand/relay-mark.svg" width="52" height="52" alt="Relay" translate="no">
   <h1>Hello, {{ user.name }}</h1>
   {% if tools or admin %}
   <p class="sub">What you can use in Relay.</p>

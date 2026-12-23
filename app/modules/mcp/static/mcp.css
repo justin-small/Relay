@@ -1,14 +1,14 @@
 /* The Command Center page: the conversation and the tool list. Controls come from components.css, values from tokens.css. */
 #page-commandcenter [hidden] { display:none !important; }
-#page-commandcenter textarea { width:100%; font:inherit; }
-.cc-log { display:flex; flex-direction:column; gap:var(--sp-2); max-height:60vh; overflow-y:auto; margin:var(--sp-3) 0; }
+#page-commandcenter textarea { width:100%; font:inherit; field-sizing:content; min-height:calc(var(--ctl-h)*2); max-height:40vh; }
+.cc-log { display:flex; flex-direction:column; gap:var(--sp-2); max-height:60vh; overflow-y:auto; overscroll-behavior:contain; margin:var(--sp-3) 0; }
 .cc-line { overflow-wrap:anywhere; white-space:pre-wrap; }
 .cc-line.you { align-self:flex-end; font-weight:600; }
 .cc-line.error { color:var(--err); }
 .cc-line.call { border-left:var(--sp-1) solid var(--ok); padding-left:var(--sp-3); }
 .cc-line.call.bad { border-left-color:var(--err); }
 .cc-line details { font-size:var(--fs-sm); color:var(--muted); }
-.cc-line pre { margin:var(--sp-1) 0 0; white-space:pre-wrap; max-height:20vh; overflow-y:auto; }
+.cc-line pre { margin:var(--sp-1) 0 0; white-space:pre-wrap; max-height:20vh; overflow-y:auto; overscroll-behavior:contain; }
 .cc-ask { display:flex; gap:var(--sp-3); align-items:center; flex-wrap:wrap; margin-bottom:var(--sp-2); }
 .cc-ask > span { flex:1; overflow-wrap:anywhere; }
 .cc-tool { display:flex; gap:var(--sp-3); align-items:baseline; flex-wrap:wrap; margin-bottom:var(--sp-1); }
