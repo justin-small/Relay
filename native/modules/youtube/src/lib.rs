@@ -27,7 +27,7 @@ use relay_core::future::BoxFuture;
 use relay_core::{AdminPage, AppError, Health, HealthState, Host, Manifest, Module, Permission};
 use serde_json::{json, Value};
 
-use crate::account::{Account, Client, Endpoints, Provider};
+use crate::account::{Account, Client, Endpoints};
 use crate::routes::Ctx;
 use crate::schedule::Planner;
 use crate::service::{Service, Waits, CLOUD_SCOPE, DEVICE_SCOPE};
@@ -162,7 +162,8 @@ impl Module for YouTube {
 
     fn attach(&self, host: &Host) {
         let tuning = self.tuning.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let provider = Provider::new(http::Http::new(host.net().clone(), tuning.ends.plain, tuning.timeout), tuning.ends);
+        let provider = account::provider(&tuning.ends, tuning.timeout);
+        let http = http::Http::new(host.net().clone(), tuning.ends.plain, tuning.timeout);
         // The church's own Google app, when it set one ("TVs and Limited Input devices" client, device sign-in). Otherwise empty: Relay's own app, through
         // relay-cloud (docs/reference/oauth-apps.md).
         let (h1, h2) = (host.clone(), host.clone());
@@ -178,7 +179,7 @@ impl Module for YouTube {
                 vec![if s["client_id"].as_str().is_some_and(|i| !i.is_empty()) { DEVICE_SCOPE } else { CLOUD_SCOPE }.to_owned()]
             }),
         );
-        let service = Service::new(host.clone(), Arc::clone(&account), tuning.waits);
+        let service = Service::new(host.clone(), Arc::clone(&account), http, tuning.ends.api, tuning.waits);
         let planner = Planner::new(host.clone(), Arc::clone(&service), tuning.planner_every_s, tuning.waits.retry_s);
         let (s, p) = (Arc::clone(&service), Arc::clone(&planner));
         account.set_on_change(Some(Arc::new(move || {

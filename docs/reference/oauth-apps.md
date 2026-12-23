@@ -4,7 +4,7 @@ Relay signs in to YouTube and Facebook as **Relay's own app**. Each service asks
 that app, so the app needs a name, a logo, a privacy policy and the service's review. This page tells the owner of
 the Relay project how to make each app, once. Churches never do this: they press **Connect**.
 
-Relay signs in through **relay-cloud** (`app/oauth.py`, #304). The operator presses Connect and opens the
+Relay signs in through **relay-cloud** (`native/relay-core/src/oauth.rs`, #304, #1130). The operator presses Connect and opens the
 service's sign-in; the service sends the browser back to `https://cloud.relaysystems.dev/oauth/<service>/callback`,
 the one redirect registered with each app. relay-cloud holds each app's secret, swaps the sign-in for tokens and
 keeps them until the church's Relay collects them (at most 15 minutes); refreshing goes through it too. A church
