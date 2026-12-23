@@ -181,6 +181,8 @@ pub struct Board {
     pub notes: Mutex<Vec<(String, String)>>,
     pub refuse: Mutex<Vec<&'static str>>,
     pub on_air: AtomicBool,
+    /// The board cannot tell: the source that was on air has lost its connection.
+    pub air_unknown: AtomicBool,
     pub window: AtomicBool,
     pub started: AtomicBool,
     /// What the module last told the status view about recording.
@@ -196,8 +198,8 @@ impl StreamBoard for Streams {
     fn recording(&self, _source: &str, since: Option<f64>) {
         *self.0.recording.lock().unwrap() = since;
     }
-    fn on_air(&self) -> bool {
-        self.0.on_air.load(Ordering::SeqCst)
+    fn on_air(&self) -> Option<bool> {
+        (!self.0.air_unknown.load(Ordering::SeqCst)).then(|| self.0.on_air.load(Ordering::SeqCst))
     }
 }
 

@@ -37,11 +37,27 @@
     document.getElementById('obsRec').hidden = !st.recording;
     document.getElementById('obsOff').hidden = st.connected;
   }
+  let missed = 0;
+  // After three polls in a row with no answer, nothing old is left showing as live.
+  function lost(why) {
+    if (++missed < 3) return;
+    document.getElementById('obsLive').hidden = true;
+    document.getElementById('obsRec').hidden = true;
+    const off = document.getElementById('obsOff');
+    off.textContent = why;
+    off.hidden = false;
+    Array.prototype.forEach.call(box.children, function (b) { b.classList.remove('program'); });
+  }
   async function poll() {
     try {
-      const res = await fetch('/obs/_/state/' + mid + q, { cache: 'no-store' });
-      if (res.ok) draw(await res.json());
-    } catch (e) { /* the next tick tries again */ }
+      const res = await fetch('/obs/_/state/' + mid + q, { cache: 'no-store',
+        signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(4000) : undefined });
+      if (!res.ok) { lost(res.status === 404 ? 'This link no longer works' : 'Relay is not answering'); return; }
+      const st = await res.json();
+      missed = 0;
+      document.getElementById('obsOff').textContent = 'OBS not connected';
+      draw(st);
+    } catch (e) { lost('Relay is not answering'); }
   }
   poll();
   setInterval(poll, 1500);

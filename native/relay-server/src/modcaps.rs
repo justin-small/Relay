@@ -310,8 +310,8 @@ impl relay_core::caps::StreamBoard for StreamBoardForModules {
         self.0.recording(source, since);
     }
 
-    fn on_air(&self) -> bool {
-        self.0.entries(true).iter().any(|e| e["on_air"] == serde_json::Value::Bool(true))
+    fn on_air(&self) -> Option<bool> {
+        self.0.on_air()
     }
 
     fn others_on_air(&self, source: &str) -> bool {

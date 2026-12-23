@@ -6,10 +6,12 @@
 //! when scenes are mapped to camera numbers, in the shared tally.
 //!
 //! Health, per machine (fixed, not settings):
-//! * error: OBS cannot be reached, or the stream stopped without anyone stopping it (it went from live to stopped without passing through "stopping"),
-//!   shown for `unexpected_s` unless the stream starts again;
+//! * error: OBS cannot be reached; the stream or the recording stopped without anyone stopping it (it went from live to stopped without passing
+//!   through "stopping", also while the connection was away), shown for `unexpected_s` unless it starts again; or OBS did not start or stop an output
+//!   with Relay's Start or Stop, until the output does or Stop is pressed;
 //! * warn: the stream is reconnecting, over 1% of frames were dropped (network), skipped while encoding or lagged while rendering over the last minute,
-//!   or a watched audio input marked "warn if muted" is muted while streaming;
+//!   a watched audio input marked "warn if muted" is muted while streaming, captions are refused, a tally scene is not in OBS, or the recording disk
+//!   is nearly full;
 //! * ok: streaming or recording with none of the above;
 //! * idle: connected and neither streaming nor recording.
 //!
@@ -18,7 +20,7 @@
 //! start. The stream key is never read into Relay: of OBS's stream settings only the service's name and YouTube's broadcast id are kept.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
@@ -29,11 +31,21 @@ use relay_core::text::same_name;
 use relay_core::Host;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::proto::{Connection, ObsError, OnEvent, EVENTS, METERS};
-use crate::settings::{caption_lines, text, CAPTION_LINE, SOURCE_LANGUAGE};
+use crate::settings::{caption_lines, clean_settings, text, CAPTION_LINE, SOURCE_LANGUAGE};
+use crate::KEY;
 
 pub const MAX_INPUTS: usize = 64;
+/// The most inputs of every kind that are asked whether they have audio.
+const MAX_ASKED: usize = 512;
+/// Free space under this, in MB, on a computer that records: warn.
+pub const LOW_DISK_MB: f64 = 5000.0;
+/// This many captions refused in a row: warn.
+const CAPTIONS_REFUSED: u32 = 3;
+/// Polls OBS may refuse in a row (it is "not ready" while it changes scene collection) before the connection is opened again.
+const POLLS_REFUSED: u32 = 30;
 /// The most sources of one scene that are listed.
 const MAX_ITEMS: usize = 100;
 pub const CAPTION_QUEUE: usize = 20;
@@ -92,6 +104,8 @@ pub struct Timing {
     pub unexpected: Duration,
     /// A screenshot is taken at most this often, however many pages ask.
     pub preview_min: Duration,
+    /// How long after Start a reconnect may still begin what OBS did not: later than this, going live would surprise.
+    pub start_retry: Duration,
 }
 
 impl Default for Timing {
@@ -104,6 +118,7 @@ impl Default for Timing {
             window: Duration::from_secs(60),
             unexpected: Duration::from_secs(600),
             preview_min: Duration::from_millis(500),
+            start_retry: Duration::from_mins(15),
         }
     }
 }
@@ -241,6 +256,8 @@ struct State {
     levels: HashMap<String, (f64, f64, Option<Instant>)>,
     stream_state: String,
     unexpected_at: f64,
+    record_state: String,
+    record_unexpected_at: f64,
     /// (seconds since the machine began, skipped, total, render skipped, render total, encode skipped, encode total)
     samples: VecDeque<[f64; 7]>,
     history: VecDeque<(f64, i64, f64, f64)>,
@@ -248,7 +265,15 @@ struct State {
     alerted: &'static str,
     captions_sent: u64,
     caption_error: String,
+    captions_refused: u32,
     started_by_start: BTreeSet<&'static str>,
+    /// What Start asked for and OBS has not begun, and when Start was pressed.
+    start_failed: BTreeSet<&'static str>,
+    start_pressed: Option<Instant>,
+    /// What Stop asked to end and OBS has not ended.
+    stop_failed: BTreeSet<&'static str>,
+    /// OBS is changing scene collection: its scenes are not all there.
+    switching: bool,
     shot: Option<(Instant, Vec<u8>)>,
 }
 
@@ -277,20 +302,29 @@ impl State {
             levels: HashMap::new(),
             stream_state: String::new(),
             unexpected_at: 0.0,
+            record_state: String::new(),
+            record_unexpected_at: 0.0,
             samples: VecDeque::new(),
             history: VecDeque::new(),
             last_bytes: None,
             alerted: "",
             captions_sent: 0,
             caption_error: String::new(),
+            captions_refused: 0,
             started_by_start: BTreeSet::new(),
+            start_failed: BTreeSet::new(),
+            start_pressed: None,
+            stop_failed: BTreeSet::new(),
+            switching: false,
             shot: None,
         }
     }
 }
 
 pub struct Machine {
-    pub cfg: Cfg,
+    id: String,
+    /// Replaced in place when settings that do not touch the connection are saved.
+    cfg: RwLock<Arc<Cfg>>,
     password: String,
     /// The scene screen: whether it is on, and its key.
     screen: Mutex<(bool, String)>,
@@ -311,8 +345,10 @@ pub struct Machine {
 impl Machine {
     pub fn new(host: Host, cfg: &Value, password: String, timing: Timing) -> Arc<Self> {
         let screen = (cfg["screen_on"] == Value::Bool(true), cfg["key"].as_str().unwrap_or("").to_owned());
+        let cfg = Cfg::from(cfg);
         Arc::new_cyclic(|me| Self {
-            cfg: Cfg::from(cfg),
+            id: cfg.id.clone(),
+            cfg: RwLock::new(Arc::new(cfg)),
             password,
             screen: Mutex::new(screen),
             host,
@@ -330,12 +366,62 @@ impl Machine {
     }
 
     pub fn id(&self) -> &str {
-        &self.cfg.id
+        &self.id
+    }
+
+    pub fn cfg(&self) -> Arc<Cfg> {
+        Arc::clone(&self.cfg.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn set_cfg(&self, cfg: Cfg) {
+        *self.cfg.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(cfg);
+    }
+
+    /// Whether `cfg` and `password` can be taken on without connecting again: the same computer, and the same need for audio meters.
+    pub fn same_connection(&self, cfg: &Value, password: &str) -> bool {
+        let (old, new) = (self.cfg(), Cfg::from(cfg));
+        !new.host.is_empty() && (old.host.as_str(), old.port, old.audio.is_empty()) == (new.host.as_str(), new.port, new.audio.is_empty()) && self.password == password
+    }
+
+    /// Take on saved settings, keeping the connection and everything heard over it.
+    pub fn apply(self: &Arc<Self>, cfg: &Value) {
+        let new = Cfg::from(cfg);
+        let audio_changed = self.cfg().audio != new.audio;
+        self.set_screen(cfg["screen_on"] == Value::Bool(true), cfg["key"].as_str().unwrap_or(""));
+        self.set_cfg(new);
+        if audio_changed {
+            self.later(Later::Inputs);
+        }
+        self.publish();
+    }
+
+    /// Carry over from the machine this one replaces what Start began and what went wrong. What OBS was doing is carried too when it is the same
+    /// computer, so a stop while the connection is away is still noticed.
+    pub fn inherit(&self, old: &Machine) {
+        let same = {
+            let (a, b) = (self.cfg(), old.cfg());
+            (a.host.as_str(), a.port) == (b.host.as_str(), b.port)
+        };
+        let before = lock(&old.state);
+        let mut st = lock(&self.state);
+        st.started_by_start.clone_from(&before.started_by_start);
+        st.start_failed.clone_from(&before.start_failed);
+        st.stop_failed.clone_from(&before.stop_failed);
+        st.start_pressed = before.start_pressed;
+        st.captions_sent = before.captions_sent;
+        if same {
+            st.stream.clone_from(&before.stream);
+            st.record.clone_from(&before.record);
+            st.stream_state.clone_from(&before.stream_state);
+            st.record_state.clone_from(&before.record_state);
+            st.unexpected_at = before.unexpected_at;
+            st.record_unexpected_at = before.record_unexpected_at;
+        }
     }
 
     /// The module id the stream status and tally know this computer by.
     pub fn source(&self) -> String {
-        format!("obs_{}", self.cfg.id)
+        format!("obs_{}", self.id)
     }
 
     pub fn screen(&self) -> (bool, String) {
@@ -393,13 +479,24 @@ impl Machine {
     // ---------------------------------------------------------------------------------------------------------- life cycle
     pub fn start(self: &Arc<Self>) {
         let mut task = lock(&self.task);
-        if self.cfg.host.is_empty() || task.as_ref().is_some_and(|t| !t.is_finished()) {
+        if self.cfg().host.is_empty() || task.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
         *task = Some(tokio::spawn(Arc::clone(self).run()));
     }
 
     pub async fn stop(&self) {
+        self.halt().await;
+        if let Some(s) = self.host.using::<StreamsCap>(STREAMS) {
+            s.0.clear(&self.source());
+        }
+        if let Some(t) = self.host.using::<TallyCap>(TALLY) {
+            t.0.clear(&self.source());
+        }
+    }
+
+    /// End the connection and leave what this computer last published, for the machine that replaces it: cleared, it would read as off air.
+    pub async fn halt(&self) {
         let task = lock(&self.task).take();
         if let Some(t) = task {
             t.abort();
@@ -409,17 +506,11 @@ impl Machine {
         if let Some(c) = conn {
             c.close().await;
         }
-        if let Some(s) = self.host.using::<StreamsCap>(STREAMS) {
-            s.0.clear(&self.source());
-        }
-        if let Some(t) = self.host.using::<TallyCap>(TALLY) {
-            t.0.clear(&self.source());
-        }
     }
 
     async fn run(self: Arc<Self>) {
         let mut attempt = 0usize;
-        let events = EVENTS | if self.cfg.audio.is_empty() { 0 } else { METERS };
+        let events = EVENTS | if self.cfg().audio.is_empty() { 0 } else { METERS };
         loop {
             let hear: OnEvent = {
                 let me = std::sync::Weak::clone(&self.me);
@@ -429,7 +520,8 @@ impl Machine {
                     }
                 })
             };
-            let outcome = match Connection::open(self.host.net(), &self.cfg.host, self.cfg.port, &self.password, Some(hear), events).await {
+            let cfg = self.cfg();
+            let outcome = match Connection::open(self.host.net(), &cfg.host, cfg.port, &self.password, Some(hear), events).await {
                 Ok(conn) => {
                     *lock(&self.conn) = Some(Arc::clone(&conn));
                     attempt = 0;
@@ -447,6 +539,7 @@ impl Machine {
                 st.last_bytes = None;
             }
             *lock(&self.conn) = None;
+            lock(&self.captions).clear(); // a line that waited for a reconnect would be long past
             self.publish();
             tokio::time::sleep(self.timing.retry[attempt.min(self.timing.retry.len() - 1)]).await;
             attempt += 1;
@@ -461,12 +554,22 @@ impl Machine {
             st.link = Link::Connected;
             st.error.clear();
             st.ever_connected = true;
+            st.captions_refused = 0;
+            st.switching = false;
         }
         self.publish();
-        let sender = tokio::spawn(Arc::clone(self).send_captions(Arc::clone(conn)));
+        // Dropped with this session, also when the machine is stopped in the middle of it.
+        let mut sender = JoinSet::new();
+        sender.spawn(Arc::clone(self).send_captions(Arc::clone(conn)));
+        self.retry_outputs().await;
         let result = async {
+            let mut refused = 0;
             while !conn.is_closed() {
-                self.poll(conn).await?;
+                match self.poll(conn, false).await {
+                    Ok(()) => refused = 0,
+                    Err(e) if e.is_refusal() && refused < POLLS_REFUSED => refused += 1,
+                    Err(e) => return Err(e),
+                }
                 self.publish();
                 tokio::select! {
                     () = conn.closed() => {}
@@ -476,8 +579,7 @@ impl Machine {
             Ok(())
         }
         .await;
-        sender.abort();
-        let _ = sender.await;
+        sender.shutdown().await;
         result
     }
 
@@ -492,7 +594,7 @@ impl Machine {
         self.read_replay(conn).await;
         self.read_service(conn).await;
         self.read_inputs(conn).await?;
-        self.poll(conn).await
+        self.poll(conn, true).await
     }
 
     async fn read_scenes(&self, conn: &Connection) -> Result<(), ObsError> {
@@ -531,22 +633,38 @@ impl Machine {
         st.service = name;
     }
 
-    /// Every input that has audio (`GetInputMute` answers only for those), and the mute of each.
+    /// Every input that has audio (`GetInputMute` answers only for those), and the mute of each. The watched ones are always asked for and kept.
     async fn read_inputs(&self, conn: &Connection) -> Result<(), ObsError> {
         let d = conn.request("GetInputList", None).await?;
-        let names: Vec<String> = d["inputs"].as_array().into_iter().flatten().filter_map(|i| i["inputName"].as_str().map(str::to_owned)).take(MAX_INPUTS).collect();
-        let captures = d["inputs"].as_array().into_iter().flatten().filter(|i| is_capture(i["inputKind"].as_str().unwrap_or(""))).filter_map(|i| i["inputName"].as_str().map(str::to_owned)).take(MAX_INPUTS).collect();
+        let cfg = self.cfg();
+        let watched = |n: &str| cfg.audio.iter().any(|a| a.0 == n);
+        let (mut names, mut captures) = (Vec::new(), BTreeSet::new());
+        for (at, i) in d["inputs"].as_array().into_iter().flatten().enumerate() {
+            let Some(name) = i["inputName"].as_str() else { continue };
+            if at < MAX_ASKED || watched(name) {
+                names.push(name.to_owned());
+                if is_capture(i["inputKind"].as_str().unwrap_or("")) {
+                    captures.insert(name.to_owned());
+                }
+            }
+        }
         let (mut audio, mut muted) = (Vec::new(), HashMap::new());
         let asked = names.into_iter().map(|n| async move {
             let got = conn.request("GetInputMute", Some(json!({"inputName": n}))).await;
             (n, got)
         });
         let answers: Vec<_> = futures_util::stream::iter(asked).buffered(INPUTS_AT_ONCE).collect().await;
+        let mut room = MAX_INPUTS.saturating_sub(answers.iter().filter(|(n, got)| got.is_ok() && watched(n)).count());
         for (n, got) in answers {
-            if let Ok(m) = got {
-                muted.insert(n.clone(), flag(&m["inputMuted"]));
-                audio.push(n);
+            let Ok(m) = got else { continue };
+            if !watched(&n) {
+                if room == 0 {
+                    continue;
+                }
+                room -= 1;
             }
+            muted.insert(n.clone(), flag(&m["inputMuted"]));
+            audio.push(n);
         }
         let mut st = lock(&self.state);
         st.inputs = audio;
@@ -555,35 +673,63 @@ impl Machine {
         Ok(())
     }
 
-    async fn poll(&self, conn: &Connection) -> Result<(), ObsError> {
+    /// `resumed`: the first look after connecting, when an output that was live and is not has stopped while nobody could hear.
+    async fn poll(&self, conn: &Connection, resumed: bool) -> Result<(), ObsError> {
         let (st_, rec, stats) = tokio::try_join!(conn.request("GetStreamStatus", None), conn.request("GetRecordStatus", None), conn.request("GetStats", None))?;
         let (now, mono) = (epoch(), self.mono());
         let mut st = lock(&self.state);
+        let (live, recording) = (flag(&st_["outputActive"]), flag(&rec["outputActive"]));
+        let (was_live, was_recording) = (flag(&st.stream["outputActive"]), flag(&st.record["outputActive"]));
         st.stream = st_.clone();
         st.record = rec;
         st.stats = stats.clone();
+        if was_live && !live {
+            st.started_by_start.remove("stream");
+        }
+        if was_recording && !recording {
+            st.started_by_start.remove("record");
+        }
+        if resumed {
+            if !live && is_going(&st.stream_state) {
+                st.unexpected_at = now;
+                STOPPED.clone_into(&mut st.stream_state);
+            }
+            if !recording && is_going(&st.record_state) {
+                st.record_unexpected_at = now;
+                STOPPED.clone_into(&mut st.record_state);
+            }
+        }
+        st.settle();
+        if live && (st.stream_state.is_empty() || st.stream_state == STOPPED) {
+            STARTED.clone_into(&mut st.stream_state);
+        }
+        if recording && (st.record_state.is_empty() || st.record_state == STOPPED) {
+            STARTED.clone_into(&mut st.record_state);
+        }
         while st.history.front().is_some_and(|h| now - h.0 > HISTORY_S) {
             st.history.pop_front();
         }
-        if !flag(&st_["outputActive"]) {
-            st.samples.clear();
+        if !live {
             st.last_bytes = None;
+        }
+        if !live && !recording {
+            st.samples.clear();
             return Ok(());
         }
-        if st.stream_state.is_empty() || st.stream_state == "OBS_WEBSOCKET_OUTPUT_STOPPED" {
-            "OBS_WEBSOCKET_OUTPUT_STARTED".clone_into(&mut st.stream_state);
-        }
-        let (nbytes, skipped, total) = (int(&st_["outputBytes"]), int(&st_["outputSkippedFrames"]), int(&st_["outputTotalFrames"]));
-        if let Some(last) = st.last_bytes {
-            if mono > last.0 && nbytes >= last.1 && total >= last.3 {
-                let frames = total - last.3;
-                let kbps = ((nbytes - last.1) as f64 * 8.0 / 1000.0 / (mono - last.0)).round() as i64;
-                let drop = if frames > 0 { ((skipped - last.2) as f64 * 100.0 / frames as f64 * 100.0).round() / 100.0 } else { 0.0 };
-                let row = (now, kbps, round1(float(&st_["outputCongestion"]) * 100.0), drop);
-                st.history.push_back(row);
+        // A recording alone is judged by the render and encode counters; the stream's own are 0.
+        let (nbytes, skipped, total) = if live { (int(&st_["outputBytes"]), int(&st_["outputSkippedFrames"]), int(&st_["outputTotalFrames"])) } else { (0, 0, 0) };
+        if live {
+            if let Some(last) = st.last_bytes {
+                if mono > last.0 && nbytes >= last.1 && total >= last.3 {
+                    let frames = total - last.3;
+                    let kbps = ((nbytes - last.1) as f64 * 8.0 / 1000.0 / (mono - last.0)).round() as i64;
+                    let drop = if frames > 0 { ((skipped - last.2) as f64 * 100.0 / frames as f64 * 100.0).round() / 100.0 } else { 0.0 };
+                    let row = (now, kbps, round1(float(&st_["outputCongestion"]) * 100.0), drop);
+                    st.history.push_back(row);
+                }
             }
+            st.last_bytes = Some((mono, nbytes, skipped, total));
         }
-        st.last_bytes = Some((mono, nbytes, skipped, total));
         let row = [mono, skipped as f64, total as f64, int(&stats["renderSkippedFrames"]) as f64, int(&stats["renderTotalFrames"]) as f64, int(&stats["outputSkippedFrames"]) as f64, int(&stats["outputTotalFrames"]) as f64];
         if st.samples.back().is_some_and(|last| (1..7).any(|i| row[i] < last[i])) {
             st.samples.clear(); // counters reset: a new stream
@@ -603,6 +749,7 @@ impl Machine {
             return; // 20 a second: never publish from here
         }
         let mut later: Option<Later> = None;
+        let mut renamed = None;
         {
             let mut st = lock(&self.state);
             match kind {
@@ -620,9 +767,30 @@ impl Machine {
                         st.preview_scene.clear();
                     }
                 }
-                "SceneListChanged" | "SceneCreated" | "SceneRemoved" | "SceneNameChanged" => {
+                "SceneListChanged" | "SceneCreated" | "SceneRemoved" => {
                     later = Some(Later::Scenes);
                 }
+                "SceneNameChanged" => {
+                    if let (Some(old), Some(new)) = (data["oldSceneName"].as_str(), data["sceneName"].as_str().filter(|n| !n.is_empty())) {
+                        for s in st.scenes.iter_mut().filter(|s| *s == old) {
+                            new.clone_into(s);
+                        }
+                        if st.program == old {
+                            new.clone_into(&mut st.program);
+                        }
+                        if st.preview_scene == old {
+                            new.clone_into(&mut st.preview_scene);
+                        }
+                        renamed = Some((old.to_owned(), new.to_owned()));
+                    }
+                    later = Some(Later::Scenes);
+                }
+                "CurrentSceneCollectionChanging" => st.switching = true,
+                "CurrentSceneCollectionChanged" => {
+                    st.switching = false;
+                    later = Some(Later::All);
+                }
+                "CurrentProfileChanged" => later = Some(Later::Profile),
                 "InputCreated" | "InputRemoved" | "InputNameChanged" => {
                     later = Some(Later::Inputs);
                 }
@@ -635,20 +803,35 @@ impl Machine {
                 }
                 "StreamStateChanged" => {
                     let new = data["outputState"].as_str().unwrap_or("").to_owned();
-                    if new == "OBS_WEBSOCKET_OUTPUT_STOPPED" && !matches!(st.stream_state.as_str(), "OBS_WEBSOCKET_OUTPUT_STOPPING" | "OBS_WEBSOCKET_OUTPUT_STOPPED") {
+                    if stopped_alone(&st.stream_state, &new) {
                         st.unexpected_at = epoch();
-                    } else if new == "OBS_WEBSOCKET_OUTPUT_STARTING" || new == "OBS_WEBSOCKET_OUTPUT_STARTED" {
+                    } else if new == STARTING || new == STARTED {
                         st.unexpected_at = 0.0;
-                        if new == "OBS_WEBSOCKET_OUTPUT_STARTING" {
+                        if new == STARTING {
                             later = Some(Later::Service); // the broadcast OBS picked may have changed
                         }
                     }
+                    if new == STOPPED {
+                        st.started_by_start.remove("stream");
+                    }
                     st.stream_state = new;
                     st.stream["outputActive"] = json!(flag(&data["outputActive"]));
+                    st.settle();
                 }
                 "RecordStateChanged" => {
+                    let new = data["outputState"].as_str().unwrap_or("").to_owned();
+                    if stopped_alone(&st.record_state, &new) {
+                        st.record_unexpected_at = epoch();
+                    } else if new == STARTING || new == STARTED {
+                        st.record_unexpected_at = 0.0;
+                    }
+                    if new == STOPPED {
+                        st.started_by_start.remove("record");
+                    }
                     st.record["outputActive"] = json!(flag(&data["outputActive"]));
-                    st.record["outputPaused"] = json!(data["outputState"] == json!("OBS_WEBSOCKET_OUTPUT_PAUSED"));
+                    st.record["outputPaused"] = json!(new == "OBS_WEBSOCKET_OUTPUT_PAUSED");
+                    st.record_state = new;
+                    st.settle();
                 }
                 "ReplayBufferStateChanged" => (st.replay_available, st.replay_active) = (true, flag(&data["outputActive"])),
                 "ReplayBufferSaved" => {
@@ -659,17 +842,46 @@ impl Machine {
                 _ => {}
             }
         }
+        if let Some((old, new)) = renamed {
+            self.follow_rename(&old, &new);
+        }
         if let Some(l) = later {
             self.later(l);
         }
         self.publish();
     }
 
+    /// A scene renamed in OBS stays its camera's scene: here at once, and in the saved settings.
+    fn follow_rename(&self, old: &str, new: &str) {
+        let mut cfg = (*self.cfg()).clone();
+        if !cfg.tally.iter().any(|t| t.1 == old) {
+            return;
+        }
+        for t in cfg.tally.iter_mut().filter(|t| t.1 == old) {
+            new.clone_into(&mut t.1);
+        }
+        self.set_cfg(cfg);
+        let saved = self.host.update_settings(KEY, |s| {
+            let mut clean = clean_settings(s);
+            for m in clean["machines"].as_array_mut().into_iter().flatten().filter(|m| m["id"] == json!(self.id)) {
+                for t in m["tally"].as_array_mut().into_iter().flatten().filter(|t| t["scene"] == json!(old)) {
+                    t["scene"] = json!(new);
+                }
+            }
+            *s = clean;
+            Ok::<_, ()>(())
+        });
+        if saved.is_err() {
+            tracing::warn!("OBS {}: a renamed tally scene could not be saved", self.cfg().name);
+        }
+    }
+
     fn meters(&self, data: &Value) {
+        let cfg = self.cfg();
         let now = Instant::now();
         let mut st = lock(&self.state);
         for i in data["inputs"].as_array().into_iter().flatten() {
-            let Some(name) = i["inputName"].as_str().filter(|n| self.cfg.audio.iter().any(|a| a.0 == *n)) else { continue };
+            let Some(name) = i["inputName"].as_str().filter(|n| cfg.audio.iter().any(|a| a.0 == *n)) else { continue };
             let peak = i["inputLevelsMul"].as_array().into_iter().flatten().filter_map(|c| c.as_array().filter(|c| c.len() >= 2).and_then(|c| c[1].as_f64())).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
             let level = peak.map_or(FLOOR_DB, db);
             let (_, mut held, mut at) = st.levels.get(name).copied().unwrap_or((FLOOR_DB, FLOOR_DB, None));
@@ -697,6 +909,18 @@ impl Machine {
                     let _ = me.read_inputs(&conn).await;
                 }
                 Later::Service => me.read_service(&conn).await,
+                Later::Profile => {
+                    me.read_service(&conn).await;
+                    me.read_replay(&conn).await;
+                }
+                Later::All => {
+                    // What is refused now is read again at the next change.
+                    let _ = me.read_scenes(&conn).await;
+                    let _ = me.read_inputs(&conn).await;
+                    me.read_service(&conn).await;
+                    me.read_replay(&conn).await;
+                    me.publish();
+                }
             }
         });
     }
@@ -712,37 +936,58 @@ impl Machine {
     }
 
     pub fn health_at(&self, now: f64) -> (&'static str, String) {
-        let where_ = &self.cfg.name;
-        if self.cfg.host.is_empty() {
+        let cfg = self.cfg();
+        let where_ = &cfg.name;
+        if cfg.host.is_empty() {
             return ("warn", format!("{where_}: no address"));
         }
-        let (link, error, live, recording, unexpected_at, reconnecting) = {
-            let st = lock(&self.state);
-            (st.link, st.error.clone(), flag(&st.stream["outputActive"]), flag(&st.record["outputActive"]), st.unexpected_at, flag(&st.stream["outputReconnecting"]))
-        };
-        if link != Link::Connected {
-            return if link == Link::Connecting {
-                ("idle", format!("{where_}: connecting"))
-            } else {
-                ("error", format!("{where_}: {}", if error.is_empty() { "OBS cannot be reached." } else { &error }))
+        let rates = self.rates();
+        let st = lock(&self.state);
+        let missed = st.missed();
+        if st.link != Link::Connected {
+            let why = match st.link {
+                Link::Connecting => "connecting",
+                _ if st.error.is_empty() => "OBS cannot be reached.",
+                _ => &st.error,
+            };
+            return match missed {
+                Some(missed) => ("error", format!("{where_}: {missed} ({why})")),
+                None if st.link == Link::Connecting => ("idle", format!("{where_}: connecting")),
+                None => ("error", format!("{where_}: {why}")),
             };
         }
-        if !live && unexpected_at > 0.0 && now - unexpected_at < self.timing.unexpected.as_secs_f64() {
-            let mins = ((now - unexpected_at) / 60.0).floor() as i64;
-            return ("error", format!("{where_}: the stream stopped by itself {}", if mins < 1 { "a moment ago".to_owned() } else { format!("{mins} min ago") }));
+        if let Some(missed) = missed {
+            return ("error", format!("{where_}: {missed}"));
         }
-        if live && reconnecting {
+        let (live, recording) = (flag(&st.stream["outputActive"]), flag(&st.record["outputActive"]));
+        for (active, at, what) in [(live, st.unexpected_at, "stream"), (recording, st.record_unexpected_at, "recording")] {
+            if !active && at > 0.0 && now - at < self.timing.unexpected.as_secs_f64() {
+                let mins = ((now - at) / 60.0).floor() as i64;
+                return ("error", format!("{where_}: the {what} stopped by itself {}", if mins < 1 { "a moment ago".to_owned() } else { format!("{mins} min ago") }));
+            }
+        }
+        if live && flag(&st.stream["outputReconnecting"]) {
             return ("warn", format!("{where_}: the stream is reconnecting"));
         }
         if live {
-            let st = lock(&self.state);
-            let muted: Vec<&str> = self.cfg.audio.iter().filter(|a| a.1 && st.muted.get(&a.0) == Some(&true)).map(|a| a.0.as_str()).collect();
+            let muted: Vec<&str> = cfg.audio.iter().filter(|a| a.1 && st.muted.get(&a.0) == Some(&true)).map(|a| a.0.as_str()).collect();
             if !muted.is_empty() {
                 return ("warn", format!("{where_}: {} {} muted while live", muted.join(", "), if muted.len() == 1 { "is" } else { "are" }));
             }
+            if cfg.captions && st.captions_refused >= CAPTIONS_REFUSED {
+                return ("warn", format!("{where_}: OBS is refusing the captions"));
+            }
+        }
+        if (recording || cfg.start_record) && st.stats["availableDiskSpace"].as_f64().is_some_and(|mb| mb < LOW_DISK_MB) {
+            return ("warn", format!("{where_}: the recording disk is nearly full"));
+        }
+        if !st.switching && !st.scenes.is_empty() {
+            if let Some((n, scene)) = cfg.tally.iter().find(|t| !st.scenes.contains(&t.1)) {
+                return ("warn", format!("{where_}: camera {n}'s tally scene \"{scene}\" is not in OBS"));
+            }
         }
         if live || recording {
-            let (net, render, encode) = self.rates();
+            let (net, render, encode) = rates;
             let bad: Vec<String> = [("network", net, "dropped (network)"), ("encode", encode, "skipped (encoding)"), ("render", render, "lagged (rendering)")]
                 .iter()
                 .filter(|(_, r, _)| *r > DROP_WARN)
@@ -757,7 +1002,8 @@ impl Machine {
     }
 
     pub fn publish(&self) {
-        if self.cfg.host.is_empty() {
+        let cfg = self.cfg();
+        if cfg.host.is_empty() {
             return;
         }
         let (health, detail) = self.health();
@@ -767,7 +1013,7 @@ impl Machine {
             (live, (live == Some(true)).then(|| epoch() - int(&st.stream["outputDuration"]) as f64 / 1000.0))
         };
         if let Some(s) = self.host.using::<StreamsCap>(STREAMS) {
-            let _ = s.0.publish(&self.source(), StreamEntry { label: self.cfg.name.clone(), on_air: live, health: health.to_owned(), live_since: since, viewers: None, detail });
+            let _ = s.0.publish(&self.source(), StreamEntry { label: cfg.name.clone(), on_air: live, health: health.to_owned(), live_since: since, viewers: None, detail });
         }
         self.publish_tally();
         self.alert(health);
@@ -775,12 +1021,14 @@ impl Machine {
 
     fn publish_tally(&self) {
         let Some(t) = self.host.using::<TallyCap>(TALLY) else { return };
+        let cfg = self.cfg();
         let st = lock(&self.state);
-        if self.cfg.tally.is_empty() || st.link != Link::Connected {
+        if cfg.tally.is_empty() || st.link != Link::Connected {
             t.0.clear(&self.source()); // unknown is not "off air"
             return;
         }
-        let cams = self.cfg.tally.iter().map(|(n, scene)| json!({"n": n, "name": scene, "program": *scene == st.program, "preview": st.studio && *scene == st.preview_scene})).collect();
+        // A camera whose scene is not in OBS is left out: unknown, not "off air".
+        let cams = cfg.tally.iter().filter(|c| st.scenes.contains(&c.1)).map(|(n, scene)| json!({"n": n, "name": scene, "program": *scene == st.program, "preview": st.studio && *scene == st.preview_scene})).collect();
         t.0.publish(&self.source(), cams);
     }
 
@@ -791,26 +1039,27 @@ impl Machine {
             "error" => 2,
             _ => 0,
         };
+        let cfg = self.cfg();
         let bid = {
             let mut st = lock(&self.state);
             if health == "ok" || health == "idle" {
                 st.alerted = "";
                 return;
             }
-            if health == "error" && st.link == Link::Unreachable && !st.ever_connected {
+            if health == "error" && st.link == Link::Unreachable && !st.ever_connected && st.missed().is_none() {
                 return;
             }
             if rank(health) <= rank(st.alerted) {
                 return;
             }
             st.alerted = if health == "error" { "error" } else { "warn" };
-            if health == "error" { self.cfg.alert_error.clone() } else { self.cfg.alert_warn.clone() }
+            if health == "error" { cfg.alert_error.clone() } else { cfg.alert_warn.clone() }
         };
         let Some(buttons) = self.host.using::<AlertButtonsCap>(ALERT_BUTTONS) else { return };
         if bid.is_empty() || !buttons.0.exists(&bid) || buttons.0.is_on(&bid) {
             return;
         }
-        buttons.0.press(&bid, &format!("OBS ({})", self.cfg.name));
+        buttons.0.press(&bid, &format!("OBS ({})", cfg.name));
     }
 
     // ---------------------------------------------------------------------------------------------------------- acting
@@ -884,10 +1133,14 @@ impl Machine {
             return Err(ObsError::new("The replay buffer is off in OBS: switch it on under Settings > Output."));
         }
         let conn = self.connected()?;
-        if which == "stream" && action == "stop" {
-            "OBS_WEBSOCKET_OUTPUT_STOPPING".clone_into(&mut lock(&self.state).stream_state); // an operator's stop is not "stopped by itself"
+        // An operator's stop is not "stopped by itself".
+        let stopping = (action == "stop" && which != "replay").then(|| std::mem::replace(lock(&self.state).state_of(which), STOPPING.to_owned()));
+        if let Err(e) = conn.request(req, None).await {
+            if let Some(before) = stopping {
+                *lock(&self.state).state_of(which) = before;
+            }
+            return Err(e);
         }
-        conn.request(req, None).await?;
         if which == "record" && action == "pause" {
             // OBS accepts PauseRecord and does nothing when the recording cannot pause (Simple output mode with recording quality "Same as stream"), so
             // look before saying it worked.
@@ -902,34 +1155,92 @@ impl Machine {
         Ok(())
     }
 
-    /// Relay's Start was pressed: begin the outputs this computer is set to begin with it, if OBS is reachable and not already doing them. A failure is
-    /// logged, never raised: Start goes ahead without it.
+    /// Relay's Start was pressed: begin the outputs this computer is set to begin with it, if OBS is not already doing them. What OBS does not begin is
+    /// an error in this computer's health, tried again when it reconnects; Start itself goes ahead without it.
     pub async fn follow_start(&self) {
-        for (which, wanted) in [("record", self.cfg.start_record), ("stream", self.cfg.start_stream)] {
-            let busy = {
-                let st = lock(&self.state);
-                flag(&st.stream_or_record(which)["outputActive"])
-            };
-            if !wanted || !self.is_connected() || busy {
-                continue;
-            }
-            if let Ok(()) = self.output(which, "start").await {
-                lock(&self.state).started_by_start.insert(if which == "record" { "record" } else { "stream" });
-                self.host.record("obs.start", &format!("OBS ({}): started the {which} because Start was pressed", self.cfg.name), self.id()).await;
-            } else { tracing::warn!("OBS {}: could not start the {which} with Start", self.cfg.name) }
+        let cfg = self.cfg();
+        if cfg.host.is_empty() {
+            return;
         }
+        {
+            let mut st = lock(&self.state);
+            st.stop_failed.clear();
+            st.start_pressed = Some(Instant::now());
+        }
+        for (which, wanted) in [("record", cfg.start_record), ("stream", cfg.start_stream)] {
+            if wanted {
+                self.begin(which).await;
+            }
+        }
+        self.publish();
+    }
+
+    async fn begin(&self, which: &'static str) {
+        let busy = flag(&lock(&self.state).active(which)["outputActive"]);
+        if self.is_connected() {
+            if busy {
+                lock(&self.state).start_failed.remove(which);
+                return;
+            }
+            if self.output(which, "start").await.is_ok() {
+                {
+                    let mut st = lock(&self.state);
+                    st.started_by_start.insert(which);
+                    st.start_failed.remove(which);
+                }
+                self.host.record("obs.start", &format!("OBS ({}): started the {which} because Start was pressed", self.cfg().name), self.id()).await;
+                return;
+            }
+        }
+        tracing::warn!("OBS {}: could not start the {which} with Start", self.cfg().name);
+        lock(&self.state).start_failed.insert(which);
     }
 
     /// Relay's Stop was pressed: end only what Start began here, never an output the operator started by hand.
     pub async fn follow_stop(&self) {
-        let began: Vec<&'static str> = lock(&self.state).started_by_start.iter().copied().collect();
+        let began: Vec<&'static str> = {
+            let mut st = lock(&self.state);
+            st.start_failed.clear();
+            st.started_by_start.union(&st.stop_failed).copied().collect()
+        };
         for which in began {
-            if !self.is_connected() {
-                break;
-            }
-            if let Ok(()) = self.output(which, "stop").await { self.host.record("obs.stop", &format!("OBS ({}): stopped the {which} because Stop was pressed", self.cfg.name), self.id()).await } else { tracing::warn!("OBS {}: could not stop the {which} with Stop", self.cfg.name) }
+            self.end(which).await;
         }
-        lock(&self.state).started_by_start.clear();
+        self.publish();
+    }
+
+    async fn end(&self, which: &'static str) {
+        let done = self.is_connected() && self.output(which, "stop").await.is_ok();
+        {
+            let mut st = lock(&self.state);
+            if done {
+                st.started_by_start.remove(which);
+                st.stop_failed.remove(which);
+            } else {
+                st.stop_failed.insert(which);
+            }
+        }
+        if done {
+            self.host.record("obs.stop", &format!("OBS ({}): stopped the {which} because Stop was pressed", self.cfg().name), self.id()).await;
+        } else {
+            tracing::warn!("OBS {}: could not stop the {which} with Stop", self.cfg().name);
+        }
+    }
+
+    /// Back again: try what Start or Stop could not do.
+    async fn retry_outputs(&self) {
+        let (start, stop): (Vec<&'static str>, Vec<&'static str>) = {
+            let st = lock(&self.state);
+            let fresh = st.start_pressed.is_some_and(|at| at.elapsed() < self.timing.start_retry);
+            (st.start_failed.iter().copied().filter(|_| fresh).collect(), st.stop_failed.iter().copied().collect())
+        };
+        for which in start {
+            self.begin(which).await;
+        }
+        for which in stop {
+            self.end(which).await;
+        }
+        self.publish();
     }
 
     /// The sources of `scene`, top first: each one's name and whether it is shown.
@@ -1016,7 +1327,7 @@ impl Machine {
     /// The watched inputs' meters and mutes.
     pub fn audio(&self) -> Vec<Value> {
         let (now, st) = (Instant::now(), lock(&self.state));
-        self.cfg
+        self.cfg()
             .audio
             .iter()
             .map(|(name, _)| {
@@ -1053,22 +1364,24 @@ impl Machine {
 
     // ---------------------------------------------------------------------------------------------------------- captions
     pub fn wants(&self, stream: &str, lang: &str) -> bool {
-        if !self.cfg.captions {
+        let cfg = self.cfg();
+        if !cfg.captions {
             return false;
         }
-        if self.cfg.caption_lang == SOURCE_LANGUAGE {
+        if cfg.caption_lang == SOURCE_LANGUAGE {
             return stream == "transcription";
         }
-        stream == "translation" && lang == self.cfg.caption_lang
+        stream == "translation" && lang == cfg.caption_lang
     }
 
     /// A finished line, held for the caption delay (to line up with a delayed stream) before it is queued.
     pub fn caption_line(self: &Arc<Self>, line: String) {
-        if self.cfg.caption_delay > 0.0 {
+        let delay = self.cfg().caption_delay;
+        if delay > 0.0 {
             // More lines than a delay could ever hold is a runaway source: the newest is dropped.
             let Ok(place) = Arc::clone(&self.delayed).try_acquire_owned() else { return };
             let me = Arc::clone(self);
-            let wait = Duration::from_secs_f64(self.cfg.caption_delay);
+            let wait = Duration::from_secs_f64(delay);
             tokio::spawn(async move {
                 let _place = place;
                 tokio::time::sleep(wait).await;
@@ -1105,8 +1418,8 @@ impl Machine {
                 {
                     let mut st = lock(&self.state);
                     match r {
-                        Ok(_) => (st.captions_sent, st.caption_error) = (st.captions_sent + 1, String::new()),
-                        Err(e) => st.caption_error = e.0,
+                        Ok(_) => (st.captions_sent, st.captions_refused, st.caption_error) = (st.captions_sent + 1, 0, String::new()),
+                        Err(e) => (st.captions_refused, st.caption_error) = (st.captions_refused.saturating_add(1), e.0),
                     }
                 }
                 tokio::time::sleep(self.timing.caption_gap).await;
@@ -1117,7 +1430,7 @@ impl Machine {
     // ---------------------------------------------------------------------------------------------------------- the channels core lists
     /// This computer's scenes as the channels it reports: each OBS scene is a video source channel in core, so a scene and the camera it shows can be named once.
     pub fn channels(&self) -> Vec<Value> {
-        lock(&self.state).scenes.iter().map(|n| json!({"key": format!("{}:{n}", self.cfg.id), "kind": "video", "direction": "source", "gear_name": n})).collect()
+        lock(&self.state).scenes.iter().map(|n| json!({"key": format!("{}:{n}", self.id), "kind": "video", "direction": "source", "gear_name": n})).collect()
     }
 
     // ---------------------------------------------------------------------------------------------------------- admin view
@@ -1128,7 +1441,7 @@ impl Machine {
         let (s, r, stats) = (&st.stream, &st.record, &st.stats);
         let yt = &st.youtube;
         json!({
-            "id": self.cfg.id, "state": st.link.word(), "error": st.error, "health": health, "detail": detail,
+            "id": self.id, "state": st.link.word(), "error": st.error, "health": health, "detail": detail,
             "version": st.version, "scenes": st.scenes, "program": st.program,
             "studio": st.studio, "preview_scene": st.preview_scene,
             "stream": {"active": flag(&s["outputActive"]), "reconnecting": flag(&s["outputReconnecting"]), "duration_ms": int(&s["outputDuration"]),
@@ -1153,11 +1466,49 @@ enum Later {
     Scenes,
     Inputs,
     Service,
+    Profile,
+    All,
+}
+
+const STARTING: &str = "OBS_WEBSOCKET_OUTPUT_STARTING";
+const STARTED: &str = "OBS_WEBSOCKET_OUTPUT_STARTED";
+const STOPPING: &str = "OBS_WEBSOCKET_OUTPUT_STOPPING";
+const STOPPED: &str = "OBS_WEBSOCKET_OUTPUT_STOPPED";
+
+/// Whether an output last heard in `state` was running and nobody had asked it to stop.
+fn is_going(state: &str) -> bool {
+    !matches!(state, "" | STOPPING | STOPPED)
+}
+
+/// Stopped without passing through "stopping". An output never heard of counts: its end is all that was seen.
+fn stopped_alone(before: &str, new: &str) -> bool {
+    new == STOPPED && !matches!(before, STOPPING | STOPPED)
 }
 
 impl State {
-    fn stream_or_record(&self, which: &str) -> &Value {
+    fn active(&self, which: &str) -> &Value {
         if which == "record" { &self.record } else { &self.stream }
+    }
+
+    fn state_of(&mut self, which: &str) -> &mut String {
+        if which == "record" { &mut self.record_state } else { &mut self.stream_state }
+    }
+
+    /// Forget a failed Start once the output runs, and a failed Stop once it does not.
+    fn settle(&mut self) {
+        let (live, recording) = (flag(&self.stream["outputActive"]), flag(&self.record["outputActive"]));
+        let on = |w: &str| if w == "record" { recording } else { live };
+        self.start_failed.retain(|w| !on(w));
+        self.stop_failed.retain(|w| on(w));
+    }
+
+    /// What Start or Stop asked of OBS that it has not done.
+    fn missed(&self) -> Option<String> {
+        let name = |w: &str| if w == "record" { "recording" } else { "stream" };
+        if let Some(w) = self.start_failed.iter().next() {
+            return Some(format!("OBS did not start the {} with Start", name(w)));
+        }
+        self.stop_failed.iter().next().map(|w| format!("OBS did not stop the {} with Stop", name(w)))
     }
 }
 

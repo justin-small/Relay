@@ -175,6 +175,10 @@
     head.appendChild(el('h4', '', m.preview ? 'Program' : 'Bitrate'));
     card.appendChild(head);
     if (m.preview) {
+      const old = pill('Preview not updating', 'idle');
+      old.classList.add('obsstale');
+      old.hidden = true;
+      head.appendChild(old);
       const img = el('img', 'obspreview');
       img.alt = 'Preview of ' + lv.program;
       img.dataset.machine = m.id;
@@ -272,19 +276,21 @@
     const box = el('div');
     if (!m.id || !can('obs.manage')) return box;
     const r = await send('GET', '/api/admin/obs/screen/' + encodeURIComponent(m.id));
+    // Only this box is drawn again: the settings around it may be half typed.
+    const again = async function () { box.replaceWith(await screenControls(m)); };
     box.appendChild(el('h4', '', 'Scene screen for a tablet'));
     box.appendChild(el('p', 'note', 'A page of big scene buttons for this computer. The link is its only key: anyone with it '
       + 'can switch scenes, and a new link stops the old one.'));
     const ctl = el('div', 'ctl');
     ctl.appendChild(button(r.on ? 'Turn screen off' : 'Turn screen on', async function () {
       await send('PUT', '/api/admin/obs/screen/' + encodeURIComponent(m.id), { on: !r.on });
-      render(true);
+      await again();
     }));
     if (r.on) {
       ctl.appendChild(button('New link', async function () {
         if (!(await relayUI.confirm('The old link stops working. Continue?'))) return;
         await send('PUT', '/api/admin/obs/screen/' + encodeURIComponent(m.id), { on: true, rotate: true });
-        render(true);
+        await again();
       }));
       const linkBox = el('input', 'grow mono'); linkBox.readOnly = true; linkBox.value = r.link;
       linkBox.setAttribute('aria-label', 'Scene screen link');
@@ -433,8 +439,7 @@
     return c;
   }
 
-  function render(reload) {
-    if (reload) { dirty = false; shownSettings = ''; return refresh(); }
+  function render() {
     const open = {};
     document.querySelectorAll('#obsMachines details.sect').forEach(function (d, i) { open[i] = d.open; });
     const box = $('obsMachines');
@@ -469,7 +474,7 @@
       const fresh = liveBox(view);
       if (old && old.dataset.sig === sig) {
         // Same buttons: take the new status lines, pills and chart, keep the rest.
-        [['.obsstatus .phead', '.obsstatus .phead'], ['.obsstatus dl', '.obsstatus dl'],
+        [['.obsstatus .phead', '.obsstatus .phead'], ['.obsstatus > p.note', '.obsstatus > p.note'], ['.obsstatus dl', '.obsstatus dl'],
          ['.obsside .obschart, .obsside p.note', '.obsside .obschart, .obsside p.note']].forEach(function (q) {
           const a = old.querySelector(q[0]), b = fresh.querySelector(q[1]);
           if (a && b) a.replaceWith(b);
@@ -575,8 +580,15 @@
       if (loading[id]) return;
       loading[id] = true;
       const next = new Image();
-      next.onload = next.onerror = function () {
+      // A picture that could not be refreshed stays, marked as old.
+      const done = function (fresh) {
         loading[id] = false;
+        const card = img.closest('.obsside');
+        const mark = card && card.querySelector('.obsstale');
+        if (mark) mark.hidden = fresh;
+      };
+      next.onload = next.onerror = function () {
+        done(!!next.naturalWidth);
         if (next.naturalWidth) {
           const prev = img.dataset.url;
           img.src = next.src; img.dataset.url = next.src;
@@ -585,8 +597,8 @@
       };
       fetch('/api/admin/obs/preview/' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' })
         .then(function (r) { return r.ok ? r.blob() : null; })
-        .then(function (b) { if (b) next.src = URL.createObjectURL(b); else loading[id] = false; })
-        .catch(function () { loading[id] = false; });
+        .then(function (b) { if (b) next.src = URL.createObjectURL(b); else done(false); })
+        .catch(function () { done(false); });
     });
   }, 1000);
   setInterval(function () { if (visible()) refresh(); }, 2000);

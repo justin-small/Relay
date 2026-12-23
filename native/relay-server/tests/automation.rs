@@ -111,6 +111,24 @@ async fn rules_that_set_each_other_off_are_stopped() {
     assert_eq!(stopped.iter().map(|e| e["rule"].as_str().unwrap_or("")).collect::<std::collections::BTreeSet<_>>(), ["a", "d"].into());
 }
 
+#[tokio::test]
+async fn a_stream_that_cannot_be_seen_is_not_off_air() {
+    use relay_core::caps::{StreamBoard, StreamEntry, StreamsCap, STREAMS};
+    let say = |id: &str, on: &str| rule(id, on, json!([{"action": "test.say", "value": id}]));
+    let mut r = rig("air", json!({"rules": [say("off", "air.off")]}));
+    let status = Arc::new(relay_server::status::StreamStatus::new());
+    let entry = |on_air| StreamEntry { label: "OBS".into(), on_air, health: "ok".into(), live_since: None, viewers: None, detail: String::new() };
+    let board = relay_server::modcaps::StreamBoardForModules(Arc::clone(&status));
+    board.publish("obs", entry(Some(true))).expect("published");
+    r.host.provide("test", STREAMS, Arc::new(StreamsCap(Arc::new(relay_server::modcaps::StreamBoardForModules(Arc::clone(&status))))));
+    // Long enough for two ticks each time.
+    assert!(tokio::time::timeout(Duration::from_millis(2200), r.ran.recv()).await.is_err());
+    board.publish("obs", entry(None)).expect("published");
+    assert!(tokio::time::timeout(Duration::from_millis(2200), r.ran.recv()).await.is_err(), "unknown fires nothing");
+    board.publish("obs", entry(Some(false))).expect("published");
+    assert_eq!(next(&mut r.ran).await, "off");
+}
+
 fn plan_now() -> Arc<relay_core::caps::PlanCap> {
     Arc::new(relay_core::caps::PlanCap {
         service_types: Box::new(Vec::new),
