@@ -43,6 +43,8 @@ const FAKE_TICK: Duration = Duration::from_millis(5);
 pub const FIRST_PATCHED: [&str; 2] = ["alerts", "test"];
 pub const CORE_DESTINATIONS: [(&str, &str); 2] = [("alerts", "Alert tones"), ("test", "Test tone")];
 const MAX_CHANNELS_PER_DEVICE: usize = 32;
+/// What a route change answers when the routes cannot be read back.
+pub const ROUTES_UNREAD: &str = "The audio bus could not read the routes, so it is still playing the earlier ones.";
 
 /// Where the saved setting lives (config.json, through `relay-config`; a map in a test).
 pub trait Store: Send + Sync {
@@ -112,14 +114,16 @@ pub struct AudioBus {
     cards: Fresh<Vec<DeviceInfo>>,
     routes_gen: AtomicU64,
     changed: watch::Sender<u64>,
+    /// Sound cards came or went: what [`AudioBus::devices_changed`] hands out.
+    plugged: watch::Sender<u64>,
+    signal: Arc<ChangeSignal>,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
     watcher: Mutex<Option<DeviceWatcher>>,
 }
 
-fn supervisor(engine: Arc<Engine>, fake: Option<Arc<FakeBackend>>, signal: Arc<ChangeSignal>, stop: Arc<AtomicBool>) {
+fn supervisor(engine: Arc<Engine>, fake: Option<Arc<FakeBackend>>, signal: Arc<ChangeSignal>, mut seen: u64, plugged: watch::Sender<u64>, stop: Arc<AtomicBool>) {
     let start = Instant::now();
-    let mut seen = signal.count();
     let mut last = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let changed = signal.wait(&mut seen, if fake.is_some() { FAKE_TICK } else { SUPERVISE_EVERY });
@@ -128,31 +132,13 @@ fn supervisor(engine: Arc<Engine>, fake: Option<Arc<FakeBackend>>, signal: Arc<C
         }
         if changed {
             engine.retry_now();
+            plugged.send_modify(|n| *n += 1);
         }
         if changed || last.elapsed() >= SUPERVISE_EVERY {
             last = Instant::now();
             engine.supervise();
         }
     }
-}
-
-/// The name the engine's device backend knows a saved device by. A saved selector is what the admin page picked from a list: a bare
-/// name, or "<host API>: <name>" (what PortAudio labelled devices). The engine opens devices by name, so a selector is kept when the
-/// engine lists a device of that name, or mapped to the part after the first ": " when that is one. Anything else is passed on
-/// unchanged: the engine then reports the device as missing, as it does for any unplugged one.
-pub fn engine_device(selector: &Value, names: &[String]) -> Value {
-    let Some(sel) = selector.as_str().map(str::trim).filter(|s| !s.is_empty()) else { return selector.clone() };
-    let known: HashMap<String, &String> = names.iter().map(|n| (n.to_lowercase(), n)).collect();
-    let mut candidates = vec![sel.to_owned()];
-    if let Some((_, rest)) = sel.split_once(": ") {
-        candidates.push(rest.trim().to_owned());
-    }
-    for c in candidates {
-        if let Some(n) = known.get(&c.to_lowercase()) {
-            return json!(n);
-        }
-    }
-    selector.clone()
 }
 
 fn dbfs(linear: f32) -> f64 {
@@ -179,6 +165,36 @@ fn state_name(s: StreamState) -> &'static str {
     }
 }
 
+/// The listing of one direction: `value` is what a setting saves, `label` what the operator reads. Cards that share a name are
+/// saved by their id, which stays the same whichever the system lists first, and are told apart as "Name", "Name (2)".
+pub fn device_list(devices: &[DeviceInfo], inputs: bool) -> Vec<Value> {
+    let mut shown: Vec<&DeviceInfo> = devices.iter().filter(|d| if inputs { d.inputs > 0 } else { d.outputs > 0 }).collect();
+    // Only cards of one name change places, so their numbers follow their ids.
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (i, d) in shown.iter().enumerate() {
+        first.entry(d.name.as_str()).or_insert(i);
+    }
+    shown.sort_by_cached_key(|d| (first.get(d.name.as_str()).copied(), d.id.clone()));
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for d in &shown {
+        *count.entry(d.name.as_str()).or_default() += 1;
+    }
+    let mut nth: HashMap<&str, usize> = HashMap::new();
+    shown
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let (channels, default) = if inputs { (d.inputs, d.is_default_input) } else { (d.outputs, d.is_default_output) };
+            let shared = count.get(d.name.as_str()).is_some_and(|n| *n > 1);
+            let n = nth.entry(d.name.as_str()).and_modify(|n| *n += 1).or_insert(1);
+            let label = if *n > 1 { format!("{} ({n})", d.name) } else { d.name.clone() };
+            let value = if shared && !d.id.is_empty() { &d.id } else { &d.name };
+            // The system names its default by name, so of cards that share it only the first is marked.
+            json!({"index": i, "name": d.name, "label": label, "value": value, "channels": channels, "default": default && *n == 1, "rate": d.default_rate})
+        })
+        .collect()
+}
+
 /// `("<output id>", channel from 1)` for a destination end key "out:<id>:<n>".
 pub fn split_out(key: &str) -> Option<(String, i64)> {
     let rest = key.strip_prefix("out:")?;
@@ -191,6 +207,9 @@ impl AudioBus {
     /// [`apply`](Self::apply), and with nothing patched nothing ever is.
     pub fn new(backing: Backing, store: Arc<dyn Store>, channels: Arc<Channels>, routing: Arc<Routing>) -> Arc<Self> {
         let signal = ChangeSignal::new();
+        // Counted before anything can notify, so no change is missed while the thread starts.
+        let seen = signal.count();
+        let (plugged, _) = watch::channel(0);
         let (engine, fake, watcher): (Arc<Engine>, Option<Arc<FakeBackend>>, Option<DeviceWatcher>) = match backing {
             Backing::Cpal => {
                 let b = Arc::new(CpalBackend::new());
@@ -200,8 +219,8 @@ impl AudioBus {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (e, f, s, st) = (std::sync::Arc::clone(&engine), fake.clone(), signal, std::sync::Arc::clone(&stop));
-            std::thread::Builder::new().name("relay-bus-supervisor".into()).spawn(move || supervisor(e, f, s, st)).ok()
+            let (e, f, s, p, st) = (std::sync::Arc::clone(&engine), fake.clone(), Arc::clone(&signal), plugged.clone(), std::sync::Arc::clone(&stop));
+            std::thread::Builder::new().name("relay-bus-supervisor".into()).spawn(move || supervisor(e, f, s, seen, p, st)).ok()
         };
         let (changed, _) = watch::channel(0);
         let bus = Arc::new(Self {
@@ -215,6 +234,8 @@ impl AudioBus {
             cards: Fresh::default(),
             routes_gen: AtomicU64::new(0),
             changed,
+            plugged,
+            signal,
             stop,
             thread: Mutex::new(thread),
             watcher: Mutex::new(watcher),
@@ -336,25 +357,29 @@ impl AudioBus {
             .wrapping_add(self.routing.generation())
     }
 
-    /// Every audio route into one of the bus's output channels. Read from the cache while it is fresh.
+    /// Every audio route into one of the bus's output channels. Read from the cache while it is fresh. A read that fails gives the
+    /// routes last read: "could not read" is not "there are none", which would silence every output.
     pub async fn routes(&self) -> Vec<Route> {
+        match self.read_fresh().await {
+            Ok(routes) => routes,
+            Err(e) => {
+                tracing::warn!("The audio bus routes could not be read: the database is not ready ({e:?})");
+                self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).routes.clone()
+            }
+        }
+    }
+
+    async fn read_fresh(&self) -> Result<Vec<Route>> {
         let key = self.cache_key();
         {
             let c = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if c.key == key && c.at.is_some_and(|t| t.elapsed() < MAX_AGE) {
-                return c.routes.clone();
+                return Ok(c.routes.clone());
             }
         }
-        match read_routes(&self.channels, &self.routing).await {
-            Ok(routes) => {
-                *self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Cache { key, at: Some(Instant::now()), routes: routes.clone() };
-                routes
-            }
-            Err(e) => {
-                tracing::warn!("The audio bus routes could not be read: the database is not ready ({e:?})");
-                Vec::new()
-            }
-        }
+        let routes = read_routes(&self.channels, &self.routing).await?;
+        *self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Cache { key, at: Some(Instant::now()), routes: routes.clone() };
+        Ok(routes)
     }
 
     /// The crosspoints the bus should run, `[{in, out, ch, gain_db}]`, built from core routes.
@@ -435,29 +460,12 @@ impl AudioBus {
     }
 
     // -- the engine -----------------------------------------------------------------------------------------------
-    fn for_engine(&self, cfg: &Value) -> Value {
-        if self.fake.is_some() {
-            return cfg.clone(); // the fake backend's devices are named by the test that made them
-        }
-        let names: Vec<String> = cpal_devices().into_iter().map(|d| d.name).collect();
-        let mut out = cfg.clone();
-        for (list, kind) in [("lanes", "source"), ("outputs", "output")] {
-            for item in out[list].as_array_mut().into_iter().flatten() {
-                if item[kind].as_str() == Some("portaudio") {
-                    let mapped = engine_device(&item["device"], &names);
-                    item["device"] = mapped;
-                }
-            }
-        }
-        out
-    }
-
     /// Make the bus match `cfg`, touching only what changed: a device or output that is the same as before keeps running.
     pub async fn apply(self: &Arc<Self>, cfg: &Value) {
         let cfg = normalize(cfg);
         self.report_channels(&cfg).await;
         let patches = self.destination_patches().await;
-        let engine_cfg = engine_config(&self.for_engine(&cfg));
+        let engine_cfg = engine_config(&cfg);
         let me = std::sync::Arc::clone(self);
         let ok = tokio::task::spawn_blocking(move || me.engine.apply(&engine_cfg)).await;
         match ok {
@@ -476,6 +484,10 @@ impl AudioBus {
 
     /// A route into an output channel changed (from any page): run the bus on the matrix the routes now say.
     pub async fn reapply(self: &Arc<Self>) -> String {
+        if let Err(e) = self.read_fresh().await {
+            tracing::warn!("The audio bus routes could not be read back: {e:?}");
+            return ROUTES_UNREAD.to_owned();
+        }
         let mut cfg = self.config();
         cfg["matrix"] = json!(self.matrix_from_routes().await);
         self.apply(&cfg).await;
@@ -562,39 +574,49 @@ impl AudioBus {
     // -- the sound cards ------------------------------------------------------------------------------------------
     /// The sound cards that take input (`inputs: true`) or give output, as the Audio bus page lists them.
     pub async fn devices(&self, inputs: bool) -> Vec<Value> {
-        if let Some(f) = &self.fake {
-            let _ = f;
-            let names = if inputs { ["default", "Fake Mic"] } else { ["default", "Fake Speaker"] };
-            return names.iter().enumerate().map(|(i, n)| json!({"index": i, "name": n, "label": n, "channels": 2, "default": i == 0})).collect();
-        }
-        self.cards
-            .get(MAX_AGE, cpal_devices)
-            .await
+        device_list(&self.listed(inputs, MAX_AGE).await, inputs)
+    }
+
+    async fn listed(&self, inputs: bool, max_age: Duration) -> Vec<DeviceInfo> {
+        let Some(fake) = &self.fake else { return self.cards.get(max_age, cpal_devices).await };
+        fake.devices(inputs)
             .into_iter()
-            .filter(|d| if inputs { d.inputs > 0 } else { d.outputs > 0 })
-            .enumerate()
-            .map(|(i, d)| {
-                let (channels, default) = if inputs { (d.inputs, d.is_default_input) } else { (d.outputs, d.is_default_output) };
-                json!({"index": i, "name": d.name, "label": d.name, "channels": channels, "default": default, "rate": d.default_rate})
+            .map(|(name, channels, rate)| {
+                let default = name == "default";
+                DeviceInfo { id: name.clone(), name, inputs: if inputs { channels } else { 0 }, outputs: if inputs { 0 } else { channels }, default_rate: rate, is_default_input: inputs && default, is_default_output: !inputs && default }
             })
             .collect()
     }
 
     /// Each input channel of each sound card is an audio source channel in core (#542). A card that is gone turns missing there, with
-    /// any name an operator gave it.
+    /// any name an operator gave it. The list is read afresh: this runs because it may just have changed.
     pub async fn report_input_channels(&self) {
-        let found: Vec<Value> = self
-            .devices(true)
-            .await
+        let found: Vec<Value> = device_list(&self.listed(true, Duration::ZERO).await, true)
             .iter()
             .flat_map(|d| {
                 let label = d["label"].as_str().unwrap_or("").to_owned();
-                let name = d["name"].as_str().unwrap_or("").to_owned();
-                let n = (d["channels"].as_u64().unwrap_or(0) as usize).min(MAX_CHANNELS_PER_DEVICE);
-                (1..=n).map(move |c| json!({"key": format!("{label}#{c}"), "kind": "audio", "direction": "source", "number": c, "gear_name": format!("{name} {c}")}))
+                let n = d["channels"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)).min(MAX_CHANNELS_PER_DEVICE);
+                (1..=n).map(move |c| json!({"key": format!("{label}#{c}"), "kind": "audio", "direction": "source", "number": c, "gear_name": format!("{label} {c}")}))
             })
             .collect();
         self.channels.report(DEVICE_PROVIDER, &found).await;
+    }
+
+    /// Wakes when sound cards are plugged in or out, or the default changes.
+    pub fn devices_changed(&self) -> watch::Receiver<u64> {
+        self.plugged.subscribe()
+    }
+
+    /// Say the sound cards changed, as the system's watcher does (the fake backend has none).
+    pub fn notify_devices_changed(&self) {
+        self.signal.notify();
+    }
+
+    /// Keep the channel directory's sound card inputs current. Runs until the caller drops it.
+    pub async fn follow_devices(self: Arc<Self>, mut changed: watch::Receiver<u64>) {
+        while changed.changed().await.is_ok() {
+            self.report_input_channels().await;
+        }
     }
 
     // -- what the Python side drives --------------------------------------------------------------------------------

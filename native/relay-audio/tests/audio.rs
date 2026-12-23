@@ -628,3 +628,76 @@ async fn merging_moves_routes_and_presets_to_the_kept_channel() {
         assert_eq!(rows, [(3, 1)], "{sql}");
     }
 }
+
+// ------------------------------------------------------------------------------------------------- audit (issue 1072)
+#[tokio::test]
+async fn routes_that_cannot_be_read_leave_the_outputs_playing() {
+    let w = world().await;
+    let cells = json!([{"in": 1, "out": "main", "ch": 1}]);
+    w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": setup_payload()["outputs"], "matrix": cells})).await.unwrap();
+    let World { _auth: auth, .. } = &w;
+    sqlx::query("drop table routes").execute(auth.pool()).await.unwrap();
+    w.bus.invalidate();
+    let saved = w.bus.save(&json!({"lanes": setup_payload()["lanes"], "outputs": setup_payload()["outputs"]})).await.unwrap();
+    assert_eq!(saved["config"]["matrix"].as_array().unwrap().len(), 1);
+    assert_eq!(w.bus.status()["matrix"].as_array().unwrap().len(), 1, "the engine keeps the last routes it read");
+    w.bus.invalidate();
+    assert_eq!(w.bus.reapply().await, relay_audio::bus::ROUTES_UNREAD, "and a route change says it did not take");
+    assert_eq!(w.bus.status()["matrix"].as_array().unwrap().len(), 1);
+    w.bus.close();
+}
+
+#[test]
+fn a_v2_sound_card_name_loses_its_host_api_with_the_card_unplugged() {
+    let cfg = normalize(&json!({
+        "lanes": [
+            {"lane": 1, "source": "portaudio", "device": "ALSA: USB Audio (hw:1,0)"},
+            {"lane": 2, "source": "ndi", "device": "MME: a camera"},
+            {"lane": 3, "device": "Scarlett: left"}
+        ],
+        "outputs": [{"id": "main", "device": "Core Audio: Scarlett 2i2"}]
+    }));
+    assert_eq!(cfg["lanes"][0]["device"], "USB Audio (hw:1,0)");
+    assert_eq!(cfg["lanes"][1]["device"], "MME: a camera", "only a sound card's name is rewritten");
+    assert_eq!(cfg["lanes"][2]["device"], "Scarlett: left", "only a host API is taken off");
+    assert_eq!(cfg["outputs"][0]["device"], "Scarlett 2i2");
+}
+
+#[tokio::test]
+async fn a_sound_card_plugged_in_after_start_joins_the_channel_directory() {
+    let w = world().await;
+    let changed = w.bus.devices_changed();
+    w.bus.report_input_channels().await;
+    let follow = tokio::spawn(std::sync::Arc::clone(&w.bus).follow_devices(changed));
+    let fake = w.bus.fake().unwrap();
+    fake.add_input("New Card", relay_bus::fake::DeviceSpec::new(2, 48000, 480), relay_bus::fake::signal::silence());
+    w.bus.notify_devices_changed();
+    let channels = std::sync::Arc::clone(&w.channels);
+    wait_for("the new card's channels", || {
+        let channels = std::sync::Arc::clone(&channels);
+        async move { channels.listing("audio").await.unwrap().iter().any(|c| c.shown == "New Card 2") }
+    })
+    .await;
+    follow.abort();
+    w.bus.close();
+}
+
+#[test]
+fn two_sound_cards_of_one_name_are_both_offered_and_saved_by_id() {
+    let card = |name: &str, id: &str, default: bool| relay_bus_cpal::DeviceInfo {
+        name: name.into(),
+        id: id.into(),
+        inputs: 2,
+        outputs: 0,
+        default_rate: 48000,
+        is_default_input: default,
+        is_default_output: false,
+    };
+    let listed = |cards: &[relay_bus_cpal::DeviceInfo]| -> Vec<(String, String, bool)> {
+        relay_audio::bus::device_list(cards, true).iter().map(|d| (d["label"].as_str().unwrap().to_owned(), d["value"].as_str().unwrap().to_owned(), d["default"] == true)).collect()
+    };
+    let got = listed(&[card("USB Audio", "hw:2", true), card("Mic", "m", false), card("USB Audio", "hw:1", true)]);
+    let want = [("USB Audio".to_owned(), "hw:1".to_owned(), true), ("USB Audio (2)".to_owned(), "hw:2".to_owned(), false), ("Mic".to_owned(), "Mic".to_owned(), false)];
+    assert_eq!(got, want);
+    assert_eq!(listed(&[card("USB Audio", "hw:1", true), card("Mic", "m", false), card("USB Audio", "hw:2", true)]), want, "whichever the system lists first");
+}

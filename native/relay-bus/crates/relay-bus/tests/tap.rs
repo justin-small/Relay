@@ -128,3 +128,24 @@ fn a_tap_opened_before_the_lane_is_patched_starts_when_it_is() {
     r.fake.advance(0.5);
     assert!(r.eng.read_tap(tap, 100_000, Duration::ZERO).unwrap().samples.len() > 20_000);
 }
+
+#[test]
+fn a_listener_past_a_full_lane_is_refused_with_a_reason_and_served_when_there_is_room() {
+    let r = tap_rig(48_000);
+    let taps: Vec<u64> = (0..17).map(|_| r.eng.open_tap(1, TapOptions::default()).unwrap()).collect();
+    r.fake.run_until(0.5);
+    let last = taps[16];
+    assert!(r.eng.read_tap(last, 100_000, Duration::ZERO).unwrap().samples.is_empty());
+    assert!(r.eng.tap_health(last).unwrap().refused);
+    assert!(!r.eng.tap_health(taps[0]).unwrap().refused);
+    let st = r.eng.status();
+    assert_eq!(st.lanes[0].subscribers, 16);
+    assert_eq!(st.lanes[0].error.as_deref(), Some(LANE_FULL_SENTENCE));
+    assert_eq!(st.glitches.rejected, 0, "refused where the wire is made, not dropped by the input");
+    r.eng.close_tap(taps[0]).unwrap();
+    r.eng.supervise();
+    r.fake.run_until(1.0);
+    assert!(!r.eng.read_tap(last, 100_000, Duration::ZERO).unwrap().samples.is_empty());
+    assert!(!r.eng.tap_health(last).unwrap().refused);
+    assert_eq!(r.eng.status().lanes[0].error, None);
+}

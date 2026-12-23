@@ -23,6 +23,7 @@ pub use bus::{AudioBus, Backing, Store};
 pub use channels::Channels;
 pub use error::{Error, Result};
 pub use metering::{MeterStore, Metering};
+pub use relay_bus::LANE_FULL_SENTENCE;
 pub use routing::Routing;
 
 /// The database handle the audio code reads and writes (`relay-auth` opens it).

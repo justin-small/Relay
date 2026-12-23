@@ -82,6 +82,8 @@ struct OutDev {
     unplugged: bool,
     capture: Option<Vec<f32>>,
     blocks: u64,
+    /// Open but asking for nothing, without reporting an error.
+    stalled: bool,
 }
 
 struct Active<C> {
@@ -178,6 +180,10 @@ impl Sim {
 
     fn fire_output(&mut self, i: usize) {
         let s = &mut self.outputs[i];
+        if self.out_dev.get(&s.dev).is_some_and(|d| d.stalled) {
+            s.frames_done += s.block as u64;
+            return;
+        }
         s.buf.fill(0.0);
         let buf = &mut s.buf[..];
         realtime(|| (s.cb)(buf));
@@ -209,7 +215,7 @@ impl FakeBackend {
     }
 
     pub fn add_output(&self, name: &str, spec: DeviceSpec) {
-        self.sim().out_dev.insert(name.to_string(), OutDev { spec, unplugged: false, capture: None, blocks: 0 });
+        self.sim().out_dev.insert(name.to_string(), OutDev { spec, unplugged: false, capture: None, blocks: 0, stalled: false });
     }
 
     /// Change what an input device plays from now on.
@@ -261,6 +267,25 @@ impl FakeBackend {
         if let Some(d) = self.sim().in_dev.get_mut(name) {
             d.stalled = stalled;
         }
+    }
+
+    /// Make an open output device stop asking for blocks without reporting an error, or start again.
+    pub fn stall_output(&self, name: &str, stalled: bool) {
+        if let Some(d) = self.sim().out_dev.get_mut(name) {
+            d.stalled = stalled;
+        }
+    }
+
+    /// The plugged-in devices of one direction, `(name, channels, rate)`, "default" first and then by name.
+    pub fn devices(&self, inputs: bool) -> Vec<(String, usize, u32)> {
+        let sim = self.sim();
+        let mut found: Vec<(String, usize, u32)> = if inputs {
+            sim.in_dev.iter().filter(|(_, d)| !d.unplugged).map(|(n, d)| (n.clone(), d.spec.channels, d.spec.rate)).collect()
+        } else {
+            sim.out_dev.iter().filter(|(_, d)| !d.unplugged).map(|(n, d)| (n.clone(), d.spec.channels, d.spec.rate)).collect()
+        };
+        found.sort_by(|a, b| (a.0 != "default", &a.0).cmp(&(b.0 != "default", &b.0)));
+        found
     }
 
     /// Make the open stream(s) on a device report an error without unplugging it (a driver fault: reopening works).

@@ -223,7 +223,7 @@ impl Capture for TapCapture {
         let tap = lock(&self.running).as_ref().map(|r| (r.tap, r.thread.is_finished()));
         let running = tap.is_some();
         let health = tap.and_then(|(id, _)| self.bus.tap_health(id));
-        let lost = tap.is_some_and(|(_, ended)| ended || health.is_none_or(|h| !h.open || h.last_input_age_s.is_some_and(|a| a > LOST_AFTER_S)));
+        let lost = tap.is_some_and(|(_, ended)| ended || health.is_none_or(|h| !h.open || h.refused || h.last_input_age_s.is_some_and(|a| a > LOST_AFTER_S)));
         let lost_s = {
             let mut since = lock(&self.lost_since);
             if lost {
@@ -233,7 +233,11 @@ impl Capture for TapCapture {
                 0.0
             }
         };
-        let error = lost.then(|| if health.is_some_and(|h| !h.patched) { NOT_PATCHED_SENTENCE } else { INPUT_LOST_SENTENCE });
+        let error = lost.then_some(match health {
+            Some(h) if !h.patched => NOT_PATCHED_SENTENCE,
+            Some(h) if h.refused => relay_audio::LANE_FULL_SENTENCE,
+            _ => INPUT_LOST_SENTENCE,
+        });
         let lane = *lock(&self.lane);
         let mut out = json!({
             "running": running,

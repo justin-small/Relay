@@ -53,10 +53,10 @@
 
   // ---- lanes
   function inputDevices(source) {
-    return source === 'portaudio' ? (info.input_devices || []).map(function (d) { return [d.label, d.label]; }) : null;
+    return source === 'portaudio' ? (info.input_devices || []).map(function (d) { return [d.value, d.label]; }) : null;
   }
   function channelsOf(lane) {
-    const dev = (info.input_devices || []).filter(function (d) { return d.label === lane.device; })[0];
+    const dev = (info.input_devices || []).filter(function (d) { return d.value === lane.device; })[0];
     const n = Math.min(MAX_LANES, dev ? dev.channels : 2), out = [['mix', 'Mix of all']];
     for (let c = 0; c < n; c++) out.push([String(c), 'Channel ' + (c + 1)]);
     return out;
@@ -94,7 +94,7 @@
     if (!draft.outputs.length) { box.appendChild(el('p', 'note', 'No outputs yet.')); return; }
     const live = {}; ((info.status && info.status.outputs) || []).forEach(function (o) { live[o.id] = o; });
     draft.outputs.forEach(function (o, k) {
-      const devs = o.output === 'portaudio' ? (info.output_devices || []).map(function (d) { return [d.label, d.label + ' (' + d.channels + ' ch)']; }) : null;
+      const devs = o.output === 'portaudio' ? (info.output_devices || []).map(function (d) { return [d.value, d.label + ' (' + d.channels + ' ch)']; }) : null;
       const who = o.name || o.id || 'the output';
       box.appendChild(line([
         ['Id', text('Output id', o.id, 24, function (v) { o.id = v; })],
@@ -123,9 +123,9 @@
     if (box.hidden) return;
     row.textContent = '';
     if (need.input) row.appendChild(UI.field('Input', select('First input', [['', 'System default input']]
-      .concat((info.input_devices || []).map(function (d) { return [d.label, d.label]; })), pick.input, function (v) { pick.input = v; })));
+      .concat((info.input_devices || []).map(function (d) { return [d.value, d.label]; })), pick.input, function (v) { pick.input = v; })));
     if (need.output) row.appendChild(UI.field('Output', select('First output', [['', 'System default output']]
-      .concat((info.output_devices || []).map(function (d) { return [d.label, d.label + ' (' + d.channels + ' ch)']; })), pick.output,
+      .concat((info.output_devices || []).map(function (d) { return [d.value, d.label + ' (' + d.channels + ' ch)']; })), pick.output,
       function (v) { pick.output = v; })));
   }
   function drawAll() {

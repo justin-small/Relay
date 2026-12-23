@@ -274,6 +274,8 @@ pub(crate) fn list_names() -> (Vec<String>, Option<String>, Option<String>) {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub name: String,
+    /// The system's own id, which tells apart two devices of one name ("" when it gives none). Opening takes it too.
+    pub id: String,
     /// Most input channels any configuration offers (0: not an input).
     pub inputs: usize,
     pub outputs: usize,
@@ -303,6 +305,7 @@ pub fn list_devices() -> Vec<DeviceInfo> {
                 is_default_input: default_in.as_deref() == Some(name.as_str()) && inputs > 0,
                 is_default_output: default_out.as_deref() == Some(name.as_str()) && outputs > 0,
                 name,
+                id: d.id().map_or_default(|i| i.to_string()),
                 inputs,
                 outputs,
                 default_rate,
