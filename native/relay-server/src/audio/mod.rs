@@ -407,7 +407,7 @@ async fn audiobus_test(State(api): State<Api>, conn: Option<axum::Extension<Conn
 async fn audiobus_setup(State(api): State<Api>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
     let (who, body) = manage!(api, conn, req, Some("audio.manage"));
     let outputs = api.bus.devices(false).await;
-    let width = move |label: &str| outputs.iter().find(|d| d["label"] == label).and_then(|d| d["channels"].as_i64());
+    let width = move |label: &str| outputs.iter().find(|d| d["value"] == label).and_then(|d| d["channels"].as_i64());
     let done = api.bus.setup(body.get("input").unwrap_or(&Value::Null), body.get("output"), width).await;
     match done {
         Ok(v) => {
@@ -503,11 +503,16 @@ pub async fn start(
     let metering = Metering::new(std::sync::Arc::clone(&bus), store);
     bus.start().await;
     metering.start().await;
+    let plugged = bus.devices_changed();
     bus.report_input_channels().await;
     {
         let bus = std::sync::Arc::clone(&bus);
         tokio::spawn(async move {
-            shutdown.wait().await;
+            // Following the sound cards ends only with the server.
+            tokio::select! {
+                () = shutdown.wait() => {}
+                () = std::sync::Arc::clone(&bus).follow_devices(plugged) => {}
+            }
             metering_stop(&bus);
         });
     }

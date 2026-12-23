@@ -87,6 +87,8 @@ pub struct TapHealth {
     pub patched: bool,
     /// The input feeding the lane is open.
     pub open: bool,
+    /// The lane is full ([`crate::LANE_FULL_SENTENCE`]), so this tap gets no audio.
+    pub refused: bool,
     /// As [`LaneStatus::last_input_age_s`].
     pub last_input_age_s: Option<f64>,
     /// Frames lost because this tap's reader was too slow.
