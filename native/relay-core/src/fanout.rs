@@ -51,23 +51,21 @@ where
         drop(live);
         let (all, work) = (Arc::clone(self), produce(tx.clone()));
         tokio::spawn(async move {
+            // Removed on the way out however that is, a producer's panic included, or later listeners would join a dead feed.
+            let held = Held { all, key, tx };
             tokio::pin!(work);
             loop {
                 tokio::select! {
                     () = &mut work => break,
-                    () = tx.closed() => {
+                    () = held.tx.closed() => {
                         // Under the lock, so nobody can subscribe between the count and the removal.
-                        let mut live = all.live();
-                        if tx.receiver_count() == 0 {
-                            live.remove(&key);
+                        let mut live = held.all.live();
+                        if held.tx.receiver_count() == 0 {
+                            live.remove(&held.key);
                             return;
                         }
                     }
                 }
-            }
-            let mut live = all.live();
-            if live.get(&key).is_some_and(|held| held.same_channel(&tx)) {
-                live.remove(&key);
             }
         });
         rx
@@ -80,6 +78,22 @@ where
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// A running producer's entry, taken out of the map when its task ends.
+struct Held<K: Eq + Hash, T> {
+    all: Arc<Fanout<K, T>>,
+    key: K,
+    tx: watch::Sender<Option<T>>,
+}
+
+impl<K: Eq + Hash, T> Drop for Held<K, T> {
+    fn drop(&mut self) {
+        let mut live = self.all.live.lock().unwrap_or_else(PoisonError::into_inner);
+        if live.get(&self.key).is_some_and(|held| held.same_channel(&self.tx)) {
+            live.remove(&self.key);
+        }
     }
 }
 

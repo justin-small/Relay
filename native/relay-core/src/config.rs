@@ -138,11 +138,15 @@ impl Config {
         // file, and a change made from a stale copy would undo whatever it saved since.
         let guard = FileGuard::of(&self.path);
         let _held = guard.lock();
-        let mut next = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| data.clone());
+        // Only a missing file falls back to the copy in memory: writing that over a file that cannot be read or parsed would lose it.
+        let mut next = match std::fs::read_to_string(&self.path) {
+            Ok(text) => serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or_else(|| AppError::new(ErrorCode::Internal).because("config.json is not a JSON object, so it was not saved over"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => data.clone(),
+            Err(e) => return Err(AppError::new(ErrorCode::Internal).because(format!("config.json could not be read: {e}"))),
+        };
         if !next.as_object_mut().is_some_and(change) {
             return Ok(());
         }
@@ -160,17 +164,37 @@ fn write_atomic(path: &Path, value: &Value) -> Result<(), AppError> {
         std::fs::create_dir_all(dir).map_err(|e| fail("make the folder", e))?;
     }
     let tmp = temp_path(path);
-    let replaced = (|| {
-        std::fs::write(&tmp, text).map_err(|e| fail("write", e))?;
+    write_private(path, &tmp, &text).map_err(|e| fail("write", e))
+}
+
+/// Write `text` to `path` through `tmp`, owner-only from the start and flushed to disk before it is renamed over, so a reader
+/// never sees half a file and a power cut leaves the old one or the new one.
+///
+/// # Errors
+/// Whatever the filesystem said; `tmp` is removed.
+pub fn write_private(path: &Path, tmp: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| {
+        let mut file = options.open(tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| fail("restrict", e))?;
+            std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o600))?;
         }
-        std::fs::rename(&tmp, path).map_err(|e| fail("replace", e))
+        std::fs::rename(tmp, path)
     })();
-    if replaced.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
     }
-    replaced
+    result
 }

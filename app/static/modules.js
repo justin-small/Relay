@@ -122,6 +122,7 @@
         };
         return entry;
       });
+      filter.replaceChildren();
       for (const [state, label] of Object.entries({ '': 'All modules', ...HEALTH, off: 'Off' })) {
         const count = rows.filter(row => !state || state === row.state).length;
         if (count || !state) filter.add(new Option(label + ' (' + count + ')', state));

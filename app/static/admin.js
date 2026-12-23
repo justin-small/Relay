@@ -314,6 +314,18 @@
     } catch (e) { alertMsg(e.message); }
   });
 
+  document.querySelectorAll('[data-remove-key]').forEach(function (button) {
+    button.addEventListener('click', async function () {
+      if (!(await relayUI.confirm('Remove this key from Relay? Anything that uses it stops working until a new one is saved.'))) return;
+      try {
+        const body = await post('/api/admin/config', { [button.dataset.removeKey]: null });
+        cfg = body.config;
+        renderKeyState();
+        okMsg('Key removed.');
+      } catch (e) { alertMsg(e.message); }
+    });
+  });
+
   async function saveBackupPass(value) {
     try {
       const body = await post('/api/admin/config', { backup_passphrase: value });
@@ -376,6 +388,9 @@
   });
 
   function renderKeyState() {
+    document.querySelectorAll('[data-remove-key]').forEach(function (button) {
+      button.hidden = !(cfg && cfg[button.dataset.removeKey + '_set']);
+    });
     $('keyState').textContent = cfg && cfg.openai_api_key_set
       ? '· set ' + cfg.openai_api_key_hint
       : '· not set';

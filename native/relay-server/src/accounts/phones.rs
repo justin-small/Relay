@@ -58,13 +58,23 @@ impl Accounts {
         Json(json!({"phones": out})).into_response()
     }
 
-    async fn phone_rename(&self, id: i64, req: Request, scope: Option<i64>) -> Response {
+    async fn phone_rename(&self, id: i64, who: &Who, user: &User, req: Request, scope: Option<i64>) -> Response {
         let body = match body_object(&axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default()) {
             Ok(b) => b,
             Err(r) => return r,
         };
-        match self.auth.rename_phone(id, text(&body, "name"), scope).await {
-            Ok(Ok(())) => self.phones_of(scope).await,
+        let was = match self.auth.phone_of(id, scope).await {
+            Ok(p) => p.map(|p| p.name),
+            Err(e) => return failure(e),
+        };
+        let name = text(&body, "name");
+        match self.auth.rename_phone(id, name, scope).await {
+            Ok(Ok(())) => {
+                let summary = if scope.is_some() { "Renamed one of their phones" } else { "Renamed a phone" };
+                let was = was.unwrap_or_default();
+                self.note(who, user, "phone.rename", summary, &was, Some(json!({"name": name.trim()}))).await;
+                self.phones_of(scope).await
+            }
             Ok(Err(why)) => refused(why),
             Err(e) => failure(e),
         }
@@ -113,8 +123,8 @@ impl Accounts {
 
     pub(super) async fn api_phone_rename(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, Path(id): Path<i64>, req: Request) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
-        let _ = need!(acc, who, Need { perm: Some("users.manage"), ..SIGNED });
-        acc.phone_rename(id, req, None).await
+        let user = need!(acc, who, Need { perm: Some("users.manage"), ..SIGNED });
+        acc.phone_rename(id, &who, &user, req, None).await
     }
 
     pub(super) async fn api_phone_forget(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, Path(id): Path<i64>, req: Request) -> Response {
@@ -125,14 +135,22 @@ impl Accounts {
 
     pub(super) async fn api_phone_merge(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, Path(id): Path<i64>, req: Request) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
-        let _ = need!(acc, who, Need { perm: Some("users.manage"), ..SIGNED });
+        let user = need!(acc, who, Need { perm: Some("users.manage"), ..SIGNED });
         let body = match body_object(&axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default()) {
             Ok(b) => b,
             Err(r) => return r,
         };
         let Some(into) = body.get("into").and_then(Value::as_i64) else { return refused(PhoneRefusal::NoDevice) };
+        let name_of = |p: Option<Phone>| p.map_or_default(|p| p.name);
+        let (from, to) = match (acc.auth.phone_of(id, None).await, acc.auth.phone_of(into, None).await) {
+            (Ok(from), Ok(to)) => (name_of(from), name_of(to)),
+            (Err(e), _) | (_, Err(e)) => return failure(e),
+        };
         match acc.auth.merge_phones(into, id, None).await {
-            Ok(Ok(())) => acc.phones_of(None).await,
+            Ok(Ok(())) => {
+                acc.note(&who, &user, "phone.merge", "Merged two phones into one", &to, Some(json!({"merged": from}))).await;
+                acc.phones_of(None).await
+            }
             Ok(Err(why)) => refused(why),
             Err(e) => failure(e),
         }
@@ -147,7 +165,7 @@ impl Accounts {
     pub(super) async fn api_me_phone_rename(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, Path(id): Path<i64>, req: Request) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
         let user = need!(acc, who, Need { tokens: false, ..SIGNED });
-        acc.phone_rename(id, req, Some(user.id)).await
+        acc.phone_rename(id, &who, &user, req, Some(user.id)).await
     }
 
     pub(super) async fn api_me_phone_forget(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, Path(id): Path<i64>, req: Request) -> Response {

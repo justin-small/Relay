@@ -60,8 +60,8 @@ pub const MANIFEST: Manifest = Manifest {
 | `manifest`, `permissions`, `admin_pages`, `admin_scripts`, `admin_styles` | what the module declares |
 | `defaults`, `clean`, `public`, `secret_settings`, `configured` | its settings: normalised on load, secrets stripped before a browser sees them |
 | `routes` | an axum `Router`, answering 404 while the module is off |
-| `attach`, `detach` | offer and withdraw what it provides by name; nothing that runs |
-| `start`, `stop` | its background work; `stop` undoes all of `start` |
+| `attach`, `detach` | take and let go what it holds from start-up to shutdown; no offers, nothing that runs |
+| `start`, `stop` | its background work and what it offers by name; `stop` undoes all of `start`, and the registry withdraws the offers |
 | `health`, `test`, `status`, `pills` | what the Modules page, "Test connection" and the status feed show |
 | `streams`, `stream`, `listeners`, `traffic` | a `/stream?stream=<name>` it owns, a port of its own, its traffic classes |
 
@@ -1302,7 +1302,7 @@ The tests that fail when this is skipped: `tests/test_commands.py` (description,
 
 1. **Dependencies go one way, and never sideways.** A module crate may depend on `relay-core`, `relay-bus` and
    `relay-ndi`. Core never names a module: it reaches modules only through the registry and what modules provide by
-   name. If core needs to call into a module, the module provides a capability (`provide` in `attach()`), or it is a
+   name. If core needs to call into a module, the module provides a capability (`provide` in `start()`), or it is a
    method on `Module` that the registry calls for every module that is on. No module depends on another.
 2. **A module that works with another names it in `uses`** and copes with it being off (`using()` gives None).
 3. **Its routes are under its `route_prefixes`.** Core templates and scripts never name them; the way in

@@ -476,6 +476,15 @@ async fn connections_are_saved_sealed_tested_and_removed() {
     let stored: String = sqlx::query_scalar("select settings from connections where id = ?").bind(broker).fetch_one(s.auth.pool()).await.unwrap();
     assert!(!stored.contains(&secret), "{stored}");
 
+    // A password this computer cannot open (sealed elsewhere) is kept by an edit that gives no new one.
+    let foreign = json!({"mqtt": {"host": "10.9.0.9", "username": "relay", "password": "enc:v1:00000000:AAAA"}}).to_string();
+    sqlx::query("update connections set settings = ? where id = ?").bind(&foreign).bind(broker).execute(s.auth.pool()).await.unwrap();
+    let again = json!({"name": "Broker", "kind": "mqtt", "mqtt": {"host": "10.9.0.9", "username": "relay"}});
+    let (status, changed) = s.post(&format!("/api/admin/connections/{broker}"), &admin, again).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let stored: String = sqlx::query_scalar("select settings from connections where id = ?").bind(broker).fetch_one(s.auth.pool()).await.unwrap();
+    assert!(stored.contains("enc:v1:00000000:AAAA"), "{stored}");
+
     let listed = s.get("/api/admin/connections", &admin).await;
     assert!(!listed.to_string().contains(&secret));
     assert_eq!(listed["kinds"], json!(["serial", "modbus", "mqtt"]));

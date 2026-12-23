@@ -130,13 +130,14 @@ pub fn offer_captions(host: &Host) {
     core(host, "captions.status", Command::get("Caption status", "Whether captions are running, the sound level, and any caption or stream error.", "session.view", "/api/admin/status"));
     core(host, "captions.no_sound", Command::get("Why is there no sound", "Walk the reasons no sound may be reaching Relay.", "session.view", "/api/admin/nosound"));
     core(host, "captions.target", Command::post("Turn a translation language on or off", "Turn translation into one language on or off.", "targets.manage", Confirm, "/api/admin/target/{target}")
-        .arg(Arg::text("target", "Language code, like ES")).arg(Arg::boolean("enabled", "Whether to translate into it")));
+        .arg(Arg::text("target", "Language name, like SPANISH").choices(Box::new(|| relay_core::languages::TARGETS.iter().map(|t| (t.name.to_owned(), t.label.to_owned())).collect())))
+        .arg(Arg::boolean("enabled", "Whether to translate into it")));
     core(host, "captions.source_language", Command::post("Set the spoken language", "Set the language being spoken into the microphone; captions restart.", "audio.manage", Confirm, config)
-        .arg(Arg::text("source_language", "Language code, like en")));
+        .arg(Arg::one_of("source_language", "Language name, like ENGLISH", &relay_core::languages::SOURCES)));
     core(host, "captions.translation", Command::post("Turn caption translation on or off", "Turn the translated caption stream on or off.", "settings.manage", Confirm, config)
         .arg(Arg::boolean("stream_captions", "Whether captions are streamed")));
     core(host, "captions.font_size", Command::post("Set the caption text size", "Set the default caption text size on screens.", "settings.manage", Confirm, config)
-        .arg(Arg::integer("default_font_px", "Text size in pixels", 8, 400)));
+        .arg(Arg::integer("default_font_px", "Text size in pixels", 16, 160)));
     core(host, "captions.history_lines", Command::post("Set how many caption lines stay", "Set how many finished caption lines a late viewer sees.", "settings.manage", Risk::Safe, config)
         .arg(Arg::integer("history_lines", "Number of lines", 1, 500)));
     core(host, "captions.speaking_indicator", Command::post("Set the speaking indicator", "Show or hide the sign that someone is speaking.", "settings.manage", Risk::Safe, config)

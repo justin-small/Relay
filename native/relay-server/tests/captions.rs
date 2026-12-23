@@ -1576,6 +1576,18 @@ async fn saving_the_same_caption_timing_again_does_not_restart_captions() {
     s.captions.stop().await;
 }
 
+#[tokio::test]
+async fn an_unknown_language_is_refused_and_a_null_key_is_removed() {
+    let s = site("refused-language", config(false), vec![]).await;
+    let op = s.cookie("pat", "owner").await;
+    let r = s.admin(Method::POST, "/api/admin/config", &op, Some(json!({"source_language": "KLINGON"}))).await;
+    assert_eq!((r.status, r.json()["detail"].clone()), (StatusCode::BAD_REQUEST, json!("Relay cannot listen for that language.")));
+    let r = s.admin(Method::POST, "/api/admin/config", &op, Some(json!({"vercel_api_key": "vk-test"}))).await;
+    assert_eq!(r.json()["config"]["vercel_api_key_set"], true, "{}", r.json());
+    let r = s.admin(Method::POST, "/api/admin/config", &op, Some(json!({"vercel_api_key": null}))).await;
+    assert_eq!(r.json()["config"]["vercel_api_key_set"], false, "{}", r.json());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_save_with_a_blocklist_is_kept_or_refused_whole() {

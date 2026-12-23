@@ -259,13 +259,17 @@ impl Engine {
         let (date, minute) = schedules::local_of_utc((relay_captions::clock::wall() as i64).div_euclid(60), tz);
         let at = self.started.elapsed().as_secs_f64();
         let mut live = Vec::new();
+        // Taken before the limiter counts anything, so a rule skipped because Relay is busy keeps its cooldown.
+        let permit = Arc::clone(&self.running).try_acquire_owned().ok();
         {
             let mut m = self.memory();
             let now = Moment { rehearsal, date, minute, last: &m.last };
             let matched: Vec<Value> = cfg[KEY]["rules"].as_array().into_iter().flatten().filter(|r| automation::matches(r, &heard.kind, &heard.value, &now)).cloned().collect();
             for rule in matched {
                 let fired = Fired::of(&rule);
-                if let Err(why) = m.limiter.allow(&fired.id, rule["cooldown_s"].as_i64().unwrap_or(automation::COOLDOWN_DEFAULT_S), heard.hop, at) {
+                if permit.is_none() && !(rehearsal && rule["rehearsal_live"] != true) {
+                    note(&mut m.log, &fired, heard, "skipped", "Skipped: too many rules are still running.");
+                } else if let Err(why) = m.limiter.allow(&fired.id, rule["cooldown_s"].as_i64().unwrap_or(automation::COOLDOWN_DEFAULT_S), heard.hop, at) {
                     note(&mut m.log, &fired, heard, "skipped", why);
                 } else if rehearsal && rule["rehearsal_live"] != true {
                     let would = self.describe(&fired);
@@ -278,16 +282,7 @@ impl Engine {
                 m.last.insert(heard.kind.clone(), heard.value.clone());
             }
         }
-        if live.is_empty() {
-            return;
-        }
-        let Ok(permit) = Arc::clone(&self.running).try_acquire_owned() else {
-            let mut m = self.memory();
-            for fired in &live {
-                note(&mut m.log, fired, heard, "skipped", "Skipped: too many rules are still running.");
-            }
-            return;
-        };
+        let Some(permit) = permit.filter(|_| !live.is_empty()) else { return };
         let (me, heard) = (Arc::clone(self), Heard { kind: heard.kind.clone(), value: heard.value.clone(), hop: heard.hop });
         tokio::spawn(async move {
             for fired in live {

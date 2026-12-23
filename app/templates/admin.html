@@ -898,14 +898,17 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     <div class="field">
       <label for="apikey">OpenAI API key <span id="keyState" class="muted"></span></label>
       <input id="apikey" type="password" placeholder="sk-… (leave blank to keep current)" autocomplete="off">
+      <button type="button" data-remove-key="openai_api_key" hidden>Remove OpenAI key</button>
     </div>
     <div class="field">
       <label for="vkey">Vercel AI Gateway key <span id="vkeyState" class="muted"></span></label>
       <input id="vkey" type="password" placeholder="(leave blank to keep current)" autocomplete="off">
+      <button type="button" data-remove-key="vercel_api_key" hidden>Remove Vercel key</button>
     </div>
     <div class="field">
       <label for="ekey">ElevenLabs API key <span id="ekeyState" class="muted"></span></label>
       <input id="ekey" type="password" placeholder="(leave blank to keep current)" autocomplete="off">
+      <button type="button" data-remove-key="elevenlabs_api_key" hidden>Remove ElevenLabs key</button>
     </div>
     <button class="primary" id="saveCreds">Save credentials</button>
     <div class="note">Stored server-side in <span class="mono">config.json</span> (0600), encrypted with a key kept in this computer's keychain (<span id="keyStore" class="mono"></span>). Never sent to viewer pages.</div>

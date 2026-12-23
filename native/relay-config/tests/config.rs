@@ -427,3 +427,42 @@ fn first_run_makes_the_file_from_the_example_or_the_defaults() {
     settings(&dir2).ensure_file(None).unwrap();
     assert_eq!(read(&dir2)["history_lines"], 40);
 }
+
+#[test]
+fn a_key_file_that_is_not_a_key_is_left_as_it_is() {
+    let dir = Dir::new("bad-key");
+    std::fs::write(dir.path().join("secret.key"), "half a key").unwrap();
+    let sb = SecretBox::with_store(dir.path(), Store::File);
+    assert!(sb.seal("a secret", "x").is_err());
+    assert_eq!(std::fs::read_to_string(dir.path().join("secret.key")).unwrap(), "half a key");
+}
+
+#[test]
+fn a_file_broken_while_running_keeps_the_last_good_settings_and_is_not_saved_over() {
+    let dir = Dir::new("broken-running");
+    let s = settings(&dir);
+    s.save(&json!({"port": 5001}), &[]).unwrap();
+    std::fs::write(dir.config(), "{ half typed").unwrap();
+    // A fresh mtime check is at most LOOK_EVERY away; a save looks at once.
+    assert!(s.save(&json!({"port": 5002}), &[]).is_err());
+    assert_eq!(s.get().unwrap()["port"], 5001);
+    assert_eq!(std::fs::read_to_string(dir.config()).unwrap(), "{ half typed");
+}
+
+#[test]
+fn an_update_that_removes_a_key_removes_it_from_the_file() {
+    let dir = Dir::new("remove-key");
+    let s = settings(&dir);
+    s.save(&json!({"openai_api_key": "sk-test", "extra": 1}), &[]).unwrap();
+    s.update::<(), ()>(|cfg| {
+        let root = cfg.as_object_mut().unwrap();
+        root.remove("extra");
+        root.remove("openai_api_key");
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    let kept = read(&dir);
+    assert!(kept.get("extra").is_none(), "{kept}");
+    assert!(kept["openai_api_key"].as_str().unwrap_or("").is_empty(), "{kept}");
+}

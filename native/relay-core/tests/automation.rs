@@ -73,3 +73,10 @@ fn the_limits_stop_repeats_floods_and_loops() {
     assert!(l.allow("one more", 1, 0, 59.0).is_err(), "too many in a minute");
     assert!(l.allow("one more", 1, 0, 60.0).is_ok());
 }
+
+#[test]
+fn an_action_value_longer_than_a_command_takes_is_refused_not_cut() {
+    let long = |n: usize| clean_rule(&rule(json!({"actions": [{"action": "obs.scene", "value": "x".repeat(n)}]})), || "x".to_owned());
+    assert_eq!(long(300).ok().and_then(|r| r["actions"][0]["value"].as_str().map(str::len)), Some(300));
+    assert_eq!(long(501), Err("An action's value can be at most 500 characters."));
+}

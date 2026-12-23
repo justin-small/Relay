@@ -144,6 +144,12 @@ impl Lockout {
         if fails.len() >= KEEP_AT_MOST {
             fails.retain(|_, (_, last)| at.saturating_duration_since(*last) < LOCKOUT);
         }
+        // Still full of fresh names: the oldest that locks nobody goes, so a flood of names cannot grow the table.
+        while fails.len() >= KEEP_AT_MOST && !fails.contains_key(ip) {
+            let oldest = fails.iter().min_by_key(|(k, (c, last))| (*c >= if k.starts_with("user:") { ACCOUNT_MAX_FAILS } else { MAX_FAILS }, *last)).map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { break };
+            fails.remove(&oldest);
+        }
         let (mut count, last) = fails.get(ip).copied().unwrap_or((0, at));
         // A quiet lock-out window clears the slate rather than accumulating forever.
         if count > 0 && at.saturating_duration_since(last) > LOCKOUT {

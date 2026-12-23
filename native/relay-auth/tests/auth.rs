@@ -613,3 +613,21 @@ fn an_account_is_locked_by_failures_from_any_address_and_takes_more_than_one_add
     l.user_clear("ann");
     assert!(l.user_locked("ann").is_none());
 }
+
+#[test]
+fn a_flood_of_addresses_drops_the_oldest_but_keeps_those_locked() {
+    let lockout = Lockout::new();
+    let start = Instant::now();
+    for _ in 0..lockout::MAX_FAILS {
+        lockout.failed_at("locked", start);
+    }
+    for _ in 1..lockout::MAX_FAILS {
+        lockout.failed_at("oldest", start);
+    }
+    for i in 0..5000 {
+        lockout.failed_at(&format!("flood-{i}"), start + Duration::from_millis(1));
+    }
+    let at = start + Duration::from_secs(1);
+    assert!(lockout.locked_at("locked", at).is_some());
+    assert!(!lockout.failed_at("oldest", at), "its count was dropped to keep the table bounded");
+}
