@@ -57,7 +57,7 @@ def port_free(port: int) -> bool:
 def free_udp_port() -> int:
     # Asked of UDP: a port TCP has free can be taken or reserved for UDP, as Windows does with whole ranges.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.bind(("0.0.0.0", 0))
+        probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
 
 
