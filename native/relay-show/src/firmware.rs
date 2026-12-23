@@ -5,8 +5,10 @@
 //! sentence instead of a failed update on a wall. The store is `panel-firmware/<board>/{panel,flash}.{bin,json}` beside
 //! config.json, the files a Python Relay wrote.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -251,7 +253,7 @@ pub fn flash_url(board: &str) -> String {
 }
 
 /// Which of the two images a board holds.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// What panels are offered over the network.
     App,
@@ -270,12 +272,18 @@ impl Kind {
 
 pub struct Store {
     root: PathBuf,
+    /// What is stored for each board, read from disk once: every listing and check-in asks, on the async threads.
+    held: Mutex<HashMap<(&'static str, Kind), Option<Info>>>,
 }
 
 impl Store {
     /// `dir` is the state folder (config.json's); images are under `panel-firmware/`.
     pub fn new(dir: &Path) -> Self {
-        Self { root: dir.join("panel-firmware") }
+        Self { root: dir.join("panel-firmware"), held: Mutex::default() }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(&'static str, Kind), Option<Info>>> {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn folder(&self, board: &str) -> Option<PathBuf> {
@@ -306,8 +314,15 @@ impl Store {
         let _ = fs::remove_file(old_image);
     }
 
-    /// The image stored for `board`; a half-written or hand-edited store reads as none.
+    /// The image stored for `board`, from memory after the first look; an upload or a removal reads it again.
     pub fn current(&self, board: &str, kind: Kind) -> Option<Info> {
+        let id = board_id(board)?;
+        // The lock is held over the first read so that it cannot put back what an upload has just replaced.
+        self.held().entry((id, kind)).or_insert_with(|| self.read(id, kind)).clone()
+    }
+
+    /// The image on disk; a half-written or hand-edited store reads as none.
+    fn read(&self, board: &str, kind: Kind) -> Option<Info> {
         if kind == Kind::App {
             self.migrate();
         }
@@ -362,7 +377,10 @@ impl Store {
         let mtmp = folder.join(format!("{}.json.tmp", kind.stem()));
         let body = json!({"version": info.version, "size": info.size, "sha256": info.sha256, "uploaded_at": info.uploaded_at,
             "filename": info.filename, "board": info.board});
-        fs::write(&mtmp, body.to_string()).and_then(|()| fs::rename(&mtmp, &meta)).map_err(|_| "The image could not be saved.".to_owned())?;
+        let saved = fs::write(&mtmp, body.to_string()).and_then(|()| fs::rename(&mtmp, &meta));
+        // Dropped whether or not the description was saved: the image on disk has changed either way.
+        self.held().remove(&(found, kind));
+        saved.map_err(|_| "The image could not be saved.".to_owned())?;
         Ok(info)
     }
 
@@ -372,6 +390,9 @@ impl Store {
         if let Some((image, meta)) = self.paths(board, kind) {
             let _ = fs::remove_file(meta);
             let _ = fs::remove_file(image);
+        }
+        if let Some(id) = board_id(board) {
+            self.held().remove(&(id, kind));
         }
         had
     }

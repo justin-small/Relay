@@ -148,6 +148,8 @@ pub struct Crew {
     pager: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Looks at the people again when the followed plans change.
     planner: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Why the last start left the crew page with nothing to keep things in (CREW-11).
+    broken: std::sync::Mutex<Option<&'static str>>,
 }
 
 impl Crew {
@@ -257,13 +259,16 @@ impl Module for Crew {
             let Some(c) = self.ctx.get() else { return Ok(()) };
             let Some(pool) = host.using::<SqlitePool>(relay_core::screens::DB) else {
                 tracing::warn!("crew: there is no database, so the crew page cannot keep anything");
+                *self.broken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some("There is no database, so the crew page cannot keep anything");
                 return Ok(());
             };
             if let Err(e) = store::migrate(&pool).await {
                 tracing::warn!("crew: its tables could not be made: {e}");
+                *self.broken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some("The crew tables could not be made, so call times and notifications are off. See the Relay log");
                 return Ok(());
             }
             *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((*pool).clone());
+            *self.broken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             // Someone signed out everywhere, was turned off or had their password changed: their open chats end and reconnect fresh.
             let hub = Arc::clone(&c.hub);
             host.listen(MANIFEST.id, relay_core::caps::USER_SIGNED_OUT, Arc::new(move |id: &str| {
@@ -372,6 +377,9 @@ impl Module for Crew {
     }
 
     fn health(&self) -> Health {
-        Health::new(HealthState::Ok, "The crew page is at /crew on the HTTPS port")
+        match *self.broken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            Some(why) => Health::new(HealthState::Error, why),
+            None => Health::new(HealthState::Ok, "The crew page is at /crew on the HTTPS port"),
+        }
     }
 }

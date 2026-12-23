@@ -118,6 +118,7 @@ pub fn stream(s: Arc<Service>, id: i64, permit: OwnedSemaphorePermit) -> Respons
                 () = tokio::time::sleep(Duration::from_secs(1)) => {}
                 () = tx.closed() => return,
                 () = shutdown.wait() => return,
+                () = s.stopped.wait() => return,
             }
             quiet += 1;
             if quiet >= HEARTBEAT_S {
