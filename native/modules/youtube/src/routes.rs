@@ -51,7 +51,7 @@ async fn account_disconnect(State(c): State<Ctx>, req: Request) -> Response {
     if let Some(revoked) = done.revoked {
         c.host.note(&parts, "youtube.disconnect", "Disconnected YouTube", &done.name, Some(json!({"revoked": revoked}))).await;
     }
-    Json(merged(json!({"ok": true}), done.status)).into_response()
+    Json(merged(json!({"ok": done.saved}), done.status)).into_response()
 }
 
 /// Change the settings as they are saved now, as one step.
@@ -117,13 +117,22 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
     if (&new["client_id"], &new["client_secret"]) != (&cur["client_id"], &cur["client_secret"]) {
         let own = new["client_id"].as_str().is_some_and(|id| !id.is_empty());
         c.host.note(&parts, "youtube.client", "Changed the Google app YouTube signs in with", "", Some(json!({"own_app": own}))).await;
+        c.service.clear_wait();
     }
     c.service.poke();
     Json(c.service.snapshot()).into_response()
 }
 
+/// While YouTube said to wait, Check now says why it asked nothing.
+fn not_asked(c: &Ctx) -> Option<Response> {
+    c.service.waiting(crate::now()).map(|why| error(429, &format!("Relay did not ask YouTube. {why}")))
+}
+
 /// Check now (costs quota, so only for the people who set it up).
 async fn admin_check(State(c): State<Ctx>) -> Response {
+    if let Some(why) = not_asked(&c) {
+        return why;
+    }
     c.service.check().await;
     Json(c.service.snapshot()).into_response()
 }
@@ -169,6 +178,9 @@ async fn schedule_save(State(c): State<Ctx>, req: Request) -> Response {
 
 /// Check now: list upcoming broadcasts, create any that are due, and send changed links.
 async fn schedule_check(State(c): State<Ctx>) -> Response {
+    if let Some(why) = not_asked(&c) {
+        return why;
+    }
     c.planner.run(true, true).await;
     Json(c.planner.snapshot()).into_response()
 }

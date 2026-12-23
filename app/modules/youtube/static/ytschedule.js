@@ -14,6 +14,8 @@
   let data = null, shown = '', formShown = false;
   let pub = null;              // {channels, service_types} from Planning Center, loaded once for managers
   let streams = null;
+  // A form with unsaved edits is carried over to the next drawing instead of being drawn again from what is saved.
+  let edited = null, adding = null;
 
   const el = relayUI.el;
   const err = relayUI.note('ytErr');
@@ -142,13 +144,13 @@
       const day = select(DAYS.map(function (n, i) { return [i, n]; }), r.day === undefined ? 0 : r.day);
       const t = el('input'); t.type = 'time'; t.value = r.time || '10:00';
       d.appendChild(field('Name', name)); d.appendChild(field('Day', day)); d.appendChild(field('Time (' + data.zone + ')', t));
-      d.appendChild(button('Remove', '', async function () { d.remove(); }));
+      d.appendChild(button('Remove', '', async function () { d.remove(); edited = box; }));
       d.read = function () { return { id: r.id, name: name.value.trim(), day: parseInt(day.value, 10), time: t.value }; };
       rules.appendChild(d);
     }
     s.rules.forEach(ruleRow);
     box.appendChild(rules);
-    box.appendChild(button('Add a weekly stream', '', async function () { ruleRow({}); }));
+    box.appendChild(button('Add a weekly stream', '', async function () { ruleRow({}); edited = box; }));
 
     const ctl = el('div', 'ctl');
     ctl.appendChild(button('Save schedule', 'primary', async function () {
@@ -166,7 +168,7 @@
           .concat(boxes.filter(function (x) { return x.checked; }).map(function (x) { return x.value; }));
       }
       data = await send('PUT', '/api/admin/youtube/schedule', body);
-      formShown = false; render(); R.okMsg('Schedule saved.');
+      edited = null; formShown = false; shown = ''; render(); R.okMsg('Schedule saved.');
     }));
     box.appendChild(ctl);
   }
@@ -239,7 +241,9 @@
   }
 
   function addLink() {
+    if (adding) return adding;
     const box = el('div');
+    box.oninput = box.onchange = function () { adding = box; };
     box.appendChild(el('div', 'ytsub', 'Add an episode'));
     if (!pub) { box.appendChild(el('p', 'note', 'Loading channels…')); return box; }
     const row = el('div', 'ytrow');
@@ -278,6 +282,7 @@
       if (m.value === 'manual' && !v.value) throw new Error('Pick the broadcast.');
       const c = pub.channels.find(function (x) { return x.id === ch.value; });
       const t = e.times[0];
+      adding = null;
       await saveLinks(data.links.map(plain).concat([{ channel_id: c.id, channel: c.name, episode_id: e.id, episode: e.title,
         slot: t && t.starts_at ? t.starts_at : 0, match: m.value, video: v.value, auto: auto.checked }]));
       R.okMsg('Episode added.');
@@ -294,11 +299,15 @@
     shown = sig;
     const sc = scheduleCard();
     if (canManage) {
-      const d = el('details', 'sect');
-      d.appendChild(el('summary', '', 'Schedule settings'));
-      if (formShown) d.open = true;
-      d.ontoggle = function () { formShown = d.open; };
-      scheduleForm(d);
+      let d = edited;
+      if (!d) {
+        const form = d = el('details', 'sect');
+        form.appendChild(el('summary', '', 'Schedule settings'));
+        if (formShown) form.open = true;
+        form.ontoggle = function () { formShown = form.open; };
+        form.oninput = form.onchange = function () { edited = form; };
+        scheduleForm(form);
+      }
       sc.appendChild(d);
     }
     $('ytSchedule').replaceChildren(sc);

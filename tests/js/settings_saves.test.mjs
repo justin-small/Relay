@@ -120,6 +120,36 @@ describe("the YouTube schedule", () => {
   });
 });
 
+describe("the YouTube page", () => {
+  const link = { id: "l1", episode: "Sunday", match: "date", auto: true, video: "", target: null };
+  const state = (checked_at) => ({ schedule: { on: true, privacy: "public", days_ahead: 7, title: "", description: "", stream_id: "", plan_types: [], rules: [] },
+    upcoming: [], links: [link], pc: false, can_write: true, zone: "", checked_at });
+
+  for (const button of ["Check now", "Send now"]) {
+    it(`keeps an unsaved schedule when ${button} is pressed`, async () => {
+      let checked = 0;
+      const p = page("../../app/modules/youtube/static/ytschedule.js", async () => [200, state(++checked)], { relayCan: () => true });
+      await settle();
+      const title = () => p.$("ytSchedule").all().find((n) => n.tagName === "INPUT" && n.maxLength === 100);
+      title().value = "Half typed";
+      p.$("ytSchedule").all().find((n) => n.tagName === "DETAILS").oninput();
+      await p.find(button === "Send now" ? "ytLinks" : "ytSchedule", button).onclick();
+      assert.equal(title().value, "Half typed");
+      await p.find("ytSchedule", "Save schedule").onclick();
+      assert.equal(p.puts().at(-1).body.title, "Half typed");
+      assert.equal(title().value, "");
+    });
+  }
+
+  it("says what the sign-in lets Relay do", async () => {
+    let intro = "";
+    page("../../app/modules/youtube/static/youtube.js", async () => [200, {}], { relayCan: () => true, RelayOAuth: { mount: (_el, _path, opts) => { intro = opts.intro; } } });
+    await settle();
+    assert.match(intro, /Relay reads whether it is live, and schedules streams if you turn that on\./);
+    assert.doesNotMatch(intro, /only reads/);
+  });
+});
+
 describe("Racks and closets", () => {
   const M = createRequire(import.meta.url)("../../app/static/network_map.js");
 
