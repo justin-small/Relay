@@ -103,6 +103,7 @@
       });
       $('icEventsTable').hidden = !got.events.length;
       $('icEventsEmpty').hidden = !!got.events.length;
+      $('icEventsMore').hidden = !got.more;
     } catch (e) { /* the cards show what is wrong */ }
   }
 
@@ -120,6 +121,7 @@
       $('icHealthErr').hidden = true;
       drawCards(last);
       drawThresholds(last);
+      $('icLogDays').textContent = last.log_days;
     } catch (e) { fail(e); }
   }
 

@@ -5065,6 +5065,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "webpki-roots 0.26.11",
+ "win32job",
 ]
 
 [[package]]
@@ -5290,7 +5291,6 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tower",
  "tracing",
- "win32job",
  "zip",
 ]
 

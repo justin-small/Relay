@@ -137,7 +137,8 @@ pub fn eval_app(t: &Value, lag_ms: Option<f64>, over_error_s: f64, rss_mb: Optio
 }
 
 /// The database. A failed write is an error, but local audio carries on from memory.
-pub fn eval_db(t: &Value, write_ms: Option<f64>, wal_mb: Option<f64>, backup_age_h: Option<f64>) -> Card {
+/// `new_install`: the intercom was set up less than a day ago, so no backup is due yet.
+pub fn eval_db(t: &Value, write_ms: Option<f64>, wal_mb: Option<f64>, backup_age_h: Option<f64>, new_install: bool) -> Card {
     let card = Card::new("database", "Database", json!({"write_ms": write_ms.map(tenth), "wal_mb": wal_mb.map(tenth), "backup_age_h": backup_age_h.map(tenth)}));
     let Some(write) = write_ms else { return card.is(Level::Error, "Can't write to the database. Local audio carries on; changes and the log wait for it.") };
     let mut problems = Vec::new();
@@ -148,6 +149,7 @@ pub fn eval_db(t: &Value, write_ms: Option<f64>, wal_mb: Option<f64>, backup_age
         problems.push(format!("the WAL file is {wal:.0} MB"));
     }
     match backup_age_h {
+        None if new_install => {}
         None => problems.push("no backup yet".to_owned()),
         Some(age) if age > threshold(t, "backup_warn_h") => problems.push(format!("the last backup is {age:.0} h old")),
         Some(_) => {}
@@ -310,24 +312,48 @@ fn open_files() -> Option<usize> {
     ["/proc/self/fd", "/dev/fd"].iter().find_map(|d| std::fs::read_dir(d).ok().map(Iterator::count))
 }
 
-/// `(write ms, WAL MB, hours since the last backup)`; no write time when the database cannot be written.
-async fn probe_db(pool: &SqlitePool) -> (Option<f64>, Option<f64>, Option<f64>) {
-    let file: Option<String> = sqlx::query_scalar("select file from pragma_database_list where name = 'main'").fetch_optional(pool).await.ok().flatten();
-    let wal = file.filter(|f| !f.is_empty()).map(|f| std::fs::metadata(format!("{f}-wal")).map_or(0.0, |m| m.len() as f64 / 1_048_576.0));
+/// What a pass reads about the database and this process.
+#[derive(Default)]
+struct Probe {
+    /// No write time when the database cannot be written.
+    write_ms: Option<f64>,
+    wal_mb: Option<f64>,
+    backup_age_h: Option<f64>,
+    new_install: bool,
+    rss_mb: Option<f64>,
+    open_files: Option<usize>,
+}
+
+/// What the checks read from the disk, run off the async workers so a stalled volume holds up only this:
+/// `(WAL MB, the newest backup's time, memory, open files)`.
+fn probe_files(db: Option<String>) -> (Option<f64>, Option<String>, Option<f64>, Option<usize>) {
+    let wal = db.filter(|f| !f.is_empty()).map(|f| std::fs::metadata(format!("{f}-wal")).map_or(0.0, |m| m.len() as f64 / 1_048_576.0));
     let backups = std::env::var("RELAY_DB_BACKUPS").ok().filter(|v| !v.trim().is_empty()).map_or_else(|| relay_core::paths::state_dir().join("backups"), Into::into);
     // Newest by name: `relay-<YYYYmmdd-HHMMSS>.db[.enc]`.
     let newest = std::fs::read_dir(backups)
         .ok()
         .and_then(|d| d.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter_map(|n| backup_time(&n)).max());
-    let age = match newest {
+    (wal, newest, rss_mb(), open_files())
+}
+
+async fn probe(pool: &SqlitePool) -> Probe {
+    let file: Option<String> = sqlx::query_scalar("select file from pragma_database_list where name = 'main'").fetch_optional(pool).await.ok().flatten();
+    let (wal_mb, newest, rss_mb, open_files) = tokio::task::spawn_blocking(move || probe_files(file)).await.unwrap_or_default();
+    let backup_age_h = match newest {
         Some(at) => sqlx::query_scalar::<_, f64>("select (unixepoch('now') - unixepoch(?)) / 3600.0").bind(at).fetch_one(pool).await.ok(),
         None => None,
     };
+    let new_install = sqlx::query_scalar::<_, bool>("select applied_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') from schema_migrations where namespace = 'intercom' and version = '0001_intercom'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false);
     let started = Instant::now();
     let written = sqlx::query(sqlx::AssertSqlSafe(format!("insert into intercom_watchdog (id, at) values (1, {}) on conflict (id) do update set at = excluded.at", store::NOW)))
         .execute(pool)
         .await;
-    (written.ok().map(|_| started.elapsed().as_secs_f64() * 1000.0), wal, age)
+    Probe { write_ms: written.ok().map(|_| started.elapsed().as_secs_f64() * 1000.0), wal_mb, backup_age_h, new_install, rss_mb, open_files }
 }
 
 /// `2026-12-03 10:11:12` from `relay-20261203-101112.db.enc`.
@@ -393,7 +419,7 @@ impl Watchdog {
     pub async fn tick(&self, server: &Supervisor, presence: &Presence, arbiter: &Arbiter, bridge: Option<&BridgeState>) -> bool {
         let t = self.thresholds();
         let counts = if server.state() == State::Running { room_counts(self.host.net(), presence).await } else { None };
-        let (write, wal, backup) = probe_db(&self.pool).await;
+        let disk = probe(&self.pool).await;
         let conns = presence.connected();
         let now = self.now();
         let mut warnings = Vec::new();
@@ -401,8 +427,8 @@ impl Watchdog {
             let mut i = self.lock();
             let mut cards = vec![
                 eval_livekit(server.state(), &server.detail(), server.fails(), counts),
-                eval_app(&t, i.lag.lag_ms(now), i.lag.over_error_s(now), rss_mb(), open_files()),
-                eval_db(&t, write, wal, backup),
+                eval_app(&t, i.lag.lag_ms(now), i.lag.over_error_s(now), disk.rss_mb, disk.open_files),
+                eval_db(&t, disk.write_ms, disk.wal_mb, disk.backup_age_h, disk.new_install),
             ];
             if let Some(b) = bridge {
                 cards.push(eval_bridge(&t, &b.state, &b.detail, b.down_s, b.reachable));
@@ -463,7 +489,8 @@ impl Watchdog {
         let defaults: serde_json::Map<String, Value> = crate::settings::clean_thresholds(&Value::Null).as_object().cloned().unwrap_or_default();
         let labels: serde_json::Map<String, Value> = LABELS.iter().map(|(k, v)| ((*k).to_owned(), json!(v))).collect();
         json!({"state": self.state().name(), "cards": self.cards().iter().map(Card::view).collect::<Vec<_>>(),
-               "thresholds": self.thresholds(), "defaults": defaults, "labels": labels})
+               "thresholds": self.thresholds(), "defaults": defaults, "labels": labels,
+               "log_days": crate::settings::log_days(&self.host.settings(crate::KEY).unwrap_or(Value::Null))})
     }
 }
 

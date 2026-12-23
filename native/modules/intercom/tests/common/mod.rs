@@ -28,7 +28,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-pub struct Accounts;
+/// Accounts a test has taken the intercom away from.
+pub type Barred = Arc<Mutex<std::collections::HashSet<i64>>>;
+
+#[derive(Default)]
+pub struct Accounts(pub Barred);
 
 fn caller_of(parts: &Parts) -> Option<Caller> {
     let id: i64 = parts.headers.get("x-user")?.to_str().ok()?.parse().ok()?;
@@ -58,8 +62,8 @@ impl Authorizer for Accounts {
     fn session<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<(i64, String)>> {
         Box::pin(async move { Some((caller_of(request)?.id, request.headers.get("x-session")?.to_str().ok()?.to_owned())) })
     }
-    fn user_can<'a>(&'a self, _user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { permission == "intercom.use" })
+    fn user_can<'a>(&'a self, user_id: i64, permission: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { permission == "intercom.use" && !self.0.lock().is_ok_and(|b| b.contains(&user_id)) })
     }
     fn people(&self) -> BoxFuture<'_, Option<Vec<Value>>> {
         Box::pin(async { Some(vec![json!({"id": 1, "name": "Ada Admin", "username": "ada"}), json!({"id": 2, "name": "Ben Member", "username": "ben"}), json!({"id": 3, "name": "Cy Other", "username": "cy"})]) })
@@ -75,6 +79,7 @@ pub struct Rig {
     pub host: Host,
     pub pool: SqlitePool,
     pub folder: std::path::PathBuf,
+    pub barred: Barred,
 }
 
 pub async fn pool() -> SqlitePool {
@@ -108,15 +113,20 @@ pub async fn with_live_fake() -> (Rig, Fake) {
 }
 
 pub async fn rig(port: u16, folder: std::path::PathBuf) -> Rig {
-    let pool = pool().await;
+    rig_on(pool().await, Intercom::new().with_signal_port(port).with_key_folder(folder.clone()), folder).await
+}
+
+/// `module` started on a database that may already hold an earlier run's rows.
+pub async fn rig_on(pool: SqlitePool, module: Intercom, folder: std::path::PathBuf) -> Rig {
     let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(store);
-    host.set_authorizer(Arc::new(Accounts));
+    let barred = Barred::default();
+    host.set_authorizer(Arc::new(Accounts(Arc::clone(&barred))));
     host.provide("core", relay_core::screens::DB, Arc::new(pool.clone()));
-    let module = Arc::new(Intercom::new().with_signal_port(port).with_key_folder(folder.clone()));
+    let module = Arc::new(module);
     module.attach(&host);
     module.start(host.clone(), json!({})).await.expect("start");
-    Rig { module, host, pool, folder }
+    Rig { module, host, pool, folder, barred }
 }
 
 pub fn folder() -> std::path::PathBuf {

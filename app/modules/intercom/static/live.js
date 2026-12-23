@@ -82,7 +82,7 @@
       if (canLive) a.appendChild(button(p.user_muted ? 'Unmute' : 'Mute', function () {
         act('/users/' + p.user_id + '/mute', { on: !p.user_muted });
       }));
-      if (can('intercom.manage')) a.appendChild(button('Sign out', async function () {
+      if (can('intercom.manage') && !p.panel) a.appendChild(button('Sign out', async function () {
         try { await R.api('/api/admin/intercom/phones/' + p.device_id, { method: 'DELETE' }); } catch (e) { fail(e); }
       }));
       tr.appendChild(a);

@@ -12,6 +12,7 @@
   const SIZES = 5;
   const scroll = $('tbvScroll');
   let feed = null;
+  let dead = null;         // runs out when the stream has been silent too long
   let lane = '';
   let names = {};        // speaker id -> { name, number }
   let backlog = true;    // lines already said are not read out
@@ -135,7 +136,12 @@
   }
 
   // ---- the lane and the PIN
-  function close() { if (feed) feed.close(); feed = null; }
+  function close() { clearTimeout(dead); if (feed) feed.close(); feed = null; }
+  // The server sends a heartbeat every 15 s, so 40 s of nothing is a dead link that never said it closed.
+  function alive() {
+    clearTimeout(dead);
+    dead = setTimeout(function () { listen(); $('tbvState').textContent = 'Reconnecting…'; }, 40000);
+  }
   function again(ms) { const mine = turn; setTimeout(function () { if (mine === turn) open(); }, ms); }
   function listen() {
     close();
@@ -143,8 +149,8 @@
     listening = true;
     $('tbvState').textContent = 'Connecting…';
     feed = relayUI.stream(root.dataset.stream + 'lane=' + encodeURIComponent(lane), {
-      open: laneState,
-      message: function (m) { take(JSON.parse(m.data)); },
+      open: function () { alive(); laneState(); },
+      message: function (m) { alive(); take(JSON.parse(m.data)); },
       error: function (closed) {
         $('tbvState').textContent = 'Reconnecting…';
         // A dropped connection retries by itself; a refused one is closed, and we ask why.
@@ -154,6 +160,7 @@
         return false;
       },
     });
+    alive();
   }
   function stop() {
     turn += 1;

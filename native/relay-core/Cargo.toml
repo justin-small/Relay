@@ -25,6 +25,9 @@ ring = "0.17"
 webpki-roots = "0.26"
 tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 
+[target."cfg(windows)".dependencies]
+win32job = "2"
+
 [features]
 # Stand-ins the module tests share (`src/testkit.rs`). Only dev-dependencies switch it on.
 testkit = ["dep:tower"]

@@ -94,10 +94,15 @@
     return s;
   }
 
+  let addKey = null;
+
+  // The page is read again every few seconds, so nothing somebody is choosing or typing in is built again under them.
   function renderFeeds(v) {
     const manage = can('intercom_remote.manage');
     const feeds = v.feeds || [];
+    renderAdd(v, manage);
     const body = $('irFeeds').tBodies[0];
+    if (body.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
     body.textContent = '';
     feeds.forEach(function (f) {
       const tr = el('tr');
@@ -122,18 +127,28 @@
       tr.appendChild(tdX);
       body.appendChild(tr);
     });
+  }
+
+  function renderAdd(v, manage) {
+    const key = JSON.stringify([manage, (v.channels || []).map(function (c) { return [c.id, c.name]; }), v.main_lanes || []]);
+    if (key === addKey) return;
+    addKey = key;
     const add = $('irFeedAdd');
+    const was = Array.from(add.querySelectorAll('select, input')).map(function (x) { return x.value; });
     add.textContent = '';
     if (!manage) return;
     if (!(v.channels || []).length) { add.appendChild(el('div', { className: 'note', text: 'Make an intercom channel first.' })); return; }
     const ch = select((v.channels || []).map(function (c) { return [c.id, c.name]; }), v.channels[0].id);
     const lane = select((v.main_lanes || []).map(function (l) { return [l.lane, laneName(v, l.lane)]; }), 1);
     const gain = el('input', { type: 'number', min: -60, max: 12, step: 0.5, value: 0 });
+    [ch, lane, gain].forEach(function (x, i) {
+      if (was[i] !== undefined && (x === gain || Array.from(x.options).some(function (o) { return o.value === was[i]; }))) x.value = was[i];
+    });
     add.appendChild(relayUI.field('Channel', ch));
     add.appendChild(relayUI.field('Main-bus lane', lane));
     add.appendChild(relayUI.field('Gain (dB)', gain));
     add.appendChild(relayUI.button('Add feed', function () {
-      return saveFeeds(feeds.concat([{ channel: Number(ch.value), lane: Number(lane.value), gain_db: Number(gain.value) }]));
+      return saveFeeds((last.feeds || []).concat([{ channel: Number(ch.value), lane: Number(lane.value), gain_db: Number(gain.value) }]));
     }, { cls: 'primary', error: function (m) { say('irFeedMsg', m, !!m, { hide: true }); } }));
   }
 

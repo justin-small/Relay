@@ -111,6 +111,47 @@ async fn closing_the_job_ends_the_process_tied_to_it() {
     tokio::time::timeout(std::time::Duration::from_secs(4), child.wait()).await.expect("ended with the job").unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_busy_port_that_frees_up_needs_no_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let folder = common::folder();
+    let exe = folder.join("livekit-server");
+    std::fs::write(&exe, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let timing = Timing { health_every: Duration::from_millis(10), startup_grace: Duration::from_secs(30), backoff: vec![Duration::from_millis(10)], ..Timing::default() };
+    let viewer = relay_core::ViewerPort::default();
+    viewer.set(8000);
+    let server = Supervisor::new(Host::new(Shutdown::new()).with_viewer_port(viewer), folder, port, timing);
+    server.begin();
+    wait_for(&server, State::Error).await;
+    assert!(server.detail().contains("already in use"), "{}", server.detail());
+    drop(held);
+    wait_for(&server, State::Starting).await;
+    server.end().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_left_by_a_crashed_run_is_ended_at_the_next_start() {
+    use std::time::Duration;
+
+    let folder = common::folder();
+    std::fs::write(folder.join("livekit-server"), "x").unwrap();
+    let mut left = tokio::process::Command::new("sleep").arg("30").spawn().unwrap();
+    relay_core::child::remember(&folder.join("livekit.pid"), left.id().unwrap());
+    let viewer = relay_core::ViewerPort::default();
+    viewer.set(8000);
+    let server = Supervisor::new(Host::new(Shutdown::new()).with_viewer_port(viewer), folder, 1, Timing::default());
+    server.begin();
+    tokio::time::timeout(Duration::from_secs(4), left.wait()).await.expect("ended").unwrap();
+    server.end().await;
+}
+
 /// A shell script stands in for LiveKit, so this is for Unix only.
 #[cfg(unix)]
 #[tokio::test]

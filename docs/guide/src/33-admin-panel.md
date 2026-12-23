@@ -841,7 +841,7 @@ so in amber.
 
 - **Live transcription.** Who turns the room's speech into text. Captions use
   ElevenLabs **Scribe v2 Realtime** through Vercel until Vercel lists Scribe v3
-  Live. Talkback speaker labels need v3 Live, so talkback has none until then.
+  Live. Talkback speaker labels need v3 Live, so talkback has them only with an ElevenLabs key of its own.
   Saving restarts the live captions, which takes a second or two.
 - **Translation.** `gpt-6-luna` through Vercel by default. Switching its
   provider or model does not stop the captions: the next line goes to the new

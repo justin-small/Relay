@@ -338,7 +338,8 @@ async fn rig() -> Rig {
 
 impl Rig {
     async fn call(&self, method: &str, path: &str, admin: bool, body: Option<Value>, ip: &str) -> (StatusCode, Value) {
-        let mut request = Request::builder().method(method).uri(path).header("cf-connecting-ip", ip);
+        // As the tunnel sends it: from this computer, with the phone's address forwarded.
+        let mut request = Request::builder().method(method).uri(path).header("x-forwarded-for", ip).extension(relay_core::access::Peer(std::net::Ipv4Addr::LOCALHOST.into()));
         if admin {
             request = request.header("x-admin", "1");
         }
@@ -495,6 +496,30 @@ async fn thirty_tries_from_one_address_then_even_the_right_password_waits() {
     }
     assert_eq!(r.sign_in("ada", "correct horse", "9.9.9.9").await.0, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(r.sign_in("ada", "correct horse", "8.8.8.8").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_address_named_by_anyone_but_the_tunnel_is_not_believed_and_an_account_has_its_own_limit() {
+    let r = rig().await;
+    r.allow(1, true).await;
+    let from_the_network = |i: usize, user: &str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/intercom/remote/api/sign-in")
+            .header("x-forwarded-for", format!("1.2.3.{i}"))
+            .header("cf-connecting-ip", format!("1.2.3.{i}"))
+            .extension(relay_core::access::Peer(std::net::Ipv4Addr::new(192, 0, 2, 7).into()));
+        r.router.clone().oneshot(request.body(Body::from(json!({"username": user, "password": "no"}).to_string())).unwrap())
+    };
+    for i in 0..routes::SIGN_INS_PER_WINDOW {
+        assert_eq!(from_the_network(i, "someone").await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(from_the_network(99, "other").await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+    // Another address each time, one account.
+    for i in 0..routes::SIGN_INS_PER_WINDOW {
+        assert_eq!(r.sign_in("Grace", "no", &format!("10.0.0.{i}")).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(r.sign_in("grace", "no", "10.0.1.1").await.0, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]

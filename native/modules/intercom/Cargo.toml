@@ -37,9 +37,6 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 
-[target."cfg(windows)".dependencies]
-win32job = "2"
-
 [lints]
 workspace = true
 

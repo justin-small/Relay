@@ -108,6 +108,14 @@ fn another_pin_adds_its_lanes_and_a_changed_pin_takes_one_away() {
 }
 
 #[test]
+fn signing_one_browser_out_ends_what_that_sign_in_reads_and_no_other() {
+    let access = Access::default();
+    let watch = access.watch_members();
+    access.session_ended("shared-computer");
+    assert!(watch.borrow().session_over("shared-computer") && !watch.borrow().session_over("their-phone"));
+}
+
+#[test]
 fn a_member_s_stream_ends_when_they_are_signed_out_or_everyone_is_dropped() {
     let access = Access::default();
     let watch = access.watch_members();

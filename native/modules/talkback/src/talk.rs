@@ -41,6 +41,8 @@ pub const CHUNK_MAX: usize = BYTES_PER_S / 5;
 pub const IDLE: Duration = Duration::from_secs(3);
 /// Silence sent after the button is let go, so the backend hears that the sentence ended.
 const TAIL: Duration = Duration::from_millis(1200);
+/// How long a release waits for a session still connecting, so a short message on a slow link is not thrown away.
+const CONNECT_WAIT: Duration = Duration::from_secs(8);
 /// Press ids remembered, so one cannot be used twice.
 const SPENT_MAX: usize = 256;
 
@@ -149,6 +151,11 @@ impl Talks {
         if let Some(live) = live {
             tokio::spawn(async move {
                 (live.feed)(&vec![0; BYTES_PER_S * 6 / 5]);
+                // A session still connecting has the words waiting: give it time to take them.
+                let until = Instant::now() + CONNECT_WAIT;
+                while live.session.state().0 == "connecting" && Instant::now() < until {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
                 tokio::time::sleep(TAIL).await;
                 live.session.stop().await;
             });
@@ -289,8 +296,13 @@ async fn talk(State((c, talks)): State<(Ctx, Arc<Talks>)>, headers: HeaderMap, b
             }
         }
     }
-    let feed = lock(&talks.live).get(panel).filter(|l| l.id == id).map(|l| Arc::clone(&l.feed));
-    let Some(feed) = feed else { return no(No::Stale) };
+    let live = lock(&talks.live).get(panel).filter(|l| l.id == id).map(|l| (Arc::clone(&l.session), Arc::clone(&l.feed)));
+    let Some((session, feed)) = live else { return no(No::Stale) };
+    // Taking audio is not hearing it: a session that has failed is said so, not fed.
+    if matches!(session.state().0, "error" | "reconnecting") {
+        talks.close(panel, id);
+        return answer(StatusCode::CONFLICT, json!({"ok": false, "code": "no_transcription"}));
+    }
     if !body.is_empty() {
         feed(&body);
     }

@@ -72,5 +72,5 @@ the link to the church" and Relay retries on its own (1, 2, 4, 8, 16, then every
 touched. Through the remote address the module reaches only its own sign-in and socket; the rest of the intercom and
 the admin panel stay off it.
 
-The audio bridge between the local intercom and Cloudflare is not part of this version yet, so the module reports
-"The audio bridge is not installed" and no remote phone can connect until it is.
+The audio bridge between the local intercom and Cloudflare carries each channel a remote phone listens to on a lane
+of the main audio bus, which the **Remote crew** page sets up under its feeds.

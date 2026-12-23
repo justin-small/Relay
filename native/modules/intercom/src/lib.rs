@@ -139,6 +139,7 @@ pub struct Intercom {
     ctx: OnceLock<Ctx>,
     signal_port: OnceLock<u16>,
     key_folder: OnceLock<std::path::PathBuf>,
+    idle_limit: OnceLock<std::time::Duration>,
     tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -158,6 +159,13 @@ impl Intercom {
     #[must_use]
     pub fn with_signal_port(self, port: u16) -> Self {
         self.signal_port.set(port).ok();
+        self
+    }
+
+    /// Drop a phone that says nothing for `limit` instead of [`presence::IDLE`] (a test's, which cannot wait that long).
+    #[must_use]
+    pub fn with_idle_limit(self, limit: std::time::Duration) -> Self {
+        self.idle_limit.set(limit).ok();
         self
     }
 }
@@ -243,6 +251,10 @@ impl Module for Intercom {
                 return Ok(());
             }
             *c.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((*pool).clone());
+            // Sessions a crash left open are over.
+            if store::close_stale_sessions(&pool).await.is_err() {
+                tracing::warn!("intercom: old sessions could not be closed");
+            }
             // The core channel list (#538): one talk channel per intercom channel.
             c.gear_changed(&pool).await;
             let talk = Arc::clone(&c.gear);
@@ -307,6 +319,14 @@ impl Module for Intercom {
             let arbiter = Arc::new(arbiter::Arbiter::default());
             let live = presence::Presence::new((*pool).clone(), Arc::clone(&rooms), Arc::clone(&arbiter));
             *c.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&live));
+            if let Some(limit) = self.idle_limit.get() {
+                live.idle_after(*limit);
+            }
+            let asked = host.clone();
+            live.require(Arc::new(move |user| {
+                let host = asked.clone();
+                Box::pin(async move { host.user_can(user, "intercom.use").await })
+            }));
             let heard = c.clone();
             live.on_change(Arc::new(move || heard.bump()));
             c.bump(); // the label, for the pill
@@ -359,6 +379,7 @@ impl Module for Intercom {
                     // The bridge card shows only while a module bridges the intercom to the outside.
                     let bridge = bridged.using::<relay_core::remote::BridgeCap>(relay_core::remote::BRIDGE).and_then(|b| (b.0)());
                     phones.set_remote(bridge.as_ref().map(|b| b.state == "connected"));
+                    phones.check_permitted().await;
                     if watchdog.tick(&checked, &phones, &leases, bridge.as_ref()).await {
                         told.bump();
                     }
@@ -386,10 +407,11 @@ impl Module for Intercom {
                 }
             }));
             // The connection log is kept `log_days` days, pruned now and daily.
-            let (days, prune_pool) = (settings::log_days(&host.settings(KEY).unwrap_or(Value::Null)), (*pool).clone());
+            let (kept, prune_pool) = (host.clone(), (*pool).clone());
             let shutdown = host.shutdown.clone();
             tasks.push(tokio::spawn(async move {
                 loop {
+                    let days = settings::log_days(&kept.settings(KEY).unwrap_or(Value::Null));
                     store::prune_events(&prune_pool, days).await.ok();
                     tokio::select! {
                         () = tokio::time::sleep(std::time::Duration::from_hours(24)) => {}
@@ -437,7 +459,8 @@ impl Module for Intercom {
         let bad: Vec<_> = cards.iter().filter(|card| card.state >= watchdog::Level::Warn).collect();
         if let Some(first) = bad.first() {
             let what = if bad.len() == 1 { first.title.to_uppercase() } else { format!("{} PROBLEMS", bad.len()) };
-            out.push(serde_json::json!({"id": "intercom-health", "level": "error", "href": "#intercom", "text": format!("INTERCOM {what}")}));
+            let level = if bad.iter().any(|card| card.state == watchdog::Level::Error) { "error" } else { "warn" };
+            out.push(serde_json::json!({"id": "intercom-health", "level": level, "href": "#intercom", "text": format!("INTERCOM {what}")}));
         }
         out
     }

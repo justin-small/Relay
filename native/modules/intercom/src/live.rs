@@ -42,13 +42,23 @@ pub async fn snapshot(pool: &SqlitePool, presence: &Presence, arbiter: &Arbiter,
     let (muted_all, muted_channels, muted_users) = arbiter.muted();
     let leases = arbiter.leases();
     let names: BTreeMap<i64, String> = channels.iter().map(|r| (r.get("id"), r.get("name"))).collect();
-    let listens: BTreeSet<(i64, i64)> = choices.iter().map(|r| (r.get("user_id"), r.get("channel_id"))).collect();
-    let hears: BTreeSet<(i64, i64)> = members.iter().filter(|r| r.get::<i64, _>("can_listen") != 0).map(|r| (r.get("user_id"), r.get("channel_id"))).collect();
+    let mut listens: BTreeSet<(i64, i64)> = choices.iter().map(|r| (r.get("user_id"), r.get("channel_id"))).collect();
+    let mut hears: BTreeSet<(i64, i64)> = members.iter().filter(|r| r.get::<i64, _>("can_listen") != 0).map(|r| (r.get("user_id"), r.get("channel_id"))).collect();
     let mut priority: BTreeMap<i64, i64> = BTreeMap::new();
     for m in &members {
         let p: i64 = m.get("priority");
         let held = priority.entry(m.get("user_id")).or_insert(p);
         *held = (*held).min(p);
+    }
+    // A panel hears every channel it may listen to; it has no choices of its own.
+    for m in sqlx::query("select n, channel_id, can_listen, priority from intercom_panel_members").fetch_all(pool).await? {
+        let (id, channel, p): (i64, i64, i64) = (crate::panels::BASE + m.get::<i64, _>("n"), m.get("channel_id"), m.get("priority"));
+        let held = priority.entry(id).or_insert(p);
+        *held = (*held).min(p);
+        if m.get::<i64, _>("can_listen") != 0 {
+            listens.insert((id, channel));
+            hears.insert((id, channel));
+        }
     }
 
     let shown: Vec<Value> = channels
@@ -68,9 +78,11 @@ pub async fn snapshot(pool: &SqlitePool, presence: &Presence, arbiter: &Arbiter,
             let (loss, jitter) = watchdog.phone(x.device_id);
             let talking: Vec<&String> = leases.iter().filter(|(_, l)| l.device_id == x.device_id).filter_map(|(c, _)| names.get(c)).collect();
             let listening: Vec<&String> = listens.iter().filter(|(u, c)| *u == x.user_id && hears.contains(&(*u, *c))).filter_map(|(_, c)| names.get(c)).collect();
+            let panel = crate::panels::is_panel(x.user_id);
+            let phone = if panel { "Caption panel".to_owned() } else { phones.get(&x.device_id).cloned().unwrap_or_default() };
             let row = json!({
-                "user_id": x.user_id, "device_id": x.device_id, "user": x.name, "role": roles.get(&x.user_id).cloned().unwrap_or_default(),
-                "priority": priority.get(&x.user_id), "phone": phones.get(&x.device_id).cloned().unwrap_or_default(),
+                "user_id": x.user_id, "device_id": x.device_id, "user": x.name, "role": roles.get(&x.user_id).cloned().unwrap_or_default(), "panel": panel,
+                "priority": priority.get(&x.user_id), "phone": phone,
                 "where": if x.remote() { "Remote" } else { "Local" }, "talking": talking, "listening": listening,
                 "loss_pct": loss, "loss_level": level(&t, loss, "loss_warn_pct", "loss_error_pct"),
                 "jitter_ms": jitter, "jitter_level": level(&t, jitter, "jitter_warn_ms", "jitter_error_ms"),

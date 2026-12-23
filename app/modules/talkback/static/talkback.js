@@ -514,7 +514,9 @@
   function live(s) {
     if (!s) return;
     const n = s.talk_lanes.filter(function (l) { return l.status.running; }).length;
-    const failed = s.talk_lanes.some(function (l) { return l.status.error; });
+    // A lane that is running is not the same as one that is hearing.
+    const deaf = function (st) { return !!(st.running && st.session && (st.session.state === 'error' || st.session.state === 'reconnecting')); };
+    const failed = s.talk_lanes.some(function (l) { return l.status.error || deaf(l.status); });
     $('tbSum').textContent = failed ? 'problem' : (n ? 'listening on ' + n + ' of ' + s.talk_lanes.length : 'stopped');
     const keyed = s.backends.some(function (b) { return b.available; });
     $('tbKey').textContent = keyed ? 'Transcription key: set.' : 'Transcription key: not set. Add it under Credentials, then pick a backend for each lane.';
@@ -541,13 +543,13 @@
       c.meter.setAttribute('aria-label', 'Input level of ' + lname);
       // a listening lane's meter is moved by the quick poll below
       if (!st.running || !c.meter.hasAttribute('aria-valuenow')) meter(c, st.running ? -60 : null);
-      const bad = !!st.error || (st.session && st.session.state === 'error');
+      const bad = !!st.error || deaf(st) || (st.session && st.session.state === 'error');
       c.pillText.textContent = bad ? 'problem' : (st.running ? 'listening' : 'stopped');
       c.pill.className = 'spill' + (bad ? ' err' : (st.running ? ' on' : ' idle'));
       c.dot.className = 'dot' + (bad ? ' err' : (st.running ? ' ok' : ''));
       c.time.textContent = st.running && st.started_at ? clock(Date.now() / 1000 + skew - st.started_at) : '';
       c.time.dataset.since = st.running && st.started_at ? st.started_at : '';
-      c.status.textContent = st.error || (st.running
+      c.status.textContent = st.error || (deaf(st) ? 'Not hearing anything: ' + (st.session.error || 'reconnecting to the transcription service.') : st.running
         ? 'Listening on lane ' + st.lane + ' through ' + (st.backend ? st.backend.label : '') + '.'
           + (st.backend && st.backend.warning ? ' ' + st.backend.warning : '')
         : 'Stopped.');

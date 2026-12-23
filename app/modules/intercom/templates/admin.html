@@ -51,13 +51,14 @@
         <button type="button" id="icLogCsv">Export CSV</button>
       </div>
       <div class="note" id="icEventsEmpty">Nothing logged in this period.</div>
+      <div class="note" id="icEventsMore" hidden>Only the newest entries are shown. Export CSV for the rest.</div>
       <div style="max-height:320px;overflow:auto">
         <table class="tbl" id="icEventsTable" hidden>
           <thead><tr><th>Time</th><th>Event</th><th>Person</th><th>Phone</th><th>Channel</th><th>By</th><th>Detail</th></tr></thead>
           <tbody id="icEvents"></tbody>
         </table>
       </div>
-      <p class="note">Connections, sign-ins and permission changes are logged and kept for 30 days. Audio is never recorded.</p>
+      <p class="note">Connections, sign-ins and permission changes are logged and kept for <span id="icLogDays">30</span> days. Audio is never recorded.</p>
       <div class="note err" id="icHealthErr" hidden></div>
     </section>
 
