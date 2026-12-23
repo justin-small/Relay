@@ -64,6 +64,20 @@ pub fn overlay(mut cfg: Value, building: &str) -> Value {
     cfg
 }
 
+/// `building` is becoming the first: its own captions settings become the church's, so they stay what they were.
+pub fn promote(cfg: &mut Value, building: &str) {
+    let mut own = overlay(cfg.clone(), building);
+    let Some(church) = cfg.as_object_mut() else { return };
+    for key in ["targets", "audio_lane", "engine_schedules", "engine_cue", "source_language"] {
+        if let Some(v) = own.get_mut(key) {
+            church.insert(key.to_owned(), v.take());
+        }
+    }
+    if let Some(blocks) = church.get_mut(BLOCK).and_then(Value::as_object_mut) {
+        blocks.remove(building);
+    }
+}
+
 /// A building ref's last part, safe as a folder name.
 fn folder(building: &str) -> String {
     building.rsplit(':').next().unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).collect()

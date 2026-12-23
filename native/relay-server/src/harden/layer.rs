@@ -34,7 +34,7 @@ const PAGE_MAX: usize = 16 << 20;
 /// the head alone leaves the body unread, and hyper then closes a kept-alive connection under a client about to use it again.
 const HELD_MAX: u64 = 64 << 10;
 
-const LOGIN: [&str; 4] = ["/admin/login", "/admin/password", "/admin/setup", "/api/admin/me/password"];
+const LOGIN: [&str; 5] = ["/admin/login", "/admin/password", "/admin/setup", "/api/admin/me/password", "/api/admin/me/pin"];
 const PAIRING: [&str; 5] = ["/crew/api/devices", "/crew-join", "/api/admin/trusted-devices", "/api/admin/remote-access/enroll", "/api/admin/crew/join"];
 
 #[derive(Clone)]

@@ -192,11 +192,12 @@
       }
       if (s.kind === 'panel') delete body.name;
       F = await api('PUT', '/api/admin/screens/' + s.id, body);
+      const id = F.saved || s.id;   // another screen's name merges this one into it
       const h = hold ? picked(hold) : null;
       if (h && (h.kind !== s.hold.kind || h.ref !== s.hold.ref)) {
-        F = h.kind ? await api('PUT', '/api/admin/screens/' + s.id + '/hold', h) : await api('DELETE', '/api/admin/screens/' + s.id + '/hold');
+        F = h.kind ? await api('PUT', '/api/admin/screens/' + id + '/hold', h) : await api('DELETE', '/api/admin/screens/' + id + '/hold');
       }
-      edit(F.screens.some(function (x) { return x.id === s.id; }) ? s.id : 0);
+      edit(F.screens.some(function (x) { return x.id === id; }) ? id : 0);
       draw();
     }, 'primary'));
     bar.appendChild(button('Close', function () { edit(0); }));

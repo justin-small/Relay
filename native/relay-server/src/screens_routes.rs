@@ -148,8 +148,13 @@ async fn prepare_signage(ctx: &Ctx, sid: i64) -> Result<(), Error> {
     Ok(())
 }
 
-async fn apply(ctx: &Ctx, mut sid: i64, payload: &Map<String, Value>) -> Result<(), Error> {
+/// Returns the screen's id afterwards: naming it as another screen merges it into that one.
+async fn apply(ctx: &Ctx, mut sid: i64, payload: &Map<String, Value>) -> Result<i64, Error> {
     let screens = &ctx.show.screens;
+    // The name first: a refused one must leave the rest as it was, and a merge must not drop the rest of the edit.
+    if let Some(name) = payload.get("name") {
+        sid = screens.rename(sid, name.as_str().unwrap_or(""), false).await?;
+    }
     if let Some(place) = payload.get("place_id") {
         screens.set_place(sid, place.as_i64()).await?;
     }
@@ -157,10 +162,8 @@ async fn apply(ctx: &Ctx, mut sid: i64, payload: &Map<String, Value>) -> Result<
         let (normal, during) = (pair(payload.get("normal")), pair(payload.get("during")));
         screens.set_shows(sid, normal.as_ref().map(|(k, r)| (k.as_str(), r.as_str())), during.as_ref().map(|(k, r)| (k.as_str(), r.as_str())), payload.get("schedule").and_then(Value::as_str)).await?;
     }
-    if let Some(name) = payload.get("name") {
-        sid = screens.rename(sid, name.as_str().unwrap_or(""), false).await?;
-    }
-    prepare_signage(ctx, sid).await
+    prepare_signage(ctx, sid).await?;
+    Ok(sid)
 }
 
 /// "Test from Relay" on a screen that listens for alerts: a panel by its id, a browser by its alert name.
@@ -216,8 +219,18 @@ async fn list(State(ctx): St, conn: Ext, headers: HeaderMap) -> Response {
 async fn update(State(ctx): St, Path(sid): Path<i64>, conn: Ext, req: Request) -> Response {
     let who = managed!(ctx, conn, req.headers());
     let payload = body!(req);
-    let outcome = apply(&ctx, sid, &payload).await;
-    done(&ctx, &who, outcome, "screens.change", "Changed a screen", &sid.to_string()).await
+    let saved = match apply(&ctx, sid, &payload).await {
+        Ok(id) => id,
+        Err(e) => return failed(e),
+    };
+    ctx.api.acc.record(&who, "screens.change", "Changed a screen", &sid.to_string(), None).await;
+    match frame(&ctx).await {
+        Ok(mut v) => {
+            v["saved"] = json!(saved);
+            Json(v).into_response()
+        }
+        Err(e) => failed(e),
+    }
 }
 
 async fn remove(State(ctx): St, Path(sid): Path<i64>, conn: Ext, headers: HeaderMap) -> Response {

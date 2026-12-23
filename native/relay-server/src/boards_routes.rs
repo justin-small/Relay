@@ -280,8 +280,13 @@ async fn frame(ctx: &Ctx) -> Value {
     let cfg = ctx.b.api.settings.get_value();
     let named: Vec<Value> = cfg["schedules"].as_array().into_iter().flatten().map(|s| json!({"ref": format!("{}{}", schedules::REF_PREFIX, s["id"].as_str().unwrap_or("")), "name": s["name"]})).collect();
     let pairs = |list: &[(&str, &str)]| list.iter().map(|(k, v)| ((*k).to_owned(), json!(v))).collect::<Map<String, Value>>();
+    let mut listed = stored(ctx);
+    for b in &mut listed {
+        let rev = revision(b);
+        b["rev"] = json!(rev); // sent back with a save of the pages
+    }
     let mut out = json!({
-        "boards": stored(ctx), "catalogue": cat.values().collect::<Vec<_>>(), "templates": boards::templates(&cat),
+        "boards": listed,"catalogue": cat.values().collect::<Vec<_>>(), "templates": boards::templates(&cat),
         "days": pairs(&boards::DAYS), "matches": pairs(&boards::MATCHES), "max_pages": boards::MAX_PAGES,
         "schedules": named, "swatches": boards::SWATCHES,
     });
@@ -395,6 +400,9 @@ async fn update(State(ctx): St, Path(bid): Path<String>, conn: Ext, req: Request
     let target = bid.clone();
     let done = change(&ctx, move |items| {
         let Some(at) = items.iter().position(|b| b["id"] == target.as_str()) else { return Err(detail(404, "unknown board")) };
+        if payload["rev"].as_str().is_some_and(|rev| rev != revision(&items[at])) {
+            return Err(said(StatusCode::CONFLICT, "Someone else saved this board since you opened it. Reload the page, then make your changes again."));
+        }
         items[at] = boards::update(&items[at], &payload, &cat).map_err(|e| said(StatusCode::BAD_REQUEST, &e.0))?;
         if payload.get("place").is_some() {
             items[at]["place_ref"] = json!(""); // a new place text is looked up again by `frame`

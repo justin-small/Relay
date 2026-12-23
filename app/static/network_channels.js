@@ -11,7 +11,7 @@
   var canManage = root.relayUI.can('network.manage');
   var KIND = { audio: 'Audio', video: 'Video', talk: 'Talk' };
   var WHY = { name: 'the same name', number: 'the same number on the same gear' };
-  var view = null;
+  var view = null, held = false, waiting = false;
 
   var fail = root.relayUI.note('nmChanErr');
   function change(method, path, body) {
@@ -45,9 +45,10 @@
   function paintRow(c) {
     var tr = el('tr');
     var nm = el('td'), name = el('input', 'nmnote');
-    name.value = c.name; name.placeholder = c.shown; name.maxLength = 60; name.disabled = !canManage;
+    name.value = name.defaultValue = c.name; name.placeholder = c.shown; name.maxLength = 60; name.disabled = !canManage;
     name.setAttribute('aria-label', 'Name for the channel ' + c.shown);
     name.addEventListener('change', function () {
+      name.defaultValue = name.value;   // saved, so the answer may redraw this row
       change('POST', '/api/admin/network/channels/' + c.id + '/rename', { name: name.value.trim() });
     });
     nm.appendChild(name);
@@ -78,9 +79,10 @@
     });
     tr.appendChild(ends);
     var nt = el('td'), note = el('input', 'nmnote');
-    note.value = c.note || ''; note.placeholder = 'Add a note'; note.maxLength = 300; note.disabled = !canManage;
+    note.value = note.defaultValue = c.note || ''; note.placeholder = 'Add a note'; note.maxLength = 300; note.disabled = !canManage;
     note.setAttribute('aria-label', 'Note for the channel ' + c.shown);
     note.addEventListener('change', function () {
+      note.defaultValue = note.value;
       change('POST', '/api/admin/network/channels/' + c.id + '/note', { text: note.value.trim() });
     });
     nt.appendChild(note); tr.appendChild(nt);
@@ -94,7 +96,17 @@
     return tr;
   }
 
+  // A redraw would drop the button being pressed, or what is being typed in another row, so it waits.
+  function typing() {
+    var a = doc.activeElement;
+    return !!a && a.tagName === 'INPUT' && $('nmChanRows').contains(a) && a.value !== a.defaultValue;
+  }
+  function later() { setTimeout(function () { if (waiting) paint(); }, 0); }   // after the click or the focus move
+  function release() { held = false; later(); }
+
   function paint() {
+    waiting = held || typing();
+    if (waiting) return;
     paintSuggestions();
     var body = $('nmChanRows');
     body.textContent = '';
@@ -111,6 +123,10 @@
       .catch(function () { fail('Channels could not be read. Open the page again to retry.'); });
   }
 
+  $('nmChanRows').addEventListener('pointerdown', function () { held = true; });
+  $('nmChanRows').addEventListener('focusout', later);
+  root.addEventListener('pointerup', release);
+  root.addEventListener('pointercancel', release);
   $('page-network').addEventListener('relay:tab', load);   // the page opened or changed tab (admin.js showPage)
   if (root.relayUI.shown($('nmChannels'))) load();
 })(window);

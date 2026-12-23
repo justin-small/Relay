@@ -20,6 +20,9 @@
                    '#e85a6e', '#2fae9c', '#c98a3a', '#7c9a6a'];
 
   let msg = null, skew = 0, zone = undefined;
+  // Why the plan on screen cannot be trusted ('' while the stream is live), and the wait before saying so.
+  let lost = '', losing = 0;
+  const LOST_MS = 5000;
 
   const el = relayUI.el;
   function colour(name) {
@@ -368,7 +371,16 @@
     const b = $('body');
     if (b) b.hidden = !!text;
   }
+  // Nothing of the old plan may look live: the body goes, the current item's clock stops and LIVE is dropped.
+  function stale() {
+    message(lost);
+    if ($('hLive')) $('hLive').hidden = true;
+  }
+  function lose(why) { losing = 0; lost = why; stale(); }
+  function regain() { clearTimeout(losing); losing = 0; lost = ''; }
+
   function render() {
+    if (lost) { stale(); return; }
     if (!msg) return;
     zone = msg.zone || undefined;
     $('heard').hidden = !msg.heard;
@@ -392,13 +404,15 @@
         let m;
         try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.type !== 'rundown') return;
+        regain();
         skew = m.now - Date.now() / 1000;
         msg = m;
         render();
       },
       error: (closed) => {
         // Refused (switched off in admin, the module is off, or a remote viewer): say so and ask again later.
-        if (closed) message('The rundown is switched off. Turn it on in Planning Center › Rundown on /screen.');
+        if (closed) { regain(); lose('The rundown is switched off. Turn it on in Planning Center › Rundown on /screen.'); }
+        else if (!lost && !losing) losing = setTimeout(() => lose('Connection to Relay lost. Trying again…'), LOST_MS);
       },
     });
   }
@@ -406,7 +420,7 @@
   window.addEventListener('resize', () => { scale(); render(); });
   scale();
   connect();
-  setInterval(() => { if (msg && msg.plan && view !== 'side') tick(); }, 500);
+  setInterval(() => { if (!lost && msg && msg.plan && view !== 'side') tick(); }, 500);
   // The playhead and the current item's growing block move slowly; redraw them every 15 seconds.
   setInterval(render, 15000);
 })();

@@ -8,6 +8,7 @@
      apply: function (id, data) {},    // feed one item live data (RelayLayout.update)
      screen: 'abc123…',                // optional: this screen's own id, so the Boards page lists it
      onPoll: function (answer) {},     // optional: the whole answer ({items, page, rotate, now, rev, reload})
+     onHealth: function (state) {},    // optional: '' answered, 'lost' no good answer for a while, 'gone' a 404
    });
    live.refresh();                     // the items changed: open and close feeds to match
    live.stop();
@@ -16,11 +17,19 @@
 (function () {
   'use strict';
   const POLL_MS = 3000;
+  const LOST_MS = 10000;
 
   function start(opts) {
     const capFeeds = {};      // language -> {es, lines, open}
     let statusEs = null, stopped = false, timer = 0;
     let building = null;      // whose captions (#1025), from the first answer; '' is the first building
+
+    let good = Date.now(), health = '';
+    function report(state) {
+      if (state === health || stopped) return;
+      health = state;
+      if (opts.onHealth) opts.onHealth(state);
+    }
 
     function items() { return opts.items() || []; }
     function capLines(f) { return f.lines.concat(f.open ? [f.open] : []); }
@@ -87,9 +96,12 @@
       if (!document.hidden || building === null) {
         try {
           const q = opts.screen ? '?screen=' + encodeURIComponent(opts.screen) : '';
-          const res = await fetch(opts.base + '/_/data' + q, { cache: 'no-store', credentials: 'same-origin' });
+          const res = await fetch(opts.base + '/_/data' + q, { cache: 'no-store', credentials: 'same-origin',
+            signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(LOST_MS) : undefined });
+          if (res.status === 404) report('gone');
           if (res.ok && !stopped) {
             const got = await res.json();
+            good = Date.now(); report('');
             if ((got.building || '') !== building) {
               // Another building's words must not stay on the screen.
               Object.keys(capFeeds).forEach(function (l) { if (capFeeds[l].es) capFeeds[l].es.close(); delete capFeeds[l]; });
@@ -101,7 +113,8 @@
             if (opts.onPoll) opts.onPoll(got);
           }
         } catch (e) { /* the next tick tries again */ }
-      }
+        if (health !== 'gone' && Date.now() - good >= LOST_MS) report('lost');
+      } else good = Date.now();   // a hidden page does not ask, so it has not lost anything
       if (!stopped) timer = setTimeout(poll, POLL_MS);
     }
     function stop() {

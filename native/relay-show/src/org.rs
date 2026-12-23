@@ -7,7 +7,7 @@
 //! never shows buildings (`Org::several`).
 
 use serde_json::{json, Value};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::screens::{Error, Result};
 use crate::text::same_name;
@@ -155,6 +155,25 @@ impl Org {
     /// and one that still has places needs somewhere for them to go.
     pub async fn building_delete(&self, id: i64, move_to: Option<i64>) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        if Self::deletable(&mut tx, id, move_to).await? > 0 {
+            sqlx::query("update places set building_id = ? where building_id = ?").bind(move_to).bind(id).execute(&mut *tx).await?;
+        }
+        sqlx::query("delete from buildings where id = ?").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// What `building_delete` would say, without removing anything.
+    pub async fn can_delete(&self, id: i64, move_to: Option<i64>) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::deletable(&mut tx, id, move_to).await.map(|_| ())
+    }
+
+    /// How many places the building holds, when it may be removed.
+    async fn deletable(tx: &mut SqliteConnection, id: i64, move_to: Option<i64>) -> Result<i64> {
+        if move_to == Some(id) {
+            return Err(Error::Refused("same_building"));
+        }
         if sqlx::query("select 1 from buildings where id = ?").bind(id).fetch_optional(&mut *tx).await?.is_none() {
             return Err(Error::Refused("no_building"));
         }
@@ -164,7 +183,7 @@ impl Org {
         }
         let held: i64 = sqlx::query("select count(*) n from places where building_id = ?").bind(id).fetch_one(&mut *tx).await?.get("n");
         if held > 0 {
-            let Some(target) = move_to.filter(|t| *t != id) else { return Err(Error::Refused("needs_target")) };
+            let Some(target) = move_to else { return Err(Error::Refused("needs_target")) };
             if sqlx::query("select 1 from buildings where id = ?").bind(target).fetch_optional(&mut *tx).await?.is_none() {
                 return Err(Error::Refused("no_building"));
             }
@@ -172,11 +191,8 @@ impl Org {
             if clash.is_some() {
                 return Err(Error::Refused("place_name_taken"));
             }
-            sqlx::query("update places set building_id = ? where building_id = ?").bind(target).bind(id).execute(&mut *tx).await?;
         }
-        sqlx::query("delete from buildings where id = ?").bind(id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(())
+        Ok(held)
     }
 
     async fn taken(&self, name: &str, own: Option<i64>) -> Result<bool> {

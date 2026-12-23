@@ -87,7 +87,35 @@ pub trait Env: Send + Sync + 'static {
 /// The `alerts` block of config.json.
 pub trait Store: Send + Sync + 'static {
     fn read(&self) -> Value;
-    fn save(&self, clean: &Value);
+    /// `false` when the settings could not be written.
+    fn save(&self, clean: &Value) -> bool;
+}
+
+/// Why a save of the alert setup did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotSaved {
+    Invalid(String),
+    /// The setup changed since the page read it.
+    Stale,
+    NotWritten,
+}
+
+impl NotSaved {
+    pub fn words(&self) -> String {
+        match self {
+            Self::Invalid(why) => why.clone(),
+            Self::Stale => "Someone else saved the alerts since you opened them. Note your changes, then reload the page.".to_owned(),
+            Self::NotWritten => "The alert setup could not be written to disk.".to_owned(),
+        }
+    }
+}
+
+/// What the settings looked like, so a save made over an older copy can be refused.
+fn revision(cfg: &Value) -> String {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut h = DefaultHasher::new();
+    compact(cfg).hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// One row of the alert history (`app/alerthistory.py`).
@@ -172,6 +200,8 @@ pub struct Alerts {
     listeners: Mutex<Vec<(String, Listener)>>,
     on_stage: Mutex<Option<OnStage>>,
     on_change: Mutex<Option<OnChange>>,
+    /// Held while the settings are changed, so two saves do not both pass the revision check.
+    writing: Mutex<()>,
 }
 
 fn frame(message: &Value) -> Bytes {
@@ -229,6 +259,7 @@ impl Alerts {
             listeners: Mutex::default(),
             on_stage: Mutex::default(),
             on_change: Mutex::default(),
+            writing: Mutex::default(),
         })
     }
 
@@ -274,31 +305,43 @@ impl Alerts {
 
     /// Save the operator's settings, whole. A client that sends only some blocks leaves the others as they are.
     pub fn save(&self, raw: &Value) -> Result<Value, String> {
+        self.try_save(raw).map_err(|e| e.words())
+    }
+
+    /// `save`, saying which way it failed. A `rev` that is not the current one is refused; nothing changes unless the
+    /// settings were written.
+    pub fn try_save(&self, raw: &Value) -> Result<Value, NotSaved> {
+        let writing = self.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = self.settings();
+        if raw["rev"].as_str().is_some_and(|rev| rev != revision(&current)) {
+            return Err(NotSaved::Stale);
+        }
         let mut raw = raw.clone();
         if let Some(obj) = raw.as_object_mut() {
-            let current = self.settings();
             for key in ["messages", "replies"] {
                 if !obj.contains_key(key) {
                     obj.insert(key.to_owned(), current[key].clone());
                 }
             }
         }
-        let clean = validate(&raw)?;
+        let clean = validate(&raw).map_err(NotSaved::Invalid)?;
         let kept: Vec<&str> = Self::buttons(&clean).iter().filter_map(|b| b["id"].as_str()).collect();
+        if !self.store.save(&clean) {
+            return Err(NotSaved::NotWritten);
+        }
         {
             let mut st = self.lock();
             let gone: Vec<String> = st.latest.keys().filter(|k| !kept.contains(&k.as_str())).cloned().collect();
             for bid in gone {
                 let alert = st.latest.get(&bid).cloned();
                 if let Some(alert) = alert.filter(|a| a.state == "on") {
-                    self.end_alert(&mut st, alert, "cancelled");
+                    // The button as it was: the new setup no longer has it.
+                    let was = Self::button_in(&current, &bid);
+                    self.end_alert_of(&mut st, alert, "cancelled", was.as_ref());
                 }
                 st.latest.remove(&bid);
             }
-        }
-        self.store.save(&clean);
-        {
-            let mut st = self.lock();
+            drop(writing);
             let stale: Vec<Message> = st
                 .live
                 .iter()
@@ -345,6 +388,7 @@ impl Alerts {
     /// A place was deleted: take it off every button and message that named it. One left with nowhere to go stays, to be
     /// given somewhere: the next save says so.
     pub fn forget_place(&self, place: &str) {
+        let _writing = self.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut cfg = self.settings();
         let mut found = false;
         let mut strip = |item: &mut Value| {
@@ -365,8 +409,7 @@ impl Alerts {
                 strip(free);
             }
         }
-        if found {
-            self.store.save(&cfg);
+        if found && self.store.save(&cfg) {
             let mut st = self.lock();
             self.retarget(&mut st, &cfg);
             self.broadcast_state(&mut st);
@@ -419,7 +462,8 @@ impl Alerts {
         let live = self.message_state_in(&mut st)["live"].clone();
         let screens = self.screen_names_in(&st);
         let places: Vec<Value> = self.env.places().into_iter().map(|(id, name)| json!({"ref": crate::screens::place_ref(id), "name": name})).collect();
-        json!({"alerts": cfg, "screens": screens, "places": places, "state": state["buttons"],
+        let rev = revision(&cfg);
+        json!({"alerts": cfg, "rev": rev, "screens": screens, "places": places, "state": state["buttons"],
             "icons": ICONS, "levels": LEVELS,
             "limits": {"buttons": MAX_BUTTONS, "targets": MAX_TARGETS, "name": NAME_MAX, "auto_stop_min_s": AUTO_STOP_MIN_S,
                 "auto_stop_max_s": AUTO_STOP_MAX_S, "presets": MAX_PRESETS, "text": TEXT_MAX, "message_min_s": MESSAGE_MIN_S,
@@ -470,6 +514,12 @@ impl Alerts {
     // ------------------------------------------------------------- presses
     /// Start an alert on a button, or cancel the one flashing. `level` overrides the button's for this alert (#215).
     pub fn press(&self, bid: &str, sender: &str, level: Option<&Value>) -> Result<Value, Refused> {
+        self.press_seen(bid, sender, level, None)
+    }
+
+    /// `press` from a page that says how the button looked (`saw`, its state): when someone else has started or stopped
+    /// the alert since, the tap changes nothing, so a second tap never cancels the first.
+    pub fn press_seen(&self, bid: &str, sender: &str, level: Option<&Value>, saw: Option<&str>) -> Result<Value, Refused> {
         let cfg = self.settings();
         let button = Self::button_in(&cfg, bid).ok_or(Refused::new(404, "no_button"))?;
         let level = match level {
@@ -479,7 +529,11 @@ impl Alerts {
         let mut st = self.lock();
         self.expire_in(&mut st);
         let now = self.clock.now();
-        if let Some(alert) = st.latest.get(bid).cloned().filter(|a| a.state == "on") {
+        let on = st.latest.get(bid).cloned().filter(|a| a.state == "on");
+        if saw.is_some_and(|s| (s == "on") != on.is_some()) {
+            return Ok(self.state_with(&st, &cfg));
+        }
+        if let Some(alert) = on {
             if now - alert.started < PRESS_GAP_S {
                 return Ok(self.state_with(&st, &cfg));
             }
@@ -675,18 +729,22 @@ impl Alerts {
         self.expire();
     }
 
-    fn end_alert(&self, st: &mut State, mut alert: Alert, state: &'static str) {
+    fn end_alert(&self, st: &mut State, alert: Alert, state: &'static str) {
+        let button = self.button(&alert.button);
+        self.end_alert_of(st, alert, state, button.as_ref());
+    }
+
+    fn end_alert_of(&self, st: &mut State, mut alert: Alert, state: &'static str, button: Option<&Value>) {
         alert.state = state;
         alert.ended = self.clock.now();
         st.latest.insert(alert.button.clone(), alert.clone());
-        let button = self.button(&alert.button);
         let message = json!({"type": "alert_end", "id": alert.id, "why": state});
         self.stage(&alert.id, None);
         let seen = state == "seen";
         self.history.record(Row {
             kind: "alert",
             at: alert.at.clone(),
-            name: button.as_ref().and_then(|b| b["name"].as_str()).unwrap_or("").to_owned(),
+            name: button.and_then(|b| b["name"].as_str()).unwrap_or("").to_owned(),
             level: alert.level.to_owned(),
             sender: alert.sender.clone(),
             targets: alert.targets.clone(),
@@ -696,7 +754,7 @@ impl Alerts {
             reply: alert.reply.clone(),
             ..Row::default()
         });
-        self.emit(if seen { "alert.acknowledged" } else { "alert.ended" }, Some(&alert), None, button.as_ref());
+        self.emit(if seen { "alert.acknowledged" } else { "alert.ended" }, Some(&alert), None, button);
         for pid in &alert.panels {
             self.env.push_panel(pid, &message);
         }

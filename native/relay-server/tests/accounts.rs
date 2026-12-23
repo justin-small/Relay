@@ -380,6 +380,28 @@ async fn an_api_token_acts_as_its_user_less_the_barred_permissions_and_not_on_it
 }
 
 #[tokio::test]
+async fn the_account_page_locks_out_wrong_passwords_and_records_a_change() {
+    let s = site("me-lockout").await;
+    s.user("boss", "owner", false).await;
+    s.user("fran", "operator", false).await;
+    let boss = s.sign_in("boss").await;
+    let fran = s.sign_in("fran").await;
+    let changed = s.api(Method::POST, "/api/admin/me/password", &boss, json!({"current": secret("good"), "new": secret("another")})).await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+    let log = s.get("/api/admin/audit", &boss).await.json();
+    assert_eq!(log.to_string().matches("Changed their own password").count(), 1, "{log}");
+
+    let guess = json!({"password": secret("wrong"), "pin": "4321"});
+    for _ in 0..relay_auth::lockout::MAX_FAILS {
+        assert_ne!(s.api(Method::POST, "/api/admin/me/pin", &fran, guess.clone()).await.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let right = json!({"password": secret("good"), "pin": "4321"});
+    assert_eq!(s.api(Method::POST, "/api/admin/me/pin", &fran, right).await.status, StatusCode::TOO_MANY_REQUESTS);
+    let change = json!({"current": secret("good"), "new": secret("another")});
+    assert_eq!(s.api(Method::POST, "/api/admin/me/password", &fran, change).await.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn a_pin_signs_in_from_a_trusted_browser_and_the_device_cookie_is_long_lived() {
     let s = site("pin").await;
     s.user("boss", "owner", false).await;

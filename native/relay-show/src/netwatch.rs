@@ -69,6 +69,25 @@ pub fn key_of(issue: &Value) -> String {
     }
 }
 
+/// An "offline" issue for each device the operator chose by ID that the map no longer lists: a source that works but has
+/// stopped naming a device leaves nothing on the map to mark. Nothing is said while a source that is on has not reported
+/// at all, as its devices are not on the map yet. `known` is Relay's name for each device it keeps.
+pub fn missing(settings: &Settings, devices: &[Value], sources: &[Value], known: &BTreeMap<String, String>) -> Vec<Value> {
+    let waiting = sources.iter().any(|s| s["on"] == json!(true) && s["count"] == json!(0) && s["error"].as_str().is_some_and(|e| !e.is_empty()));
+    if waiting {
+        return Vec::new();
+    }
+    let listed: BTreeSet<String> = devices.iter().flat_map(|d| d["id"].as_str().map(str::to_owned).into_iter().chain(crate::netmap::device_keys(d))).collect();
+    settings
+        .devices
+        .iter()
+        .filter(|id| !listed.contains(*id))
+        // Only one Relay has seen, so a mistyped ID raises nothing.
+        .filter_map(|id| known.get(id).map(|name| (id, if name.is_empty() { id } else { name })))
+        .map(|(id, name)| json!({"level": "err", "kind": "offline", "title": format!("{name} is not answering"), "detail": "Nothing reports it any more.", "device": id, "switch": ""}))
+        .collect()
+}
+
 /// The issues the settings ask about. `covered` is the devices another part of Relay already alerts for.
 pub fn wanted<'a>(issues: &'a [Value], settings: &Settings, covered: &BTreeSet<String>) -> Vec<&'a Value> {
     issues
@@ -132,6 +151,19 @@ mod tests {
         assert!(again.raised.is_empty() && !again.cleared);
         let gone = step(&again.open, &[], &s, 210);
         assert!(gone.cleared && gone.open.is_empty());
+    }
+
+    #[test]
+    fn a_chosen_device_that_leaves_the_map_is_not_answering() {
+        let s = Settings::read(&json!({"kinds": ["offline"], "devices": ["ip:10.0.0.5", "ip:10.0.0.6"]}));
+        let known = BTreeMap::from([("ip:10.0.0.5".to_owned(), "Stage box".to_owned())]);
+        let working = vec![json!({"on": true, "count": 0, "error": ""})];
+        let gone = missing(&s, &[], &working, &known);
+        assert_eq!(gone.len(), 1, "an ID Relay never saw raises nothing");
+        assert_eq!(gone[0]["title"], "Stage box is not answering");
+        assert!(missing(&s, &[json!({"id": "ip:10.0.0.5"})], &working, &known).is_empty());
+        let not_yet = vec![json!({"on": true, "count": 0, "error": "It is not reporting right now."})];
+        assert!(missing(&s, &[], &not_yet, &known).is_empty());
     }
 
     #[test]

@@ -135,7 +135,7 @@
     fetch('/api/alerts/' + encodeURIComponent(row.id) + '/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ from: sender }, pickedLevel())),
+      body: JSON.stringify(Object.assign({ from: sender, saw: row.state }, pickedLevel())),
     }).then(function (r) {
       return r.json().then(function (body) {
         if (!r.ok) throw new Error(body.error || body.detail || 'Relay refused it');

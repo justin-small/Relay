@@ -72,7 +72,7 @@
     if (manage) {
       act.appendChild(U.button('Edit', function () { open(c); }, 'sm'));
       act.appendChild(U.button('Remove', async function () {
-        if (!(await U.confirm('Remove ' + c.name + '? Anything using it stops being able to reach it.', { danger: true }))) return;
+        if (!(await U.confirm('Remove ' + c.name + '?', { danger: true }))) return;
         try { await A.api('/api/admin/connections/' + c.id, { method: 'DELETE' }); if (editing === c.id) close(); load(); }
         catch (e) { A.alertMsg(e.message); }
       }, 'sm danger'));

@@ -1,7 +1,7 @@
 //! The signed-in user's own routes (`/api/admin/me*`) and the token lists.
 
-use super::request::{Who, failure, Need, SIGNED, body_object, text_opt, text, no_store};
-use super::{json, Accounts, User, Value, Response, DEVICE_COOKIE, Map, State, Arc, Conn, Request, IntoResponse, Json, Refusal, ADMIN_COOKIE, Path};
+use super::request::{Who, failure, detail, Need, SIGNED, body_object, text_opt, text, no_store};
+use super::{json, Accounts, User, Value, Response, DEVICE_COOKIE, Map, State, Arc, Conn, Request, IntoResponse, Json, Refusal, ADMIN_COOKIE, Path, Error, lockout};
 
 impl Accounts {
     pub(super) async fn me_payload(acc: &Accounts, who: &Who, user: &User) -> Result<Value, Response> {
@@ -45,10 +45,29 @@ impl Accounts {
         };
         let Some(new) = text_opt(&body, "new") else { return failure(Refusal::BadPassword.into()) };
         let Some(current) = text_opt(&body, "current") else { return failure(Refusal::WrongPassword.into()) };
-        match acc.auth.change_own_password(&user, current, new, Some(&who.cookie(ADMIN_COOKIE))).await {
-            Ok(()) => Json(json!({"ok": true})).into_response(),
-            Err(e) => failure(e),
+        if let Some(no) = acc.held_off(&who, &user, "/api/admin/me/password") {
+            return no;
         }
+        match acc.auth.change_own_password(&user, current, new, Some(&who.cookie(ADMIN_COOKIE))).await {
+            Ok(()) => {
+                acc.note(&who, &user, "account.password", "Changed their own password", "", None).await;
+                Json(json!({"ok": true})).into_response()
+            }
+            Err(e) => acc.counted(&who, &user, e).await,
+        }
+    }
+
+    /// The refusal while this address or account is locked out, as the sign-in pages have it.
+    fn held_off(&self, who: &Who, user: &User, path: &str) -> Option<Response> {
+        self.locked_for(&who.ip, Some(&user.username), path).map(|left| detail(429, &lockout::sentence(left)))
+    }
+
+    /// A refusal that counts toward the lock-out when the current password was wrong.
+    async fn counted(&self, who: &Who, user: &User, e: Error) -> Response {
+        if matches!(e, Error::Refused(Refusal::WrongPassword)) {
+            self.fail(&who.ip, Some(&user.username)).await;
+        }
+        failure(e)
     }
 
     pub(super) async fn api_me_pin_set(State(acc): State<Arc<Accounts>>, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
@@ -60,12 +79,15 @@ impl Accounts {
         };
         let Some(pin) = text_opt(&body, "pin") else { return failure(Refusal::BadPin.into()) };
         let Some(password) = text_opt(&body, "password") else { return failure(Refusal::WrongPassword.into()) };
+        if let Some(no) = acc.held_off(&who, &user, "/api/admin/me/pin") {
+            return no;
+        }
         match acc.auth.set_pin(&user, password, pin).await {
             Ok(()) => {
                 acc.note(&who, &user, "account.pin_set", "Set their PIN", "", None).await;
                 Json(json!({"ok": true, "pin_set": true})).into_response()
             }
-            Err(e) => failure(e),
+            Err(e) => acc.counted(&who, &user, e).await,
         }
     }
 

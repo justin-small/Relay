@@ -40,10 +40,17 @@
     return id;
   }
 
+  let stale = '';           // why the board on screen cannot be trusted; stays until Relay answers again
   function say(text) {
-    toast.textContent = text; toast.hidden = !text;
+    toast.textContent = text || stale; toast.hidden = !(text || stale);
     clearTimeout(toastTimer);
-    if (text) toastTimer = setTimeout(function () { toast.hidden = true; }, 4000);
+    if (text) toastTimer = setTimeout(function () { say(''); }, 4000);
+  }
+  function health(state) {
+    stale = state === 'gone' ? 'This board is not available. Sign in again, or check that it still exists.' :
+      state === 'lost' ? 'Connection lost' : '';
+    host.classList.toggle('stale', !!stale);
+    say('');
   }
   function apply(id, d) {
     live[id] = Object.assign(live[id] || {}, d);
@@ -104,7 +111,7 @@
   }
 
   const feeds = RelayBoardLive.start({
-    base: base, screen: screenId(), apply: apply,
+    base: base, screen: screenId(), apply: apply, onHealth: health,
     items: function () { return shown ? page(shown).items : []; },
     onPoll: function (got) {
       if (got.goto) { location.replace(got.goto); return; }   // this screen is set to show something else now (#527)

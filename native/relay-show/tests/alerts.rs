@@ -46,6 +46,42 @@ fn saved(r: &Rig) -> (Value, Value) {
     (button(r, "FOH booth"), button(r, "Everyone on stage"))
 }
 
+/// SHOW-01: a save that cannot be written changes nothing, and a running alert keeps running.
+#[test]
+fn a_save_that_is_not_written_keeps_the_old_setup() {
+    let r = rig();
+    let (foh, _) = saved(&r);
+    let id = foh["id"].as_str().unwrap();
+    r.alerts.press(id, "Keys", None).unwrap();
+    r.store.1.store(true, std::sync::atomic::Ordering::Relaxed);
+    let body = json!({"auto_stop_s": 90, "buttons": []});
+    assert_eq!(r.alerts.try_save(&body).unwrap_err(), relay_show::alerts::NotSaved::NotWritten);
+    assert_eq!(r.alerts.settings()["auto_stop_s"], 60);
+    assert_eq!(r.alerts.state()["buttons"][0]["state"], "on");
+}
+
+/// SHOW-20: a save over an older copy is refused, and a tap from a page that has not heard of the alert leaves it on.
+#[test]
+fn a_second_editor_and_a_second_tap_change_nothing() {
+    let r = rig();
+    let (foh, _) = saved(&r);
+    let mut body = r.alerts.settings();
+    body["rev"] = r.alerts.admin_view()["rev"].clone();
+    body["auto_stop_s"] = json!(90);
+    r.alerts.try_save(&body).unwrap();
+    body["auto_stop_s"] = json!(120);
+    assert_eq!(r.alerts.try_save(&body).unwrap_err(), relay_show::alerts::NotSaved::Stale);
+    assert_eq!(r.alerts.settings()["auto_stop_s"], 90);
+
+    let id = foh["id"].as_str().unwrap();
+    r.alerts.press_seen(id, "Keys", None, Some("idle")).unwrap();
+    r.clock.advance(5.0);
+    let state = r.alerts.press_seen(id, "Bass", None, Some("idle")).unwrap();
+    assert_eq!(state["buttons"][0]["state"], "on");
+    let state = r.alerts.press_seen(id, "Bass", None, Some("on")).unwrap();
+    assert_eq!(state["buttons"][0]["state"], "cancelled");
+}
+
 #[test]
 fn defaults_and_refusals() {
     let r = rig();

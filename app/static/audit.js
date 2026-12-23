@@ -28,7 +28,7 @@
     return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
   }
 
-  let oldest = 0, loading = false, timer = 0, filled = false;
+  let oldest = 0, loading = false, asked = 0, timer = 0, filled = false;
 
   function query(before) {
     const p = new URLSearchParams();
@@ -104,11 +104,14 @@
   }
 
   async function load(more) {
-    if (loading) return;
+    // A changed filter asks again while a load is running; only the last answer is drawn.
+    if (more && loading) return;
+    const mine = ++asked;
     loading = true;
     const tb = g('auditList');
     try {
       const body = await A.api(query(more ? oldest : 0));
+      if (mine !== asked) return;
       if (!more) {
         tb.textContent = '';
         g('auditDetail').hidden = true;
@@ -126,9 +129,9 @@
       g('auditMoreRow').hidden = !body.more;
       filled = true;
     } catch (e) {
-      A.alertMsg(e.message);
+      if (mine === asked) A.alertMsg(e.message);
     } finally {
-      loading = false;
+      if (mine === asked) loading = false;
     }
   }
 
