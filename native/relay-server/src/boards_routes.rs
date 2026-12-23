@@ -696,6 +696,35 @@ async fn widget_data(ctx: &Ctx, board: &Value) -> Map<String, Value> {
     out
 }
 
+/// The rows of the board's timeline widgets: only for someone signed in on the operator port who may see the timeline, on a
+/// public board too.
+async fn timeline_data(ctx: &Ctx, board: &Value, conn: &Ext, headers: &HeaderMap, out: &mut Map<String, Value>) {
+    let items: Vec<&Value> = boards::all_items(board).into_iter().filter(|i| i["type"] == "timeline").collect();
+    if items.is_empty() {
+        return;
+    }
+    let allowed = signed_in(ctx, conn, headers).await.is_some_and(|w| !w.user.must_change_password && w.user.can("timeline.view"));
+    let store = ctx.b.host.using::<crate::timeline::Store>(crate::timeline::STORE);
+    let tz = zone(&ctx.b.api.settings.get_value());
+    for item in items {
+        let Some(id) = item["id"].as_str() else { continue };
+        let rows = match &store {
+            Some(store) if allowed => {
+                let minutes = item["props"]["minutes"].as_str().and_then(|m| m.parse::<i64>().ok()).unwrap_or(30);
+                let wanted = crate::timeline::Search { since: Some(relay_auth::later(-minutes.clamp(1, 1440) * 60)), problems: item["props"]["problems"] == true, ..Default::default() };
+                let found = store.search(&wanted, 12).await.unwrap_or_default();
+                if found.is_empty() {
+                    vec![json!({"text": "Nothing has changed."})]
+                } else {
+                    found.iter().map(|e| json!({"text": format!("{}  {}", e.clock(&tz), e.summary), "current": e.level != "info"})).collect()
+                }
+            }
+            _ => vec![json!({"text": "Sign in with an account that may see the timeline."})],
+        };
+        out.insert(id.to_owned(), json!({"rows": rows}));
+    }
+}
+
 async fn board_data(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQuery, conn: Ext, req: Request) -> Response {
     let settings = ctx.b.api.settings.get_value();
     let Some(board) = settings["boards"].as_array().and_then(|all| boards::find(all, &bid)) else { return not_found() };
@@ -728,7 +757,8 @@ async fn board_data(State(ctx): St, Path(bid): Path<String>, RawQuery(raw): RawQ
             elsewhere = goto(&ctx, &parts.headers, board, &screen).await;
         }
     }
-    let items = widget_data(&ctx, board).await;
+    let mut items = widget_data(&ctx, board).await;
+    timeline_data(&ctx, board, &conn, &parts.headers, &mut items).await;
     let st = state(&ctx, board, None);
     let reload = lock(&ctx.live).get(&bid).map_or(0, |l| l.reload);
     // Whose captions the board's widgets show: its place's building (#1025).

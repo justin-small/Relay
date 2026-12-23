@@ -499,6 +499,10 @@ async fn a_lost_transmitter_is_bad_presses_the_button_once_and_assigning_keeps_t
     let cap: Arc<dyn relay_core::caps::AlertButtons> = Arc::clone(&button) as _;
     r.host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(cap)));
     r.host.provide("core", relay_core::caps::SCHEDULE_OPEN, Arc::new(relay_core::caps::ScheduleOpenCap(Box::new(|| true))));
+    let told: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = Arc::clone(&told);
+    let timeline = relay_core::timeline::Timeline(Box::new(move |e| kept.lock().unwrap().push(e.summary)));
+    r.host.provide("core", relay_core::timeline::TIMELINE, Arc::new(timeline));
     r.module.start(r.host.clone(), json!({})).await.unwrap();
     let body = json!({"receivers": [{"id": "a1", "name": "Stage", "host": "127.0.0.1", "port": port, "channels": 2}], "button": "b1", "low_battery": 5});
     assert_eq!(r.put(body).await.0, StatusCode::OK);
@@ -513,6 +517,10 @@ async fn a_lost_transmitter_is_bad_presses_the_button_once_and_assigning_keeps_t
     assert_eq!(card(&r.get().await.1, "a1:1")["warnings"][0]["text"], "Transmitter lost");
     assert_eq!(r.module.health().state, HealthState::Warn);
     wait_for("the press", || async { !button.0.lock().unwrap().is_empty() }).await;
+    {
+        let told = told.lock().unwrap();
+        assert_eq!(told.iter().filter(|s| s.contains("transmitter lost")).count(), 1, "once, in the timeline: {told:?}");
+    }
 
     let (_, v) = r.send(Method::POST, "/api/admin/wireless-mics/clear", Some(json!({"key": "a1:1"}))).await;
     assert_eq!(card(&v, "a1:1")["level"], "ok");

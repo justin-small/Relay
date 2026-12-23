@@ -1,6 +1,7 @@
 //! What runs while the module is on (`service.py` `Wireless`): one connection per Shure receiver, the people on the followed plan, and what the page shows.
 //! Settings live under config `wireless_mics`; what a receiver says is kept in memory only.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -8,6 +9,7 @@ use std::time::{Duration, Instant};
 use relay_core::caps::{AlertButtonsCap, CrewNotify, DirectoryCap, RundownNow, ScheduleOpenCap, ALERT_BUTTONS, CREW_NOTIFY, DIRECTORY, RUNDOWN_NOW, SCHEDULE_OPEN};
 use tokio::task::JoinHandle;
 use relay_core::text::same_name;
+use relay_core::timeline::{self, Kind, Level};
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
@@ -194,14 +196,28 @@ impl Wireless {
     /// Whether this channel's transmitter counts as lost, decided once when it goes.
     fn judge(&self, key: &str, c: &Chan, low: i64) -> bool {
         if !c.gone {
-            self.lock().lost.remove(key);
+            if self.lock().lost.remove(key) == Some(true) {
+                self.told_timeline(c, Level::Info, "transmitter is back");
+            }
             return false;
         }
         if let Some(lost) = self.lock().lost.get(key) {
             return *lost;
         }
         let lost = c.last_battery.is_some_and(|b| b <= low) || self.schedule_open();
-        *self.lock().lost.entry(key.to_owned()).or_insert(lost)
+        let (lost, first) = match self.lock().lost.entry(key.to_owned()) {
+            Entry::Occupied(held) => (*held.get(), false),
+            Entry::Vacant(free) => (*free.insert(lost), true),
+        };
+        if lost && first {
+            self.told_timeline(c, Level::Warning, "transmitter lost");
+        }
+        lost
+    }
+
+    fn told_timeline(&self, c: &Chan, level: Level, what: &str) {
+        let name = if c.name.is_empty() { "A mic's" } else { c.name.as_str() };
+        timeline::add(&self.host, crate::MANIFEST.id, Kind::Mic, level, &format!("{name} {what}"));
     }
 
     /// The operator has seen it: stop alarming about this transmitter until it goes again.

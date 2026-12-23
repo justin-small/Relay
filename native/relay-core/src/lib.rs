@@ -38,6 +38,7 @@ pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod text;
+pub mod timeline;
 pub mod timers;
 
 pub use access::{Authorizer, Permission};

@@ -354,6 +354,11 @@ fn manifest(meta: &Value, source: &[Row], targets: &BTreeMap<String, Vec<Row>>, 
 
 /// Everything for one run in a single zip download: the derived files, the raw `lines.jsonl` when there is one, and `meta.json`.
 pub fn zip_bytes(meta: &Value, rows: &[Row], raw: &str, zone: Zone, now: f64) -> Vec<u8> {
+    zip_bytes_with(meta, rows, raw, zone, now, &[])
+}
+
+/// The same download with files the caller adds beside the run's own (the incident timeline), as `(name, text)`.
+pub fn zip_bytes_with(meta: &Value, rows: &[Row], raw: &str, zone: Zone, now: f64, extra: &[(&str, &str)]) -> Vec<u8> {
     let files = build_exports(meta, rows, zone);
     let run = meta.get("run_id").and_then(Value::as_str).unwrap_or("run");
     let mut zip = Zip::new(zone(now));
@@ -364,6 +369,9 @@ pub fn zip_bytes(meta: &Value, rows: &[Row], raw: &str, zone: Zone, now: f64) ->
         zip.add(&format!("{run}/lines.jsonl"), raw.as_bytes());
     }
     zip.add(&format!("{run}/meta.json"), serde_json::to_string_pretty(meta).unwrap_or_default().as_bytes());
+    for (name, text) in extra {
+        zip.add(&format!("{run}/{name}"), text.as_bytes());
+    }
     zip.finish()
 }
 

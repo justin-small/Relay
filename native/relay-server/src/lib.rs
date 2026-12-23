@@ -47,4 +47,5 @@ pub mod screens_routes;
 pub mod show;
 pub mod tagacts;
 pub mod tally;
+pub mod timeline;
 pub mod viewer;

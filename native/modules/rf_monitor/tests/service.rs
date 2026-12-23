@@ -169,6 +169,10 @@ fn mic<'a>(view: &'a Value, id: &str) -> &'a Value {
 #[tokio::test]
 async fn levels_are_read_per_mic_and_a_mic_that_goes_quiet_drops_out_flashes_the_button_and_keeps_a_clip() {
     let rig = rig(&json!({}), true);
+    let told: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = Arc::clone(&told);
+    let timeline = relay_core::timeline::Timeline(Box::new(move |e| kept.lock().unwrap().push(e.summary)));
+    rig.host.provide("core", relay_core::timeline::TIMELINE, Arc::new(timeline));
     let service = Arc::clone(rig.service());
     service.start();
 
@@ -194,6 +198,7 @@ async fn levels_are_read_per_mic_and_a_mic_that_goes_quiet_drops_out_flashes_the
     assert!(v["events"][0]["text"].as_str().unwrap().contains("Pastor has dropped out"));
     until("the button", || *rig.board.0.lock().unwrap() == ["press"]).await;
     assert_eq!(rig.module.health().detail, "A mic has dropped out.");
+    assert!(told.lock().unwrap().iter().any(|s| s.contains("Pastor has dropped out")), "and in the timeline");
 
     // A clip of the raw samples was kept for it, with its description.
     let t = Instant::now();

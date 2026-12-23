@@ -849,6 +849,24 @@ For the module's own work with no request behind it (an overnight sync, a schedu
 
 Neither call fails the request: a database that is down drops the entry and logs a warning.
 
+## The incident timeline
+
+"What just changed" (#1147) is the Timeline page, the board widget of the same name and `timeline.csv` in a
+recording's download. Operators' actions, module switches, a module's health going bad or coming back, alerts,
+streams and cues reach it from core on their own. A module adds what only it knows, such as a device dropping off:
+
+```rust
+relay_core::timeline::add(&host, "my_module", Kind::Connection, Level::Warning, "Stage receiver stopped answering");
+```
+
+- The kinds are connection, module, alert, action, stream, mic and cue; `add_by` also names who did it.
+- Report a change once, when it happens, not on every poll.
+- Operator roles read the timeline, so never put a password, token, key, message text or request body in an entry.
+  `timeline::scrub` hides what looks like one, as a second line of defence only.
+- The call never blocks or fails: a full queue drops the entry and says how many were dropped. Entries are kept for
+  14 days, at most 20,000.
+- An audit entry with no person behind it (`Host::record`) reaches the timeline only for captions and automation.
+
 ## Per-user preferences
 
 Each person's own choices (a layout, a default view, a language) are kept per user in SQLite (#173), so they follow the

@@ -147,6 +147,7 @@ impl Engine {
 
     /// Queue an event. Called on the announcer's thread, so it only reads how deep it is and hands over; a full queue drops it.
     pub fn hear(&self, kind: &str, value: &str) {
+        crate::timeline::from_trigger(&self.host, kind, value);
         let hop = HOP.try_with(|h| *h).unwrap_or(0);
         let take = |s: &str| s.chars().take(automation::TEXT_MAX).collect();
         if self.tx.try_send(Heard { kind: take(kind), value: take(value), hop }).is_err() {
@@ -414,6 +415,7 @@ fn new_id() -> String {
 
 /// How often the modules' health is looked at.
 const HEALTH_EVERY: Duration = Duration::from_secs(5);
+use relay_core::timeline::Level;
 
 /// Report a module that stops working, and one that works again, as rule triggers: nobody has to have the Modules page open.
 pub fn watch_modules(host: Host, registry: Arc<relay_core::Registry>, shutdown: relay_core::Shutdown) {
@@ -435,6 +437,9 @@ pub fn watch_modules(host: Host, registry: Arc<relay_core::Registry>, shutdown: 
                     for (failed, name) in registry.health_changes(&mut down) {
                         let kind = if failed { "module.failed" } else { "module.recovered" };
                         host.announce(automation::EVENT, &json!({"kind": kind, "value": name}).to_string());
+                        let id = registry.modules().iter().map(|m| m.manifest()).find(|m| m.name == name).map_or("relay", |m| m.id);
+                        let (level, what) = if failed { (Level::Error, "stopped working") } else { (Level::Info, "works again") };
+                        relay_core::timeline::add(&host, id, relay_core::timeline::Kind::Connection, level, &format!("{name} {what}"));
                     }
                 }
             }

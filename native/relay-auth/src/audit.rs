@@ -151,6 +151,7 @@ impl Auth {
             }
         }
         let summary = clip(summary, MAX_SUMMARY);
+        let (by, said) = (if name.is_empty() { username.clone() } else { name.clone() }, summary.clone());
         let written = sqlx::query(
             "insert into audit_log (at, actor_id, actor_name, actor_username, token_name, action, summary, target, detail, ip) \
              values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -168,7 +169,12 @@ impl Auth {
         .execute(&self.pool)
         .await;
         match written {
-            Ok(_) => true,
+            Ok(_) => {
+                if let Some(hook) = self.recorded.get() {
+                    hook(&crate::Written { action, summary: &said, target: rec.target, actor: &by });
+                }
+                true
+            }
             Err(e) => {
                 tracing::warn!("audit: entry {action} not written: {e}");
                 false
