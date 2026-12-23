@@ -28,6 +28,21 @@ pub struct Permission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer(pub std::net::IpAddr);
 
+/// Set on a module's admin change, so that core writes an audit entry only when the handler did not write its own.
+#[derive(Clone, Debug, Default)]
+pub struct Noted(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Noted {
+    pub fn set(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Who is asking, for a limit or a log: `peer`, or, from a proxy on this computer (the remote access tunnel, a reverse proxy), the address it forwards
 /// for. That is the **last** one of `X-Forwarded-For`: a proxy adds the address it saw at the end, and anything before it is whatever the client sent.
 pub fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {

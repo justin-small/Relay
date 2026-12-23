@@ -499,3 +499,102 @@ fn a_config_file_that_is_not_json_is_never_saved_over() {
     .is_err());
     assert_eq!(std::fs::read_to_string(&path).expect("read"), "{ half typed");
 }
+
+/// Writes down every audit entry it is asked for.
+#[derive(Default)]
+struct Ledger(Arc<Mutex<Vec<String>>>);
+
+impl relay_core::Authorizer for Ledger {
+    fn require<'a>(&'a self, _request: &'a axum::http::request::Parts, _permission: &'static str) -> BoxFuture<'a, Result<(), axum::response::Response>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn note<'a>(&'a self, _request: &'a axum::http::request::Parts, action: &'a str, summary: &'a str, _target: &'a str, _detail: Option<Value>) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.0.lock().expect("ledger").push(format!("{action}: {summary}")) })
+    }
+}
+
+static ADMIN: Manifest = Manifest { id: "admin_demo", name: "Admin demo", settings_key: "admin_demo", route_prefixes: &["/api/admin/demo"], ..MANIFEST_BASE };
+const MANIFEST_BASE: Manifest = Manifest { id: "", name: "", version: "1.0.0", summary: "A module for the tests", settings_key: "", guide: "", uses: &[], route_prefixes: &[], renamed_from: "", section: "" };
+
+#[derive(Default)]
+struct Changing {
+    host: std::sync::OnceLock<Host>,
+    broken: Arc<AtomicBool>,
+}
+
+impl Module for Changing {
+    fn manifest(&self) -> &Manifest {
+        &ADMIN
+    }
+    fn routes(&self) -> Router {
+        let host = self.host.get().cloned().expect("attached");
+        let said = move |request: axum::extract::Request| async move {
+            host.note(&request.into_parts().0, "admin_demo.said", "Said it", "", None).await;
+        };
+        Router::new()
+            .route("/api/admin/demo/quiet", axum::routing::post(|| async {}).put(|| async {}).delete(|| async {}).get(|| async {}))
+            .route("/api/admin/demo/said", axum::routing::post(said))
+            .route("/api/admin/demo/refused", axum::routing::post(|| async { StatusCode::BAD_REQUEST }))
+    }
+    fn attach(&self, host: &Host) {
+        let _ = self.host.set(host.clone());
+    }
+    fn health(&self) -> relay_core::Health {
+        let state = if self.broken.load(Ordering::SeqCst) { relay_core::HealthState::Error } else { relay_core::HealthState::Ok };
+        relay_core::Health::new(state, "")
+    }
+    fn start(&self, _host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+async fn changing(name: &str) -> (Arc<Registry>, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+    let config = Arc::new(Config::load(&folder(name).join("config.json")).expect("config"));
+    let host = Host::new(Shutdown::new());
+    let ledger = Ledger::default();
+    let entries = Arc::clone(&ledger.0);
+    host.set_authorizer(Arc::new(ledger));
+    let module = Changing::default();
+    let broken = Arc::clone(&module.broken);
+    let mut registry = Registry::new(config, host);
+    registry.register(Arc::new(module)).expect("registers");
+    let registry = Arc::new(registry);
+    registry.set_enabled("admin_demo", true).await.expect("on");
+    (registry, entries, broken)
+}
+
+#[tokio::test]
+async fn every_successful_admin_change_leaves_one_audit_entry() {
+    let (registry, entries, _) = changing("audit").await;
+    let app = registry.routes();
+    for (method, path) in [("POST", "quiet"), ("PUT", "quiet"), ("DELETE", "quiet"), ("GET", "quiet"), ("POST", "said"), ("POST", "refused")] {
+        let request = Request::builder().method(method).uri(format!("/api/admin/demo/{path}")).body(Body::empty()).expect("request");
+        app.clone().oneshot(request).await.expect("response");
+    }
+    let wrote: Vec<String> = entries.lock().expect("ledger").clone();
+    assert_eq!(wrote, [
+        "api.change: POST /api/admin/demo/quiet",
+        "api.change: PUT /api/admin/demo/quiet",
+        "api.change: DELETE /api/admin/demo/quiet",
+        "admin_demo.said: Said it",
+    ]);
+}
+
+#[tokio::test]
+async fn a_module_that_fails_is_reported_once_and_once_more_when_it_recovers() {
+    let (registry, _, broken) = changing("health").await;
+    let mut down = std::collections::BTreeMap::new();
+    assert!(registry.health_changes(&mut down).is_empty());
+    broken.store(true, Ordering::SeqCst);
+    assert_eq!(registry.health_changes(&mut down), [(true, "Admin demo")]);
+    assert!(registry.health_changes(&mut down).is_empty());
+    broken.store(false, Ordering::SeqCst);
+    assert_eq!(registry.health_changes(&mut down), [(false, "Admin demo")]);
+    broken.store(true, Ordering::SeqCst);
+    registry.health_changes(&mut down);
+    registry.set_enabled("admin_demo", false).await.expect("off");
+    assert!(registry.health_changes(&mut down).is_empty(), "switched off is not recovered");
+}

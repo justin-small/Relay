@@ -101,6 +101,8 @@ pub struct Service {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     health_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     error: Mutex<String>,
+    /// Held from reading the settings to keeping what was written, so of two saves neither loses the other.
+    saving: Mutex<()>,
 }
 
 fn now_secs() -> f64 {
@@ -243,6 +245,7 @@ impl Service {
             task: Mutex::default(),
             health_task: Mutex::default(),
             error: Mutex::default(),
+            saving: Mutex::default(),
         }
     }
 
@@ -499,9 +502,18 @@ impl Service {
     /// Save changes to the settings: merged into what is saved, made safe, and written. When they cannot be written nothing changes, so
     /// that nothing is in use that a restart would lose.
     pub fn save_settings(&self, changes: &Value) -> Result<(), AppError> {
+        let _one = self.saving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut cur = self.settings();
         if let (Some(o), Some(c)) = (cur.as_object_mut(), changes.as_object()) {
-            o.extend(c.clone());
+            for (k, v) in c {
+                // The watch settings arrive one at a time: each goes over the saved ones.
+                match (o.get_mut(k).and_then(Value::as_object_mut), v.as_object()) {
+                    (Some(saved), Some(sent)) if k == "watch" => saved.extend(sent.clone()),
+                    _ => {
+                        o.insert(k.clone(), v.clone());
+                    }
+                }
+            }
         }
         let clean = settings::clean_settings(&cur);
         if let Err(e) = self.host.save_settings("ndi", &clean) {

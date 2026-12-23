@@ -7,10 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
+use axum::http::Method;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 
+use crate::access::Noted;
 use crate::config::Config;
 use crate::error::{AppError, ErrorCode};
 use crate::screens::{ListenerPorts, LISTENER_PORTS};
@@ -279,6 +281,7 @@ impl Registry {
             let id = module.manifest().id;
             let gated = module
                 .routes()
+                .layer(middleware::from_fn_with_state(self.host.clone(), audit_changes))
                 .layer(middleware::from_fn_with_state(Arc::clone(self), allow_microphone))
                 .layer(middleware::from_fn_with_state((Arc::clone(self), id), require_enabled));
             app = app.merge(gated);
@@ -312,6 +315,27 @@ impl Registry {
         let state = if health.state == HealthState::Error { HealthState::Error } else { HealthState::Warn };
         let detail = [problem.as_str(), health.detail.as_ref()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         Health::owned(state, detail)
+    }
+
+    /// The modules that are on and in trouble: id, name and the sentence that says why.
+    #[must_use]
+    pub fn failing(&self) -> Vec<(&'static str, &'static str, String)> {
+        self.active()
+            .filter_map(|m| {
+                let health = self.health_of(m);
+                (health.state == HealthState::Error).then(|| (m.manifest().id, m.manifest().name, health.detail.to_string()))
+            })
+            .collect()
+    }
+
+    /// What changed since the look that left `down`: `(true, name)` for a module that has stopped working, `(false, name)` for one that
+    /// works again. A module switched off has not recovered, so it is only forgotten.
+    pub fn health_changes(&self, down: &mut BTreeMap<&'static str, &'static str>) -> Vec<(bool, &'static str)> {
+        let now: BTreeMap<_, _> = self.failing().into_iter().map(|(id, name, _)| (id, name)).collect();
+        let mut out: Vec<_> = now.iter().filter(|(id, _)| !down.contains_key(*id)).map(|(_, name)| (true, *name)).collect();
+        out.extend(down.iter().filter(|(id, _)| !now.contains_key(*id) && self.enabled(id)).map(|(_, name)| (false, *name)));
+        *down = now;
+        out
     }
 
     fn live(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
@@ -543,6 +567,24 @@ async fn allow_microphone(State(registry): State<Arc<Registry>>, request: Reques
     let mut response = next.run(request).await;
     if talks {
         response.headers_mut().insert("permissions-policy", axum::http::HeaderValue::from_static(MICROPHONE_POLICY));
+    }
+    response
+}
+
+/// Every successful change through a module's `/api/admin` route goes in the audit log, whether or not its handler says so in words.
+async fn audit_changes(State(host): State<Host>, request: Request, next: Next) -> Response {
+    let changes = [Method::POST, Method::PUT, Method::PATCH, Method::DELETE].contains(request.method()) && request.uri().path().starts_with("/api/admin/");
+    if !changes {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    let noted = Noted::default();
+    parts.extensions.insert(noted.clone());
+    let asked = parts.clone();
+    let response = next.run(Request::from_parts(parts, body)).await;
+    if response.status().is_success() && !noted.is_set() {
+        let (method, path) = (asked.method.as_str(), asked.uri.path());
+        host.note(&asked, "api.change", &format!("{method} {path}"), "", Some(json!({"method": method, "path": path}))).await;
     }
     response
 }

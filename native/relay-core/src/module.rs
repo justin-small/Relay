@@ -235,6 +235,9 @@ impl Host {
     /// Write an audit entry for the caller of `request` (the accounts decide who that is). A request nobody signed in for writes nothing.
     pub async fn note(&self, request: &axum::http::request::Parts, action: &str, summary: &str, target: &str, detail: Option<Value>) {
         if let Some(a) = self.authorizer() {
+            if let Some(noted) = request.extensions.get::<crate::access::Noted>() {
+                noted.set();
+            }
             a.note(request, action, summary, target, detail).await;
         }
     }
