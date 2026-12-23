@@ -11,7 +11,9 @@ const stubs = {
     export async function setItemAsync(_key, value) { globalThis.phone.kept = JSON.parse(value); }
     export async function deleteItemAsync() {}`,
   "../../modules/relay-pinned-http": "export default { request: (o) => globalThis.phone.request(o) };",
-  "./agent": "export async function userAgent() { return 'test'; }",
+  "./keychain": `export async function keepItem(_key, value) { globalThis.phone.kept = JSON.parse(value); }
+    export async function rekeep() {}`,
+  "./agent":"export async function userAgent() { return 'test'; }",
   "./demo": "export const demoAnswer = null, demoFile = null, resetDemo = null;",
 };
 

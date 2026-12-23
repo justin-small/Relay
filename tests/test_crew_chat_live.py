@@ -57,6 +57,13 @@ with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
         eq("a control character is refused", send(cam1, "team", "a\x00b").status_code, 400)
         eq("signed out cannot post", send(anon, "team", "hi").status_code, 401)
 
+    with section("a resend is not posted twice (MOB-05)"):
+        keyed = {"channel": "role:audio", "body": "once", "key": "k-1"}
+        first_try = aud.post("/crew/api/chat/send", json=keyed)
+        again = aud.post("/crew/api/chat/send", json=keyed)
+        eq("the repeat answers with the first message", (again.status_code, again.json()["message"]["id"]), (200, first_try.json()["message"]["id"]))
+        eq("and only one is there", [m["body"] for m in hist(aud, "role:audio").json()["messages"]].count("once"), 1)
+
     with section("reading"):
         eq("the team reads the team channel", [m["body"] for m in hist(aud, "team").json()["messages"]], ["Anyone have a spare battery?"])
         eq("a role channel is private to its role", hist(aud, "role:camera 1").status_code, 403)

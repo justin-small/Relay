@@ -54,6 +54,15 @@ with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
     eq("the crew's day", viewer.get("/remote-app/crew/api/today").status_code, 200)
     eq("no tunnel, so no outside address", viewer.get("/remote-app/api/admin/me/outside").json()["url"], "")
 
+    section("a notification is confirmed from outside (MOB-02)")
+    ids = {u["username"]: u["id"] for u in owner.get("/api/admin/users").json()["users"]}
+    sent = owner.post("/api/admin/crew/notifications", json={"message": "Come to the stage", "users": [ids["viewer"]]})
+    eq("a notification is sent", sent.status_code, 200)
+    waiting = viewer.get("/remote-app/crew/api/notifications").json()["notifications"]
+    check("the phone sees it from outside", len(waiting) == 1, waiting)
+    eq("Got it is taken", viewer.post(f"/remote-app/crew/notification/{waiting[0]['token']}").status_code, 200)
+    eq("and it is gone", viewer.get("/remote-app/crew/api/notifications").json()["notifications"], [])
+
     section("nothing but the list")
     boss = relay.viewer()
     eq("the Owner signs in", sign_in(boss, "owner").status_code, 303)

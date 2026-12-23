@@ -115,6 +115,34 @@ pub async fn history(pool: &SqlitePool, channel: &str, limit: i64, after: i64) -
     Ok(rows.iter().rev().map(row).collect())
 }
 
+/// The longest key a phone may give a message, and how many messages are remembered by theirs.
+const KEY_MAX: usize = 64;
+const SENT_MAX: usize = 256;
+
+/// Messages lately taken from phones, by the key each gave: a resend (the line dropped before the answer arrived) is
+/// answered without posting it twice. In memory only.
+#[derive(Default)]
+pub struct Sent(Mutex<VecDeque<(i64, String, Value)>>);
+
+impl Sent {
+    #[must_use]
+    pub fn find(&self, user_id: i64, key: &str) -> Option<Value> {
+        let sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.iter().find(|(u, k, _)| *u == user_id && k == key).map(|(_, _, m)| m.clone())
+    }
+
+    pub fn keep(&self, user_id: i64, key: &str, message: &Value) {
+        if key.is_empty() || key.len() > KEY_MAX {
+            return;
+        }
+        let mut sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if sent.len() >= SENT_MAX {
+            sent.pop_front();
+        }
+        sent.push_back((user_id, key.to_owned(), message.clone()));
+    }
+}
+
 /// Who has posted lately, so one person cannot flood the chat.
 #[derive(Default)]
 pub struct Rate(Mutex<HashMap<i64, VecDeque<f64>>>);

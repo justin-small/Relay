@@ -9,6 +9,7 @@ const DENIED: Record<string, string> = {
   full: "Channel is full",
   muted: "Muted by an operator",
   not_allowed: "Not allowed to talk here",
+  connecting: "Audio is still connecting",
 };
 const ENDED: Record<string, string> = {
   expired: "Lost the link",
@@ -41,7 +42,7 @@ export function TalkScreen() {
   const t = useTheme();
   const session = useCrewStore((s) => s.session);
   const talk = useTalkStore();
-  const { status, channels, note, pressed, latched } = talk;
+  const { status, channels, note, warning, pressed, latched } = talk;
   const canTalk = channels.some((c) => c.can_talk && c.talk_selected);
   const live = Object.values(talk.results).some((r) => r.state === "talking");
 
@@ -85,6 +86,7 @@ export function TalkScreen() {
       <PageHeader title="Talk" />
       <ScrollView contentContainerStyle={commonStyles.scroll}>
         {note ? <Text style={{ color: t.warning }}>{note}</Text> : null}
+        {warning ? <Text accessibilityLiveRegion="assertive" style={{ color: t.warning }}>{warning}</Text> : null}
         {status === "off" ? (
           <Card>
             <SectionTitle title="Intercom" />

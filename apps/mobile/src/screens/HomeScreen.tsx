@@ -21,8 +21,6 @@ export function HomeScreen() {
   const problem = useCrewStore((s) => s.problem);
   const refreshHome = useCrewStore((s) => s.refreshHome);
   const checkIn = useCrewStore((s) => s.checkIn);
-  const picked = useCrewStore((s) => s.building);
-  const building = me?.buildings?.find((b) => b.ref === picked) ?? me?.buildings?.[0];
   const [sheet, setSheet] = useState(false);
   const [finding, setFinding] = useState(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
@@ -69,7 +67,6 @@ export function HomeScreen() {
       <ScrollView contentContainerStyle={commonStyles.scroll}>
         {problem ? <Text style={{ color: t.warning }}>{problem}</Text> : null}
         {demo ? <Muted>Demo with sample data. To leave it, open your profile.</Muted> : null}
-        {building ? <Muted>{`${building.name} · ${building.role}`}</Muted> : null}
 
         <Columns
           left={<>

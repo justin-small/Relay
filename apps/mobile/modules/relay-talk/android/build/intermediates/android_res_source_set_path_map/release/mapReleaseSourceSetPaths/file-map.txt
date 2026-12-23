@@ -1,0 +1,9 @@
+com.relay.talk.relay-talk-pngs-0 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/build/generated/res/pngs/release
+com.relay.talk.relay-talk-updated_navigation_xml-1 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/build/generated/updated_navigation_xml/release
+com.relay.talk.relay-talk-mergeReleaseResources-2 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/build/intermediates/incremental/release/mergeReleaseResources/merged.dir
+com.relay.talk.relay-talk-mergeReleaseResources-3 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/build/intermediates/incremental/release/mergeReleaseResources/stripped.dir
+com.relay.talk.relay-talk-release-4 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/build/intermediates/merged_res/release/mergeReleaseResources
+com.relay.talk.relay-talk-release-5 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/build/intermediates/packaged_res/release/packageReleaseResources
+com.relay.talk.relay-talk-main-6 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/main/res
+com.relay.talk.relay-talk-release-7 /Users/justinsmall/Documents/Relay/translation/apps/mobile/modules/relay-talk/android/src/release/res
+gradleHome-0 /private/var/folders/vn/t3dygpf91_dbm29w55v49yrw0000gn/T/gradle

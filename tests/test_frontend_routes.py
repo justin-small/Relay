@@ -19,6 +19,8 @@ from _live import Live, skip_without_server  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 METHOD = r"""['"](GET|POST|PUT|PATCH|DELETE)['"]"""
+# What counts as a path to check: an API route, and the one route a phone calls outside `/api/` ("Got it", MOB-02).
+PATH = re.compile(r"/api/|/crew/notification/(?=\$\{|\{)")
 STRING = r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`"""
 # A variable part of a path that stands for one of a few words, not an id: every one of them is asked for.
 # (`/api/admin/modules/{}/test` is added from the server's own module list.)
@@ -83,7 +85,7 @@ def tidy(path: str) -> str | None:
     path = re.sub(r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\{\{.*?\}\}", "{}", path)
     path = re.sub(r"^\{\}(?=/)", "", path).split("?")[0].split("#")[0]
     path = re.sub(r"(?<!/)(?:\{\})+$", "", path)  # a query or suffix held in a variable
-    if not path.startswith("/") or "/api/" not in path or any(c in path for c in " <>*|\\"):
+    if not path.startswith("/") or not PATH.search(path) or any(c in path for c in " <>*|\\"):
         return None
     return path
 
@@ -108,7 +110,7 @@ def calls(text: str) -> list[tuple[str, str]]:
     out = through_helpers(text)
     skip_to = 0
     for literal in re.finditer(STRING, text):
-        if literal.start() < skip_to or "/api/" not in literal.group(0):
+        if literal.start() < skip_to or not PATH.search(literal.group(0)):
             continue
         added, end = rest_of(text, literal.end())
         skip_to = end

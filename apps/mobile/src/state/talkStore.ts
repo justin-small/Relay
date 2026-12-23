@@ -1,11 +1,14 @@
 import { AudioSession } from "@livekit/react-native";
 import * as SecureStore from "expo-secure-store";
 import { createLocalAudioTrack, Room, RoomEvent, Track, type LocalAudioTrack } from "livekit-client";
-import { Platform } from "react-native";
+import { PermissionsAndroid, Platform, Vibration } from "react-native";
 import { create } from "zustand";
+import { keepItem, rekeep } from "../data/keychain";
 import { openLink, pinSockets, type Link } from "../data/link";
-import { forgetRemoteTalk, startRemoteTalk, type RemoteTalk } from "../data/remoteTalk";
+import { forgetRemoteTalk, rekeepRemoteTalk, startRemoteTalk, type RemoteTalk } from "../data/remoteTalk";
+import { loadPrefs } from "../data/prefs";
 import { call, explain, type Session } from "../data/relay";
+import { keepTalking, stopKeeping, TAP_MS } from "../data/talkKeeper";
 
 // The phone's side of the intercom, as the crew web page does it (app/modules/intercom/static/crew.js): one
 // socket to Relay for channels and talk leases, and one LiveKit room for each channel in use. The microphone is
@@ -36,6 +39,8 @@ type TalkState = {
   outside: boolean;
   /** Why something did not work, or why this phone is off the intercom. */
   note: string | null;
+  /** A latch about to end. */
+  warning: string | null;
   join: (session: Session) => Promise<void>;
   leave: () => void;
   choose: (id: number, patch: Partial<Pick<IntercomChannel, "talk_selected" | "listen_selected" | "volume">>) => void;
@@ -43,13 +48,23 @@ type TalkState = {
   release: () => void;
   /** Forgets this phone's intercom sign-in, with the account. */
   forget: () => Promise<void>;
+  /** Saves the sign-ins again so a locked phone can read them. */
+  rekeep: () => Promise<void>;
 };
 
 const CREDENTIAL = "relay.crew.intercom.v1";
 const BACKOFF_S = [1, 2, 5, 10, 30];
 const JOIN_S = [2, 4, 8, 16, 30];
 
-type Slot = { room: Room | null; joining: boolean; track: LocalAudioTrack | null; wait?: ReturnType<typeof setTimeout> };
+type Slot = {
+  room: Room | null;
+  joining: boolean;
+  track: LocalAudioTrack | null;
+  /** The microphone being put into the room. */
+  mic?: Promise<boolean>;
+  published?: boolean;
+  wait?: ReturnType<typeof setTimeout>;
+};
 
 const rooms = new Map<number, Slot>();
 let session: Session | null = null;
@@ -63,6 +78,16 @@ let joinRetry: ReturnType<typeof setTimeout> | undefined;
 let tries = 0;
 let joinTries = 0;
 let seq = 0;
+/** The intercom sign-in, held while joined: a reconnect does not need the phone unlocked. */
+let secretKept: string | null = null;
+/** The channels of the last talk request. */
+let asked: number[] = [];
+let statser: ReturnType<typeof setInterval> | undefined;
+let heard = 0;
+let pingAt = 0;
+let rtt: number | null = null;
+/** Relay answers a ping every 25 s, so this long with nothing means the line is dead. */
+const SILENT_MS = 60_000;
 
 const DEMO: IntercomChannel[] = [
   { id: 1, name: "Production", can_talk: 1, can_listen: 1, talk_selected: 1, listen_selected: 1, volume: 100 },
@@ -185,11 +210,19 @@ export const useTalkStore = create<TalkState>((set, get) => {
     }
   }
 
-  /** Puts the microphone, switched off, into a channel with Talk selected. False if it cannot be used. */
-  async function publish(id: number): Promise<boolean> {
+  /** Puts the microphone, switched off, into a channel with Talk selected. True once it is there. */
+  function publish(id: number): Promise<boolean> {
     const slot = rooms.get(id);
     const channel = get().channels.find((c) => c.id === id);
-    if (!slot?.room || slot.joining || slot.track || !channel?.can_talk || !channel.talk_selected) return true;
+    if (!slot?.room || slot.joining || !channel?.can_talk || !channel.talk_selected) return Promise.resolve(false);
+    if (slot.published) return Promise.resolve(true);
+    slot.mic ??= addMic(id, slot, slot.room).finally(() => {
+      slot.mic = undefined;
+    });
+    return slot.mic;
+  }
+
+  async function addMic(id: number, slot: Slot, room: Room): Promise<boolean> {
     let track: LocalAudioTrack;
     try {
       track = await createLocalAudioTrack({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
@@ -197,21 +230,59 @@ export const useTalkStore = create<TalkState>((set, get) => {
       set({ note: "The microphone is blocked. Allow it for Relay Crew in this device's settings." });
       return false;
     }
-    if (rooms.get(id) !== slot || slot.track) {
+    if (rooms.get(id) !== slot) {
       track.stop();
-      return true;
+      return false;
     }
     track.mediaStreamTrack.enabled = false;
     slot.track = track;
     try {
-      await slot.room.localParticipant.publishTrack(track, { dtx: true, red: false, source: Track.Source.Microphone, name: "mic", audioPreset: { maxBitrate: 24_000 } });
+      await room.localParticipant.publishTrack(track, { dtx: true, red: false, source: Track.Source.Microphone, name: "mic", audioPreset: { maxBitrate: 24_000 } });
       track.mediaStreamTrack.enabled = get().results[id]?.state === "talking";
+      slot.published = slot.track === track;
+      return slot.published;
     } catch {
       // Relay has not armed this channel yet: the next press tries again.
       track.stop();
       slot.track = null;
+      return false;
     }
-    return true;
+  }
+
+  /** What the operator's live page shows for this phone, as the web page sends it. */
+  async function stats() {
+    let lost = 0;
+    let received = 0;
+    let jitter = 0;
+    let tracks = 0;
+    for (const slot of rooms.values()) {
+      for (const p of slot.room?.remoteParticipants.values() ?? []) {
+        for (const pub of p.audioTrackPublications.values()) {
+          const read = pub.track as { getReceiverStats?: () => Promise<{ packetsLost?: number; packetsReceived?: number; jitter?: number } | undefined> } | undefined;
+          const s = await read?.getReceiverStats?.().catch(() => undefined);
+          if (!s) continue;
+          lost += s.packetsLost ?? 0;
+          received += s.packetsReceived ?? 0;
+          jitter = Math.max(jitter, Math.round((s.jitter ?? 0) * 1000));
+          tracks++;
+        }
+      }
+    }
+    send({ type: "stats", packets_lost: lost, packets_received: received, jitter_ms: jitter, rtt_ms: rtt, tracks });
+  }
+
+  /** Pings; a line that has said nothing for a while is closed and opened again. */
+  function ping() {
+    if (Date.now() - heard > SILENT_MS) {
+      if (remote) return remote.drop();
+      const dead = link;
+      link = null;
+      dead?.close();
+      offline();
+      return later();
+    }
+    pingAt = Date.now();
+    send({ type: "ping" });
   }
 
   function syncRooms() {
@@ -233,22 +304,45 @@ export const useTalkStore = create<TalkState>((set, get) => {
     send({ type: "talk.release" });
     muteAll();
     clearInterval(beat);
-    set({ pressed: false, latched: false });
+    set({ pressed: false, latched: false, warning: null });
     remote?.paint();
     setTimeout(() => {
       if (!get().pressed) set({ results: {} });
     }, 1500);
   }
 
+  let buttonAt = 0;
+  /** A headset or push-to-talk button: hold to talk, or a short press to latch and another to stop. */
+  function button(down: boolean) {
+    if (down) {
+      buttonAt = Date.now();
+      if (!get().pressed) void get().press(false);
+      return;
+    }
+    if (!get().pressed) return;
+    const tap = !get().latched && Date.now() - buttonAt < TAP_MS;
+    release();
+    if (tap) void get().press(true);
+  }
+
+  /** Android: a foreground service, so Talk goes on with the screen locked. It may only hold a permitted microphone. */
+  async function keepAlive() {
+    if (Platform.OS !== "android") return;
+    if ((await PermissionsAndroid.request("android.permission.RECORD_AUDIO")) !== "granted") return;
+    const { buttons } = await loadPrefs();
+    if (session) await keepTalking(buttons, button);
+  }
+
   function offline() {
     clearInterval(beat);
     clearInterval(pinger);
+    clearInterval(statser);
     muteAll();
     // A token asked for on this socket will never come.
     rooms.forEach((slot, id) => {
       if (!slot.room) leaveRoom(id);
     });
-    set({ pressed: false, latched: false, results: {} });
+    set({ pressed: false, latched: false, results: {}, warning: null });
   }
 
   function onTalk(m: { type: string; channel: number; position?: number; reason?: string; by?: string }) {
@@ -260,7 +354,9 @@ export const useTalkStore = create<TalkState>((set, get) => {
     set({ results });
     setTrack(m.channel, state === "talking");
     remote?.paint();
-    if (m.type === "talk.released" && m.reason === "latch_limit" && !busy(results)) set({ latched: false, pressed: false });
+    // A latch with every channel refused or ended: nothing is waiting, and Relay grants nothing without a new request.
+    if (get().latched && !busy(results) && asked.every((id) => results[id])) set({ latched: false, pressed: false });
+    if (!busy(results)) set({ warning: null });
     if (!busy(results) && !get().pressed) clearInterval(beat);
   }
 
@@ -274,19 +370,35 @@ export const useTalkStore = create<TalkState>((set, get) => {
       token?: string;
       for?: string;
       text?: string;
+      seconds_left?: number;
     };
+    heard = Date.now();
     switch (data.type) {
       case "welcome":
         tries = 0;
-        if (data.credential) void SecureStore.setItemAsync(CREDENTIAL, data.credential);
+        if (data.credential) {
+          secretKept = data.credential;
+          void keepItem(CREDENTIAL, data.credential);
+        }
         set({ status: "online", channels: data.channels ?? [], activity: data.activity ?? {}, note: null });
         clearInterval(pinger);
         // Relay drops a socket that says nothing, inside or out.
-        pinger = setInterval(() => send({ type: "ping" }), 25_000);
+        pinger = setInterval(ping, 25_000);
+        clearInterval(statser);
         // The outside engine connects its own audio after this.
         if (remote) break;
+        statser = setInterval(() => void stats(), 5000);
         syncRooms();
         break;
+      case "pong":
+        rtt = Date.now() - pingAt;
+        break;
+      case "talk.warning": {
+        const name = get().channels.find((c) => c.id === data.channel)?.name;
+        set({ warning: `Latch ends in ${data.seconds_left} s${name ? ` on ${name}` : ""}.` });
+        Vibration.vibrate(300);
+        break;
+      }
       case "config":
         set({ channels: data.channels ?? [] });
         syncRooms();
@@ -308,11 +420,16 @@ export const useTalkStore = create<TalkState>((set, get) => {
 
   /** This phone's own intercom sign-in, made once from the account's session. */
   async function credential(current: Session): Promise<string> {
-    const kept = await SecureStore.getItemAsync(CREDENTIAL);
-    if (kept) return kept;
+    const kept = secretKept ?? (await SecureStore.getItemAsync(CREDENTIAL));
+    if (kept) return (secretKept = kept);
     const made = await call<{ credential: string }>(current, "/intercom/api/phones", "POST", { platform: Platform.OS === "ios" ? "ios" : "android" });
-    await SecureStore.setItemAsync(CREDENTIAL, made.credential, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
-    return made.credential;
+    await keepItem(CREDENTIAL, made.credential);
+    return (secretKept = made.credential);
+  }
+
+  function dropCredential(): Promise<void> {
+    secretKept = null;
+    return SecureStore.deleteItemAsync(CREDENTIAL).catch(() => {});
   }
 
   async function connect() {
@@ -347,14 +464,15 @@ export const useTalkStore = create<TalkState>((set, get) => {
       offline();
       if (event.code === 4409) return stop("The intercom is open for this phone somewhere else.");
       if (event.code === 4403) {
-        void SecureStore.deleteItemAsync(CREDENTIAL);
+        void dropCredential();
         return stop("This phone was signed out of the intercom.");
       }
       // Expired, or from another sign-in: make a new one.
-      if (event.code === 4401) void SecureStore.deleteItemAsync(CREDENTIAL);
+      if (event.code === 4401) void dropCredential();
       later();
     });
     link = opened;
+    heard = Date.now();
   }
 
   function later() {
@@ -374,7 +492,9 @@ export const useTalkStore = create<TalkState>((set, get) => {
     link = null;
     remote?.stop();
     remote = null;
+    secretKept = null;
     pinSockets(null);
+    void stopKeeping().catch(() => {});
     void AudioSession.stopAudioSession().catch(() => {});
     set({ status: "off", channels: [], activity: {}, outside: false, note });
   }
@@ -388,6 +508,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
     latched: false,
     outside: false,
     note: null,
+    warning: null,
 
     join: async (next) => {
       if (get().status !== "off") return;
@@ -396,6 +517,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
       set({ status: "connecting", note: null });
       pinSockets(next);
       await AudioSession.startAudioSession().catch(() => {});
+      await keepAlive().catch(() => {});
       await connect();
     },
 
@@ -413,6 +535,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
           void slot.room?.localParticipant.unpublishTrack(slot.track).catch(() => {});
           slot.track.stop();
           slot.track = null;
+          slot.published = false;
         }
       }
       syncRooms();
@@ -427,10 +550,14 @@ export const useTalkStore = create<TalkState>((set, get) => {
         // The demo has nobody to hear it.
         return set({ results: Object.fromEntries(to.map((id) => [id, { state: "talking" }])) });
       }
-      const ready = remote ? [] : await Promise.all(to.map(publish));
-      if (ready.includes(false)) return set({ pressed: false, latched: false });
+      // Ask only for channels the microphone is in: Relay would grant the others, and nobody would hear.
+      const ready = remote ? to.map(() => remote?.ready() ?? false) : await Promise.all(to.map(publish));
       if (!get().pressed) return; // let go while the microphone was starting
-      send({ type: "talk.request", channels: to, seq: ++seq, latched });
+      asked = to.filter((_, i) => ready[i]);
+      const connecting = to.filter((_, i) => !ready[i]);
+      set({ results: Object.fromEntries(connecting.map((id) => [id, { state: "denied", reason: "connecting" }])) });
+      if (!asked.length) return set({ pressed: false, latched: false });
+      send({ type: "talk.request", channels: asked, seq: ++seq, latched });
       clearInterval(beat);
       // The outside socket drops a talk lease sooner, as the remote phone page expects.
       beat = setInterval(() => send({ type: "talk.beat" }), remote ? 1000 : 2000);
@@ -440,8 +567,12 @@ export const useTalkStore = create<TalkState>((set, get) => {
 
     forget: async () => {
       stop(null);
-      await SecureStore.deleteItemAsync(CREDENTIAL).catch(() => {});
+      await dropCredential();
       await forgetRemoteTalk().catch(() => {});
+    },
+
+    rekeep: async () => {
+      await Promise.all([rekeep(CREDENTIAL), rekeepRemoteTalk()]);
     },
   };
 });

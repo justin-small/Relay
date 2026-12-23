@@ -74,15 +74,15 @@ final class StoreTests: XCTestCase {
         let draft = "42"
         field.typeText(draft)
         XCTAssertEqual(field.value as? String, draft)
-        let initialWidth = app.frame.width
+        // The window, not the app element: on iOS 27 the app element keeps its portrait size.
+        let window = app.windows.firstMatch
+        let size = window.frame.size
         device.orientation = .landscapeLeft
-        let resized = NSPredicate(format: "frame.size.width != %f", initialWidth)
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: resized, object: app)], timeout: 5), .completed)
+        XCTAssertTrue(window.wait(for: \.frame.size.width, toEqual: size.height, timeout: 5))
         XCTAssertEqual(field.value as? String, draft)
         capture("RotatedDraft")
         device.orientation = .portrait
-        let restored = NSPredicate(format: "frame.size.width == %f", initialWidth)
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: app)], timeout: 5), .completed)
+        XCTAssertTrue(window.wait(for: \.frame.size.width, toEqual: size.width, timeout: 5))
         XCTAssertEqual(field.value as? String, draft)
     }
 }

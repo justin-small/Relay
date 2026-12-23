@@ -4,6 +4,7 @@ import { AndroidImportance } from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 import * as TaskManager from "expo-task-manager";
 import { AppState, Platform } from "react-native";
+import { keepItem } from "./keychain";
 import { loadPrefs } from "./prefs";
 import { call, loadSession } from "./relay";
 import type { Checkin, Notice } from "./types";
@@ -33,7 +34,12 @@ TaskManager.defineTask(TASK, async () => {
     if (!session || session.demo) return BackgroundTask.BackgroundTaskResult.Success;
     // Reaching Relay from here means being on the church network, which is arriving: Relay judges by the address.
     await call<Checkin>(session, "/crew/api/checkin")
-      .then((checkin) => (checkin.lan && !checkin.arrived ? call(session, "/crew/api/checkin", "POST", {}) : null))
+      .then(async (checkin) => {
+        if (!checkin.lan || checkin.arrived) return;
+        await call(session, "/crew/api/checkin", "POST", {});
+        // Arrived: "Check in when you arrive" is not needed any more.
+        await planCallReminders(null, true);
+      })
       .catch(() => {});
     if (!(await loadPrefs()).pages) return BackgroundTask.BackgroundTaskResult.Success;
     const { notifications } = await call<{ notifications: Notice[] }>(session, "/crew/api/notifications");
@@ -44,7 +50,7 @@ TaskManager.defineTask(TASK, async () => {
         trigger: Platform.OS === "android" ? { channelId: CHANNEL } : null,
       });
     }
-    await SecureStore.setItemAsync(TOLD, JSON.stringify(notifications.map((n) => n.token)));
+    await keepItem(TOLD, JSON.stringify(notifications.map((n) => n.token)));
     return BackgroundTask.BackgroundTaskResult.Success;
   } catch {
     return BackgroundTask.BackgroundTaskResult.Failed;
@@ -72,16 +78,26 @@ export async function stopAlerts(): Promise<void> {
   await SecureStore.deleteItemAsync(TOLD);
 }
 
-/** Replaces the planned reminders with those for this call time (seconds since 1970). */
-export async function planCallReminders(callTs: number | null, arrived: boolean): Promise<void> {
+let planning: Promise<void> = Promise.resolve();
+
+/** Replaces the planned reminders with those for this call time (seconds since 1970). One run at a time. */
+export function planCallReminders(callTs: number | null, arrived: boolean): Promise<void> {
+  const run = planning.then(() => plan(callTs, arrived));
+  planning = run.catch(() => {});
+  return run;
+}
+
+async function plan(callTs: number | null, arrived: boolean): Promise<void> {
   await Notifications.cancelAllScheduledNotificationsAsync();
   if (!callTs || arrived) return;
+  // Fixed identifiers: scheduling again replaces a reminder rather than adding another.
   const reminders = [
-    { at: callTs - EARLY_S, body: "Your call time is in 30 minutes." },
-    { at: callTs, body: "It is your call time. Check in when you arrive." },
+    { id: "relay-call-early", at: callTs - EARLY_S, body: "Your call time is in 30 minutes." },
+    { id: "relay-call-now", at: callTs, body: "It is your call time. Check in when you arrive." },
   ];
   for (const reminder of reminders.filter((r) => r.at * 1000 > Date.now())) {
     await Notifications.scheduleNotificationAsync({
+      identifier: reminder.id,
       content: { title: "Call time", body: reminder.body, sound: true },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,

@@ -28,6 +28,8 @@ class PinnedLink(private val pin: String, private val emit: (Map<String, Any>) -
       .connectTimeout(12, TimeUnit.SECONDS)
       // Both kinds speak at least every half minute, so longer than this is a dead line.
       .readTimeout(60, TimeUnit.SECONDS)
+      // An upgraded socket has no read timeout: a ping with no answer is what ends a dead one.
+      .pingInterval(20, TimeUnit.SECONDS)
     if (pin != SYSTEM_TRUST) {
       val trust = PinTrust(pin)
       val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }

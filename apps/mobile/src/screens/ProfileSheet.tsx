@@ -1,7 +1,7 @@
 import * as LocalAuthentication from "expo-local-authentication";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
-import { Switch, Text, View } from "react-native";
+import { Platform, Switch, Text, View } from "react-native";
 import { ActionButton, Muted, SectionTitle } from "../components";
 import type { Prefs } from "../data/prefs";
 import { changePassword, explain } from "../data/relay";
@@ -20,10 +20,7 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
   const prefs = useCrewStore((s) => s.prefs);
   const setPref = useCrewStore((s) => s.setPref);
   const signOut = useCrewStore((s) => s.signOut);
-  const picked = useCrewStore((s) => s.building);
-  const openBuilding = useCrewStore((s) => s.openBuilding);
   const buildings = me?.buildings ?? [];
-  const here = buildings.find((b) => b.ref === picked) ?? buildings[0];
   const [note, setNote] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [current, setCurrent] = useState("");
@@ -71,6 +68,9 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
     { name: "reminders", title: "Reminders and alerts", detail: "Call-time reminders. When the device allows, it also checks for notifications and checks you in on the church Wi-Fi." },
     { name: "lock", title: "Lock the app", detail: "Ask for your face, fingerprint or passcode." },
     { name: "awake", title: "Keep the screen on", detail: "For following the plan during a service." },
+    ...(Platform.OS === "android"
+      ? [{ name: "buttons" as const, title: "Talk with a button", detail: "Use a headset or push-to-talk button on the intercom. Takes effect when you next join. Other apps on this device could imitate a push-to-talk button." }]
+      : []),
   ];
 
   return (
@@ -79,7 +79,7 @@ export function ProfileSheet({ visible, onClose }: { visible: boolean; onClose: 
           <Muted>{session?.demo ? "Demo with sample data. Nothing is sent." : `Signed in to ${session?.origin.replace("https://", "")}`}</Muted>
           {buildings.length ? <SectionTitle title="Your buildings" /> : null}
           {buildings.map((b) => (
-            <ActionButton key={b.ref} title={`${b.name} · ${b.role}`} secondary={b.ref !== here?.ref} onPress={() => openBuilding(b.ref)} />
+            <Muted key={b.ref}>{`${b.name} · ${b.role}`}</Muted>
           ))}
           <ActionButton title="Tally" secondary onPress={() => open("/tally")} />
           {me?.permissions?.includes("crew.activity") ? <ActionButton title="Activity" secondary onPress={() => open("/activity")} /> : null}

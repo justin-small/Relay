@@ -3,6 +3,7 @@ import * as SecureStore from "expo-secure-store";
 import PinnedHttp, { type PinnedRequest, type PinnedResponse } from "../../modules/relay-pinned-http";
 import { userAgent } from "./agent";
 import { demoAnswer, demoFile, resetDemo } from "./demo";
+import { keepItem, rekeep } from "./keychain";
 import type { Server } from "./pairing";
 
 export type Session = Server & { cookie: string; demo?: boolean; away?: boolean };
@@ -11,7 +12,7 @@ export type Session = Server & { cookie: string; demo?: boolean; away?: boolean 
 export async function startDemo(): Promise<Session> {
   const session = { origin: "https://demo.invalid", fingerprint: "demo", cookie: "demo", demo: true };
   resetDemo();
-  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
+  await keepItem(SESSION_KEY, JSON.stringify(session));
   return session;
 }
 
@@ -44,6 +45,10 @@ export async function loadSession(): Promise<Session | null> {
   } catch {
     return null;
   }
+}
+
+export function rekeepSession(): Promise<void> {
+  return rekeep(SESSION_KEY);
 }
 
 export function forgetSession(): Promise<void> {
@@ -166,7 +171,7 @@ export async function call<T>(
     return reply;
   };
   try {
-    return answer<T>(await heard());
+    return answer<T>(await heard(), path);
   } catch (error) {
     // A certificate that does not match is something else at Relay's address, so Relay is looked for too. Nothing was
     // sent over it, so even a change is safe to send again.
@@ -175,7 +180,7 @@ export async function call<T>(
     if (!(await elsewhere(session))) throw error;
     // Only a read is tried again otherwise: a change may have reached Relay before the line dropped.
     if (!wrong && method !== "GET") throw error;
-    return answer<T>(await heard());
+    return answer<T>(await heard(), path);
   }
 }
 
@@ -220,12 +225,10 @@ async function elsewhere(session: Session): Promise<boolean> {
 }
 
 function keepSession(session: Session): Promise<void> {
-  return SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session), {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-  });
+  return keepItem(SESSION_KEY, JSON.stringify(session));
 }
 
-function answer<T>(response: { status: number; body: string }): T {
+function answer<T>(response: { status: number; body: string }, path = ""): T {
   let data: unknown = null;
   try {
     data = JSON.parse(response.body);
@@ -233,7 +236,12 @@ function answer<T>(response: { status: number; body: string }): T {
     // Not JSON: a page, such as the confirm page.
   }
   if (response.status >= 300) {
-    const detail = (data as { detail?: unknown } | null)?.detail;
+    const said = data as { detail?: unknown; error?: unknown } | null;
+    const detail = said?.detail ?? said?.error;
+    // A crew path that is not there means the module is switched off, not that the network or account is wrong.
+    if (response.status === 404 && detail === "Not found" && path.startsWith("/crew/")) {
+      throw new RelayError(404, "This Relay's crew app is switched off. Ask your Relay administrator.");
+    }
     throw new RelayError(
       response.status,
       typeof detail === "string" ? detail : "Relay did not accept that.",

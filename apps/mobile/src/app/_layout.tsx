@@ -8,6 +8,7 @@ import "../data/alerts";
 import { LockScreen, useLock } from "../screens/LockScreen";
 import { NoticeScreen } from "../screens/NoticeScreen";
 import { useCrewStore } from "../state/crewStore";
+import { watchTally } from "../state/tallyStore";
 
 registerGlobals();
 
@@ -23,6 +24,8 @@ export default function RootLayout() {
     void activateKeepAwakeAsync("crew").catch(() => {});
     return () => void deactivateKeepAwake("crew").catch(() => {});
   }, [awake, signedIn]);
+  // Buzzes and shows "on air" whichever screen is in front.
+  useEffect(() => (signedIn ? watchTally() : undefined), [signedIn]);
   const { locked, unlock } = useLock(lock && signedIn);
   if (!ready) return null;
   return (
@@ -40,7 +43,8 @@ export default function RootLayout() {
           <Stack.Screen name="connect" />
         </Stack.Protected>
       </Stack>
-      {locked ? <LockScreen unlock={unlock} /> : <NoticeScreen />}
+      <NoticeScreen hidden={locked} />
+      {locked ? <LockScreen unlock={unlock} /> : null}
     </>
   );
 }
