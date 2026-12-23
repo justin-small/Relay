@@ -388,7 +388,23 @@
       relayUI.say(msg, 'Sent “' + song.name.trim() + '” to the ProPresenter computer (' + r.opened + ' opened). ProPresenter adds it to the library.', false);
     } catch (e) { relayUI.say(msg, e.message, true); }
   };
-  $('sngTitle').oninput = function () { song.name = this.value; renderState(); saveDraft(); };
+  /* ---- the CCLI list: ProPresenter's own log, read through the helper ---- */
+  async function showCcli() {
+    const days = $('sngCcliDays').value, msg = $('sngCcliMsg'), list = $('sngCcliList'), csv = $('sngCcliCsv');
+    csv.hidden = true; list.textContent = ''; msg.hidden = false; relayUI.say(msg, 'Reading…', false, { plain: true });
+    try {
+      const songs = (await request('GET', '/api/admin/propresenter/ccli?days=' + days)).songs;
+      if (!songs.length) { relayUI.say(msg, 'No songs are logged for that time.', false, { plain: true }); return; }
+      msg.hidden = true;
+      songs.forEach(function (s) {
+        relayUI.kv(list, s.title || '(no title)', 'CCLI ' + (s.ccli || 'none') + ' · shown ' + s.times + '× · last ' + new Date(s.last).toLocaleString());
+      });
+      csv.href = '/api/admin/propresenter/ccli?format=csv&days=' + days; csv.hidden = false;
+    } catch (e) { relayUI.say(msg, e.message, true); }
+  }
+  $('sngCcliShow').onclick = showCcli;
+  $('sngCcliDays').onchange = showCcli;
+  $('sngTitle').oninput =function () { song.name = this.value; renderState(); saveDraft(); };
   $('sngKey').oninput = function () { song.music_key = this.value; saveDraft(); };
   $('sngCcli').oninput = function () { song.ccli_number = this.value.replace(/\D/g, ''); saveDraft(); };
   $('sngTr').onchange = function () { renderGrid(); renderInspector(); saveDraft(); };

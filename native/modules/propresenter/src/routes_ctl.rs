@@ -568,7 +568,25 @@ async fn link_songs(State(c): State<Ctx>, req: Request) -> Response {
     audited(&c, &parts, res).await
 }
 
-fn song_answer(done: Result<Value, songs::SongError>) -> Response {
+/// The songs ProPresenter logged in the last `days` days (1; 0 for all), as JSON or, with `format=csv`, a file.
+async fn ccli_report(State(c): State<Ctx>, RawQuery(q): RawQuery) -> Response {
+    let days = match query_param(&q, "days").as_str() {
+        "" => Some(1),
+        text => text.parse().ok().filter(|d| (0..=crate::ccli::MAX_DAYS).contains(d)),
+    };
+    let Some(days) = days else { return detail(400, "The number of days must be from 0 to 366.") };
+    let rows = match crate::ccli::report(&c.host, days).await {
+        Ok(rows) => rows,
+        Err(why) => return detail(409, &why),
+    };
+    if query_param(&q, "format") == "csv" {
+        let headers = [(header::CONTENT_TYPE, "text/csv; charset=utf-8"), (header::CONTENT_DISPOSITION, "attachment; filename=\"ccli-songs.csv\"")];
+        return (headers, crate::ccli::csv(&rows)).into_response();
+    }
+    Json(json!({"songs": rows})).into_response()
+}
+
+fn song_answer(done:Result<Value, songs::SongError>) -> Response {
     match done {
         Ok(v) => Json(v).into_response(),
         Err(e) => detail(400, &e.message),
@@ -617,6 +635,7 @@ pub fn router(c: &Ctx) -> Router<Ctx> {
         .route(&format!("{b}/helpers"), manage(get(helpers_list)))
         .route(&format!("{b}/songs/helper"), view(get(songs_helper)))
         .route(&format!("{b}/songs/send"), manage(post(songs_send)))
+        .route(&format!("{b}/ccli"), view(get(ccli_report)))
         .route(&format!("{b}/app/quit"), manage(post(app_quit)))
         .route(&format!("{b}/songs/read"), view(post(songs_read)))
         .route(&format!("{b}/songs/parse"), view(post(songs_parse)))

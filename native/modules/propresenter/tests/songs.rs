@@ -13,6 +13,7 @@ use fake::{anonymous, rig, send_to};
 use prost::Message;
 use relay_core::caps::{HelperError, HelperSeen, Helpers, HelpersCap, HELPERS};
 use relay_core::future::BoxFuture;
+use relay_module_propresenter::ccli;
 use relay_module_propresenter::ppfile::{self as pf, FileError, Section, Slide, SlideAction, Song};
 use relay_module_propresenter::songparse as sp;
 use relay_module_propresenter::songs;
@@ -393,7 +394,7 @@ impl Helpers for Helper {
     }
     fn call<'a>(&'a self, cap: &'a str, op: &'a str, args: Value) -> BoxFuture<'a, Result<Value, HelperError>> {
         Box::pin(async move {
-            assert_eq!((cap, op), ("propresenter", "open_files"));
+            assert!(cap == "propresenter" && ["open_files", "ccli_log"].contains(&op), "{cap} {op}");
             self.calls.lock().unwrap().push(args);
             self.answer.lock().unwrap().clone().map_err(HelperError)
         })
@@ -455,4 +456,37 @@ async fn the_routes_send_through_the_helper_and_answer_with_sentences() {
     let (st, body, _) = post("/songs/split", json!({"sections": body["sections"].clone(), "lines": 1})).await;
     assert_eq!((st.as_u16(), body["sections"][0]["slides"].as_array().map(|s| s.len() >= 2)), (200, Some(true)));
     assert_eq!(post("/songs/parse", json!({"text": "x", "lines": 99})).await.0.as_u16(), 400);
+}
+
+#[test]
+fn the_ccli_log_is_one_row_per_song_and_a_title_is_never_a_formula() {
+    let log = json!([{"title": "Old", "ccli": 7, "at": 10}, {"title": "=1+1 \"x\"", "ccli": 0, "at": 100}, {"title": "Grace", "ccli": 22025, "at": 200}, {"title": "Grace", "ccli": 22025, "at": 150}]);
+    let rows = ccli::songs(&log, 50);
+    assert_eq!(rows.len(), 2, "the old song is outside the window");
+    assert_eq!((rows[0]["title"].clone(), rows[0]["times"].clone(), rows[0]["last"].clone()), (json!("Grace"), json!(2), json!("1970-01-01T00:03:20Z")));
+    let csv = ccli::csv(&rows);
+    assert!(csv.contains("\"Grace\",22025,2,1970-01-01T00:03:20Z\r\n"), "{csv}");
+    assert!(csv.contains("\"'=1+1 \"\"x\"\"\",,1,"), "{csv}");
+}
+
+#[tokio::test]
+async fn the_ccli_route_asks_the_helper_and_answers_with_sentences() {
+    const B: &str = "/api/admin/propresenter/ccli";
+    let r = rig().await;
+    r.configure(json!({}));
+    let (st, body, _) = r.send(Method::GET, B, None).await;
+    assert_eq!((st.as_u16(), body["detail"].as_str().unwrap_or("").contains("Helper")), (409, true), "no helper says so");
+    assert_eq!(r.send(Method::GET, &format!("{B}?days=999"), None).await.0.as_u16(), 400);
+
+    let log = json!({"entries": [{"title": "Grace", "ccli": 22025, "at": 200}]});
+    let helper = Arc::new(Helper { asked_of: Mutex::new(Vec::new()), calls: Mutex::new(Vec::new()), answer: Mutex::new(Ok(log)) });
+    r.host.provide("core", HELPERS, Arc::new(HelpersCap(std::sync::Arc::clone(&helper) as _)));
+    let (st, body, _) = r.send(Method::GET, &format!("{B}?days=0"), None).await;
+    assert_eq!((st.as_u16(), body["songs"][0]["ccli"].clone()), (200, json!(22025)));
+    let (_, body, _) = r.send(Method::GET, B, None).await;
+    assert_eq!(body["songs"], json!([]), "a song from 1970 is not in the last day");
+    assert_eq!(r.send(Method::GET, &format!("{B}?days=0&format=csv"), None).await.0.as_u16(), 200);
+    *helper.answer.lock().unwrap() = Err("ProPresenter has not written a CCLI log on this computer.".into());
+    let (st, body, _) = r.send(Method::GET, B, None).await;
+    assert_eq!((st.as_u16(), body["detail"].clone()), (409, json!("ProPresenter has not written a CCLI log on this computer.")));
 }

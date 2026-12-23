@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use relay_helper::capability::Registry;
+use relay_helper::capability::{Capability, Registry};
 use relay_helper::client;
 use relay_helper::config::{Config, ProPresenterConfig};
 use relay_helper::propresenter::{check_api_path, safe_name, start_line, Opener, ProPresenter};
@@ -225,7 +225,7 @@ async fn hello_calls_and_results() {
     assert_eq!(hello["token"], "tok");
     assert_eq!(hello["name"], "FOH Mac");
     assert_eq!(hello["capabilities"][0]["id"], "propresenter");
-    let ops = if cfg!(windows) { json!(["status", "open_files", "api", "listen", "next", "quit"]) } else { json!(["status", "open_files", "api", "listen", "next"]) };
+    let ops = if cfg!(windows) { json!(["status", "open_files", "ccli_log", "api", "listen", "next", "quit"]) } else { json!(["status", "open_files", "ccli_log", "api", "listen", "next"]) };
     assert_eq!(hello["capabilities"][0]["ops"], ops);
 
     let ask = |id: u64, op: &str, args: Value| serde_json::to_string(&ToHelper::Call { id, cap: "propresenter".into(), op: op.into(), args }).unwrap();
@@ -525,4 +525,22 @@ fn the_login_entries_name_the_program() {
         autostart::run_value(std::path::Path::new(r"C:\Program Files\Relay Helper\relay-helper.exe")),
         r#""C:\Program Files\Relay Helper\relay-helper.exe" run --background"#
     );
+}
+
+#[tokio::test]
+async fn the_ccli_log_is_read_newest_first_and_a_bad_one_is_refused() {
+    let dir = std::env::temp_dir().join(format!("relay-ccli-{}", uuid_like()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("CCLIData.json");
+    let p = ProPresenter::new(ProPresenterConfig::default(), Arc::new(Recorder(Mutex::new(Vec::new()))), dir.clone()).with_ccli_log(file.clone());
+    let read = || p.call("ccli_log", json!({}));
+    assert!(read().await.unwrap_err().contains("not written"), "no log yet");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(read().await.unwrap(), json!({"entries": []}), "an empty log");
+    let song = |title: &str, date: f64| json!({"title": title, "date": date, "song": {"ccliNumber": 42}, "autoReported": false});
+    std::fs::write(&file, json!({"pending": [song("Later", 100.5)], "processing": [], "processed": [song("Earlier", 0.0)]}).to_string()).unwrap();
+    assert_eq!(read().await.unwrap()["entries"], json!([{"title": "Later", "ccli": 42, "at": 978_307_300}, {"title": "Earlier", "ccli": 42, "at": 978_307_200}]));
+    std::fs::write(&file, "not json").unwrap();
+    assert!(read().await.unwrap_err().contains("could not be read"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
