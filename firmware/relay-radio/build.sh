@@ -29,6 +29,7 @@ docker run --rm -v "$here:/radio:ro" -v "$out:/out" "$image" bash -c '
     --hooks cmake/ble_hooks.txt \
     --orig-lib "$IDF_PATH/components/bt/controller/lib_esp32c6/esp32c6-bt-lib/esp32c6/libble_app.a"
   gcc -Wall -Imain /radio/test/test_fw_guard_policy.c main/fw_guard_policy.c -o /tmp/t && /tmp/t
+  gcc -std=c11 -Wall -Ibr_ll /radio/test/test_br_engine.c br_ll/br_*.c -o /tmp/e && /tmp/e
   cp build/network_adapter.bin /out/
 '
 cp "$out/network_adapter.bin" "$here/../relay-display/components/relay_headset/radio/"

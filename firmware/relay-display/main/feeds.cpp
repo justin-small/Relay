@@ -28,6 +28,8 @@ struct State {
     char url[sizeof(relay_settings_t::relay_addr)] = {};
     bool manual = false;
     bool dirty = false;
+    bool save_failed = false;  // the last save did not work; `failed_ms` is when
+    uint32_t failed_ms = 0;
     // Relay answered a pane's language with a 4xx before it had said what is live. Cleared by the next `targets`.
     bool refused[kFeedPanes] = {};
     uint32_t seen_targets_rev[kCaptionSlots] = {};
@@ -245,8 +247,16 @@ void persist()
     unlock();
     if (settings_save_feeds(&out) == ESP_OK && (kFeedPanes <= 2 || settings_save_layout(&layout, sizeof layout) == ESP_OK)) {
         ESP_LOGI(TAG, "feeds: saved");
+        lock();
+        s_.save_failed = false;
+        unlock();
     } else {
-        ESP_LOGW(TAG, "feeds: could not save the choice");
+        ESP_LOGW(TAG, "feeds: could not save the choice; trying again");
+        lock();
+        s_.dirty = true;
+        s_.save_failed = true;
+        s_.failed_ms = pdTICKS_TO_MS(xTaskGetTickCount());
+        unlock();
     }
 }
 
@@ -346,9 +356,9 @@ void step()
     }
 
     lock();
-    const bool dirty = s_.dirty;
+    const bool due = feed_save_due(s_.dirty, s_.save_failed, pdTICKS_TO_MS(xTaskGetTickCount()) - s_.failed_ms);
     unlock();
-    if (dirty) {
+    if (due) {
         persist();
     }
 }

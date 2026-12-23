@@ -79,6 +79,9 @@ bool br_engine_hci_from_host(br_engine_t *eng, const uint8_t *h4, uint16_t len);
 
 /* Inspection helpers for tests/diagnostics. */
 br_state_t br_engine_get_state(const br_engine_t *eng);
+/* Whether Soft-BR radio code is running or about to: a link or a search, and also listening for a call, which
+ * leaves the state idle. The crash guard counts a crash in any of it. */
+bool br_engine_busy(const br_engine_t *eng);
 void br_engine_get_bdaddr(const br_engine_t *eng, uint8_t out_bdaddr[6]);
 uint32_t br_engine_get_clk(const br_engine_t *eng);
 void br_engine_get_stats(const br_engine_t *eng, br_diag_stats_t *out);

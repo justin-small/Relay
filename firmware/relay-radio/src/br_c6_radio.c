@@ -625,7 +625,7 @@ static void IRAM_ATTR br_c6_recycle_cb(void *sch_ptr, void *ls_ptr, uint8_t sm_n
 		br_engine_on_rx_done(eng, tag, &rx_ind);
 	}
 	last_mark(BR_AT_ADAPTER);
-	br_c6_live_mark(br_engine_get_state(eng) != BR_STATE_IDLE);
+	br_c6_live_mark(br_engine_busy(eng));
 }
 
 /* Hook (cmake/ble_hooks.txt). The controller takes executed schedule items back in the LL task

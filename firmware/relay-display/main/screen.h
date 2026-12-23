@@ -27,8 +27,10 @@ void screen_unlock();
 
 // Show `lines` of text, centred. `qr`, when given, is drawn as a QR code to the left of the
 // lines, which then stand in the column beside it: the setup network's join code
-// (`setup_wifi_qr`). Null for every other screen.
-esp_err_t screen_show_lines(const panel_text_line *lines, int count, const char *qr = nullptr);
+// (`setup_wifi_qr`). Null for every other screen. `wifi_setup`, when given, puts a "Wi-Fi setup" button under the
+// lines that calls it on the second tap; it runs on the screen's task.
+esp_err_t screen_show_lines(const panel_text_line *lines, int count, const char *qr = nullptr,
+                            void (*wifi_setup)() = nullptr);
 
 // Show the boot picture (`boot_view.h`): the Relay logo, written as it appears. The boot asks for it once, first.
 // **It stays up until the feeds the panel shows are loaded.** While it is up, `screen_show_lines` and

@@ -32,6 +32,7 @@ struct headset_status {
     bool saved;          // a pairing is remembered
     bool mic;            // the connected headset's microphone can be used
     bool can_update;     // this build carries the radio firmware
+    bool update_offered; // the radio runs an older build of it than this one
     int update_percent;  // while `updating_radio`
     char note[48];       // why the last action did not work; empty otherwise
     headset_device found[kHeadsetFound];

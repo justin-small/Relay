@@ -7,7 +7,7 @@ nothing about the check is weakened to let a test pass.
 
 Two files come out:
 
-    build-qemu-update/relay-display-app.bin             0.2.0, signed with the test key: the one that installs
+    build-qemu-update/relay-display-app.bin             0.3.0, signed with the test key: the one that installs
     build-qemu-update/relay-display-app-wrongkey.bin    the same image, signed with a key the panel does not hold
 
 The version is a line of source (`RELAY_FW_VERSION` in `main/config.h`), so the image is built from a copy of the
@@ -37,7 +37,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 REPO = PROJECT.parents[1]
 OUT = PROJECT / "build-qemu-update"
 QEMU_BUILD = PROJECT / "build-qemu"
-UPDATE_VERSION = "0.2.0"
+UPDATE_VERSION = "0.3.0"
 IMAGE_NAME = "relay-display-app.bin"
 WRONG_KEY_NAME = "relay-display-app-wrongkey.bin"
 TEST_KEY = "test_signing_key.pem"

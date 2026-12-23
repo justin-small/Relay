@@ -54,22 +54,27 @@ fn offer_alerts(host: &Host, show: &Api) {
     commands::offer(host, "core", "alerts.message", message.arg(Arg::text("message", "Saved message").choices(saved)).reads("/api/admin/alerts"));
 }
 
+/// A change to the panels writes config.json, so it runs off the async threads.
+async fn off_worker(change: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, String> {
+    tokio::task::spawn_blocking(change).await.unwrap_or_else(|_| Err("The panels could not be changed.".to_owned()))
+}
+
 /// Panels and alerts, when this server serves them.
 pub fn provide_show(host: &Host, show: &Api) {
     let panels = Arc::clone(&show.panels);
     offer(host, "lyrics", Box::new(move |_| {
         let panels = Arc::clone(&panels);
-        Box::pin(async move { panels.show_lyrics() })
+        Box::pin(async move { off_worker(move || panels.show_lyrics()).await })
     }));
     let panels = Arc::clone(&show.panels);
     offer(host, "captions", Box::new(move |_| {
         let panels = Arc::clone(&panels);
-        Box::pin(async move { Ok(panels.show_captions()) })
+        Box::pin(async move { off_worker(move || Ok(panels.show_captions())).await })
     }));
     let panels = Arc::clone(&show.panels);
     offer(host, "lang", Box::new(move |value| {
         let panels = Arc::clone(&panels);
-        Box::pin(async move { panels.show_language(value.as_deref().unwrap_or("")) })
+        Box::pin(async move { off_worker(move || panels.show_language(value.as_deref().unwrap_or(""))).await })
     }));
     let alerts = Arc::clone(&show.alerts);
     offer(host, "alert", Box::new(move |value| {

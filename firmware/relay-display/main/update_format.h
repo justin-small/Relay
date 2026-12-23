@@ -51,6 +51,14 @@ constexpr uint32_t kQuietSeconds = CONFIG_RELAY_UPDATE_QUIET_S;
 
 // A download that has not finished in this long is a trickle, not a link.
 constexpr uint32_t kMaxDownloadSeconds = 20 * 60;
+// A download with nothing arriving for this long is dead (Wi-Fi gone without the socket closing): failed, to be tried
+// again.
+constexpr uint32_t kDownloadIdleSeconds = 30;
+
+inline bool download_stalled(uint32_t seconds_running, uint32_t seconds_idle)
+{
+    return seconds_running > kMaxDownloadSeconds || seconds_idle >= kDownloadIdleSeconds;
+}
 
 // How often a download reports its progress to Relay, in percent.
 constexpr unsigned kProgressStepPercent = 10;
@@ -200,9 +208,11 @@ inline uint32_t retry_seconds(uint32_t failures)
     return s > 1800u ? 1800u : s;
 }
 
-inline bool quiet_moment(uint32_t seconds_since_line)
+// A panel that draws no captions never sees a line, so the clock is also restarted while Relay says a service is on,
+// and a screen somebody touched or talked into lately is not quiet either.
+inline bool quiet_moment(uint32_t seconds_since_line, uint32_t seconds_untouched)
 {
-    return seconds_since_line >= kQuietSeconds;
+    return seconds_since_line >= kQuietSeconds && seconds_untouched >= kQuietSeconds;
 }
 
 // Whether a verified image may be booted now. `now` skips the wait and nothing else.

@@ -701,6 +701,19 @@ static void send_next_encap_pubkey_chunk(btc_lmp_t *lmp)
     tx_pdu(lmp, p, 17u);
 }
 
+/* A key just made. It is handed on to be saved only once the peer has answered a challenge with it; the simulated
+ * peer of the tests sends none. */
+static void new_link_key(btc_lmp_t *lmp, bool from_pin)
+{
+    lmp->has_link_key = true;
+    lmp->key_from_pin = from_pin;
+    if (!lmp->is_slave_sim) {
+        lmp->key_unchecked = true;
+    } else if (lmp->ops.on_link_key) {
+        lmp->ops.on_link_key(lmp->ops.ctx, lmp->peer_bdaddr, lmp->link_key);
+    }
+}
+
 static void derive_ssp_link_key(btc_lmp_t *lmp)
 {
     const uint8_t *n1 = lmp->ssp_we_initiated ? lmp->local_nonce_le : lmp->peer_nonce_le;
@@ -709,9 +722,18 @@ static void derive_ssp_link_key(btc_lmp_t *lmp)
     const uint8_t *a2 = lmp->ssp_we_initiated ? lmp->peer_bdaddr    : lmp->local_bdaddr;
 
     br_ssp_f2_btlk(lmp->dhkey_le, n1, n2, a1, a2, lmp->link_key);
-    lmp->has_link_key = true;
-    if (lmp->ops.on_link_key) {
-        lmp->ops.on_link_key(lmp->ops.ctx, lmp->peer_bdaddr, lmp->link_key);
+    new_link_key(lmp, false);
+}
+
+/* A new pairing, unless this connection may not make one. */
+static void pair_afresh(btc_lmp_t *lmp)
+{
+    if (lmp->no_pairing) {
+        finish_setup(lmp, false, 0x06u /* PIN or Key Missing */);
+    } else if (lmp->peer_ssp_ctrl && lmp->peer_ssp_host) {
+        start_ssp_pairing(lmp);
+    } else {
+        start_legacy_pin_pairing(lmp);
     }
 }
 
@@ -723,10 +745,39 @@ static void start_auth_or_pairing_if_ready(btc_lmp_t *lmp)
     lmp->auth_started = true;
     if (lmp->has_link_key) {
         lmp->auth_wait = 10u;
-    } else if (lmp->peer_ssp_ctrl && lmp->peer_ssp_host) {
-        start_ssp_pairing(lmp);
     } else {
-        start_legacy_pin_pairing(lmp);
+        pair_afresh(lmp);
+    }
+}
+
+/* The other PIN, once, for a headset from before Bluetooth 2.1 that did not take the first. */
+static bool try_other_pin(btc_lmp_t *lmp)
+{
+    if (lmp->tried_fallback_pin || strcmp(lmp->pin_code, "0000") != 0) {
+        return false;
+    }
+    lmp->tried_fallback_pin = true;
+    strcpy(lmp->pin_code, "1234");
+    lmp->pin_len = 4u;
+    start_legacy_pin_pairing(lmp);
+    return true;
+}
+
+/* The peer's answer to our challenge was wrong. */
+static void challenge_failed(btc_lmp_t *lmp)
+{
+    if (!lmp->key_unchecked) {
+        /* The saved key is stale. It is replaced only if somebody asked for this connection. */
+        if (!lmp->no_pairing) {
+            btc_lmp_clear_link_key(lmp);
+        }
+        pair_afresh(lmp);
+        return;
+    }
+    lmp->key_unchecked = false;
+    btc_lmp_clear_link_key(lmp);
+    if (!lmp->key_from_pin || !try_other_pin(lmp)) {
+        finish_setup(lmp, false, 0x05u);
     }
 }
 
@@ -785,6 +836,24 @@ extern "C" void btc_lmp_set_link_key(btc_lmp_t *lmp, const uint8_t link_key[16])
     lmp->has_link_key = true;
 }
 
+extern "C" void btc_lmp_allow_pairing(btc_lmp_t *lmp, bool allow)
+{
+    if (lmp) {
+        lmp->no_pairing = !allow;
+    }
+}
+
+extern "C" void btc_lmp_detach(btc_lmp_t *lmp, uint8_t reason)
+{
+    if (!lmp) {
+        return;
+    }
+    lmp->setup_finished = true;
+    lmp->auth_wait = lmp->enc_in = lmp->iocap_retry_in = 0u;
+    uint8_t p[2] = { (uint8_t)((LMP_DETACH << 1) | my_init_tid(lmp)), reason };
+    tx_pdu(lmp, p, 2u);
+}
+
 extern "C" void btc_lmp_clear_link_key(btc_lmp_t *lmp)
 {
     if (!lmp) {
@@ -812,8 +881,14 @@ extern "C" void btc_lmp_start(btc_lmp_t *lmp, const uint8_t peer_bdaddr[6], btc_
     uint8_t saved_lk[16];
     memcpy(saved_lk, lmp->link_key, 16u);
     bool slave_sim = lmp->is_slave_sim;
+    bool no_pairing = lmp->no_pairing;
+    /* Every link starts with the configured PIN, not the one the last headset needed. */
+    if (lmp->tried_fallback_pin) {
+        memcpy(saved_pin, "0000", 5u);
+    }
 
     memset(lmp, 0, sizeof(*lmp));
+    lmp->no_pairing = no_pairing;
     lmp->ops = saved_ops;
     memcpy(lmp->local_bdaddr, saved_local, 6u);
     memcpy(lmp->peer_bdaddr, peer_bdaddr, 6u);
@@ -992,6 +1067,11 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
                 tx_not_accepted_ext(lmp, LMP_ESCAPE_4, LMP_EXT_IO_CAPABILITY_REQ, 0x23u, tid);
                 break;
             }
+            if (!lmp->ssp_active && lmp->no_pairing) {
+                tx_not_accepted_ext(lmp, LMP_ESCAPE_4, LMP_EXT_IO_CAPABILITY_REQ, 0x18u, tid);
+                finish_setup(lmp, false, 0x18u /* Pairing Not Allowed */);
+                break;
+            }
             memcpy(lmp->peer_iocap, &pdu[2], 3u);
             if (!lmp->ssp_active) {
                 /* Peer initiated SSP: we become SSP Responder */
@@ -1044,6 +1124,11 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
                 } else {
                     finish_setup(lmp, false, pdu[4]);
                 }
+            }
+            /* A refusal of the extended features leaves the peer's way of pairing unknown: nothing would follow. */
+            if (len >= 5u && pdu[2] == LMP_ESCAPE_4 && pdu[3] == LMP_EXT_FEATURES_REQ && !lmp->is_slave_sim &&
+                !lmp->host_conn_sent) {
+                finish_setup(lmp, false, pdu[4]);
             }
             break;
         }
@@ -1230,6 +1315,9 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
     case LMP_DETACH: {
         uint8_t err = (len >= 2u) ? pdu[1] : 0x13u;
         finish_setup(lmp, false, err);
+        if (lmp->ops.on_detach) {
+            lmp->ops.on_detach(lmp->ops.ctx, err);
+        }
         break;
     }
 
@@ -1260,20 +1348,25 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
             lmp->has_aco = true;
             lmp->authenticated = true;
             lmp->enc_in = 4u;
-        } else {
-            /* Stale Link Key: clear and fall back to fresh pairing! */
-            btc_lmp_clear_link_key(lmp);
-            if (lmp->peer_ssp_ctrl && lmp->peer_ssp_host) {
-                start_ssp_pairing(lmp);
-            } else {
-                start_legacy_pin_pairing(lmp);
+            if (lmp->key_unchecked) {
+                lmp->key_unchecked = false;
+                if (lmp->ops.on_link_key) {
+                    lmp->ops.on_link_key(lmp->ops.ctx, lmp->peer_bdaddr, lmp->link_key);
+                }
             }
+        } else {
+            challenge_failed(lmp);
         }
         break;
     }
 
     case LMP_IN_RAND: {
         if (len < 17u) break;
+        if (lmp->no_pairing) {
+            tx_not_accepted(lmp, LMP_IN_RAND, 0x18u, tid);
+            finish_setup(lmp, false, 0x18u /* Pairing Not Allowed */);
+            break;
+        }
         lmp->legacy_active = true;
         lmp->legacy_we_initiated = false;
         lmp->comb_sent = false;
@@ -1296,11 +1389,8 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
         for (int i = 0; i < 16; i++) {
             lmp->link_key[i] = (uint8_t)(lmp->comb_ka_local[i] ^ comb_kb[i]);
         }
-        lmp->has_link_key = true;
         lmp->legacy_active = false;
-        if (lmp->ops.on_link_key) {
-            lmp->ops.on_link_key(lmp->ops.ctx, lmp->peer_bdaddr, lmp->link_key);
-        }
+        new_link_key(lmp, true);
         if (!lmp->is_slave_sim) {
             start_au_rand_challenge(lmp);
         }
@@ -1319,12 +1409,15 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
     }
 
     case LMP_ENCRYPTION_KEY_SIZE_REQ: {
-        uint8_t ksz = (len >= 2u) ? pdu[1] : 16u;
-        if (ksz >= 1u && ksz <= 16u) {
-            lmp->enc_key_size = ksz;
+        /* 16 bytes or nothing: a shorter key is weak, and the reduction to one is not implemented. */
+        if (len < 2u || pdu[1] == 16u) {
+            lmp->enc_key_size = 16u;
             tx_accepted(lmp, LMP_ENCRYPTION_KEY_SIZE_REQ, tid);
         } else {
             tx_not_accepted(lmp, LMP_ENCRYPTION_KEY_SIZE_REQ, 0x20u, tid);
+            if (!lmp->is_slave_sim) {
+                finish_setup(lmp, false, 0x20u);
+            }
         }
         break;
     }
@@ -1543,6 +1636,10 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
             if (!lmp->ssp_we_initiated && lmp->dhkey_check_sent) {
                 derive_ssp_link_key(lmp);
                 lmp->ssp_active = false;
+                /* A pairing the peer started goes on to authentication and encryption like one of ours. */
+                if (!lmp->is_slave_sim) {
+                    start_au_rand_challenge(lmp);
+                }
             }
             break;
         default:
@@ -1570,23 +1667,39 @@ extern "C" void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len)
             }
             break;
         case LMP_AU_RAND:
-            /* Saved Link Key missing on speaker (0x06): automatically run fresh SSP or Legacy PIN pairing! */
+            /* Saved Link Key missing on the peer (0x06): pair again, if this connection may. A peer that says so of
+             * a key made a moment ago would say it again. */
             lmp->waiting_sres = false;
-            btc_lmp_clear_link_key(lmp);
-            if (lmp->peer_ssp_ctrl && lmp->peer_ssp_host) {
-                start_ssp_pairing(lmp);
-            } else {
-                start_legacy_pin_pairing(lmp);
+            if (lmp->key_unchecked) {
+                btc_lmp_clear_link_key(lmp);
+                finish_setup(lmp, false, err);
+                break;
             }
+            if (!lmp->no_pairing) {
+                btc_lmp_clear_link_key(lmp);
+            }
+            pair_afresh(lmp);
             break;
         case LMP_IN_RAND:
         case LMP_SRES:
-            if (!lmp->tried_fallback_pin && strcmp(lmp->pin_code, "0000") == 0) {
-                lmp->tried_fallback_pin = true;
-                strcpy(lmp->pin_code, "1234");
-                lmp->pin_len = 4u;
-                start_legacy_pin_pairing(lmp);
-            } else {
+            if (lmp->key_unchecked) {
+                lmp->key_unchecked = false;
+                btc_lmp_clear_link_key(lmp);
+            }
+            if (lmp->no_pairing || !try_other_pin(lmp)) {
+                finish_setup(lmp, false, err);
+            }
+            break;
+        /* A refused step the setup cannot do without: nothing more would come. */
+        case LMP_ENCRYPTION_MODE_REQ:
+        case LMP_ENCRYPTION_KEY_SIZE_REQ:
+        case LMP_START_ENCRYPTION_REQ:
+        case LMP_ENCAPSULATED_HEADER:
+        case LMP_ENCAPSULATED_PAYLOAD:
+        case LMP_SIMPLE_PAIRING_CONFIRM:
+        case LMP_SIMPLE_PAIRING_NUMBER:
+        case LMP_DHKEY_CHECK:
+            if (!lmp->is_slave_sim) {
                 finish_setup(lmp, false, err);
             }
             break;

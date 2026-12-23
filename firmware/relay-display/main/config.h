@@ -12,7 +12,7 @@
 // this line; keep it in exactly this form. House rule 12 holds the I/O board's
 // version to the product version, and this target is not covered by it yet, so
 // the number here is the firmware's own until a release says otherwise.
-#define RELAY_FW_VERSION "0.1.0"
+#define RELAY_FW_VERSION "0.2.0"
 
 // ---------------------------------------------------------------------------
 // The board

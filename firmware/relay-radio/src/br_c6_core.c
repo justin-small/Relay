@@ -1541,7 +1541,7 @@ static void br_kick_handler(struct ble_npl_event *ev)
 	}
 #endif
 	flush_deferred_nocp();
-	br_c6_live_mark(br_engine_get_state(s_engine) != BR_STATE_IDLE);
+	br_c6_live_mark(br_engine_busy(s_engine));
 	/* Trace 0xCD, every image, when the count changes and half a minute at the earliest after the last record:
 	 * v0=recycle passes of the controller that were not given an executed Soft-BR item because the baseband
 	 * still pointed at it (br_c6_radio.c); each would have taken the controller's spare-block swap. */

@@ -67,6 +67,10 @@ pub struct PlanCap {
 pub const PLAN_ANSWERED: &str = "plan.answered";
 pub struct PlanAnsweredCap(pub Box<dyn Fn() -> bool + Send + Sync>);
 
+/// `Arc<PlanLiveCap>`: whether a followed service is live now. Without it, none is.
+pub const PLAN_LIVE: &str = "plan.live";
+pub struct PlanLiveCap(pub Box<dyn Fn() -> bool + Send + Sync>);
+
 /// `Arc<PlanBuildingTimesCap>`: as [`PlanCap::times`], for the service types one building follows (#1025).
 pub const PLAN_BUILDING_TIMES: &str = "plan.building_times";
 pub struct PlanBuildingTimesCap(pub BuildingTimes);

@@ -91,8 +91,13 @@ typedef enum {
 	BR_VS_GET_CHAN_STATS    = 0x0B, /* Returns pairs on the air and pairs answered per RF channel (79 + 79 bytes) */
 	BR_VS_GET_GAPS          = 0x0C, /* Returns and clears the gaps in the peer's answers: [count][missed] then per gap
 	                                 * start (us, 32 bit), length (100 us units, 16 bit), pairs (16 bit) */
+	BR_VS_GET_BUILD         = 0x2C, /* Returns BR_RADIO_BUILD (32 bit) */
 	BR_VS_CRASH_TEST        = 0x7F, /* Intentional panic in test builds only (guarded) */
 } br_vendor_subcmd_t;
+
+/* Relay's own version of this radio firmware, which esp_hosted's version does not tell. A panel carrying a higher one
+ * offers to update its radio: raise it with every change to what the radio runs. */
+#define BR_RADIO_BUILD                      2u
 
 typedef enum {
 	BR_VSEVT_LMP_RX         = 0x01, /* [magic4][0x01][handle_lo][handle_hi][len][lmp_bytes...] */

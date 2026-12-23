@@ -28,6 +28,7 @@
 #include "utils.h"
 
 #include "engine.h"
+#include "heard.h"
 
 // MARK: - Constants
 static const char* TAG = "livekit_engine";
@@ -95,7 +96,7 @@ typedef struct {
 typedef struct {
     bool is_subscriber_primary;
     livekit_pb_sid_t local_participant_sid;
-    livekit_pb_sid_t sub_audio_track_sid;
+    heard_t heard;     // the remote audio tracks, and the one subscribed to
     bool publishing;   // the server has let us publish and our track is announced
 } session_state_t;
 
@@ -126,29 +127,34 @@ static bool event_enqueue(engine_t *eng, engine_event_t *ev, bool send_to_front)
 
 // MARK: - Subscribed media
 
-static engine_err_t subscribe_tracks(engine_t *eng, livekit_pb_track_info_t *tracks, int count)
+// Relay: one track is heard at a time, one somebody is talking into (heard.h). Note what a participant has now.
+static void note_tracks(engine_t *eng, const livekit_pb_participant_info_t *participant)
 {
-    if (tracks == NULL || count <= 0) {
-        return ENGINE_ERR_INVALID_ARG;
+    heard_forget(&eng->session.heard, participant->sid);
+    if (participant->state == LIVEKIT_PB_PARTICIPANT_INFO_STATE_DISCONNECTED || participant->tracks == NULL) {
+        return;
     }
-    if (eng->session.sub_audio_track_sid[0] != '\0') {
-        return ENGINE_ERR_MAX_SUB;
-    }
-    for (int i = 0; i < count; i++) {
-        livekit_pb_track_info_t *track = &tracks[i];
-        if (track->type != LIVEKIT_PB_TRACK_TYPE_AUDIO) {
-            continue;
+    for (pb_size_t i = 0; i < participant->tracks_count; i++) {
+        const livekit_pb_track_info_t *track = &participant->tracks[i];
+        if (track->type == LIVEKIT_PB_TRACK_TYPE_AUDIO && !track->muted) {
+            heard_add(&eng->session.heard, participant->sid, track->sid);
         }
-        // Relay: one track is heard at a time, so it is one somebody is talking into, not a muted one.
-        if (track->muted) {
-            continue;
-        }
-        ESP_LOGI(TAG, "Subscribing to audio track: sid=%s", track->sid);
-        signal_send_update_subscription(eng->signal_handle, track->sid, true);
-        strlcpy(eng->session.sub_audio_track_sid, track->sid, sizeof(eng->session.sub_audio_track_sid));
-        break;
     }
-    return ENGINE_ERR_NONE;
+}
+
+static void choose_track(engine_t *eng)
+{
+    char dropped[HEARD_SID_BYTES];
+    if (!heard_choose(&eng->session.heard, dropped)) {
+        return;
+    }
+    if (dropped[0] != '\0') {
+        signal_send_update_subscription(eng->signal_handle, dropped, false);
+    }
+    if (eng->session.heard.chosen[0] != '\0') {
+        ESP_LOGI(TAG, "Subscribing to audio track: sid=%s", eng->session.heard.chosen);
+        signal_send_update_subscription(eng->signal_handle, eng->session.heard.chosen, true);
+    }
 }
 
 static void on_peer_sub_audio_info(esp_peer_audio_stream_info_t* info, void *ctx)
@@ -294,19 +300,6 @@ static void follow_permission(engine_t *eng, const livekit_pb_participant_info_t
     eng->session.publishing = true;
     if (eng->state == ENGINE_STATE_CONNECTED) {
         media_stream_begin(eng);
-    }
-}
-
-/// Relay: stop hearing a track once its talker lets go, so that the next talker can be heard.
-static void drop_muted_track(engine_t *eng, const livekit_pb_participant_info_t *participant)
-{
-    for (pb_size_t i = 0; i < participant->tracks_count; i++) {
-        const livekit_pb_track_info_t *track = &participant->tracks[i];
-        if (track->muted && eng->session.sub_audio_track_sid[0] != '\0' &&
-            strcmp(track->sid, eng->session.sub_audio_track_sid) == 0) {
-            signal_send_update_subscription(eng->signal_handle, track->sid, false);
-            eng->session.sub_audio_track_sid[0] = '\0';
-        }
     }
 }
 
@@ -644,13 +637,9 @@ static bool handle_join(engine_t *eng, const livekit_pb_join_response_t *join)
 
     // 6. Subscribe to remote tracks that have already been published.
     for (pb_size_t i = 0; i < join->other_participants_count; i++) {
-        engine_err_t ret = subscribe_tracks(
-            eng,
-            join->other_participants[i].tracks,
-            join->other_participants[i].tracks_count
-        );
-        if (ret == ENGINE_ERR_MAX_SUB) break;
+        note_tracks(eng, &join->other_participants[i]);
     }
+    choose_track(eng);
     return true;
 }
 
@@ -687,13 +676,13 @@ static void handle_participant_update(engine_t *eng, const livekit_pb_participan
             found_local = true;
             follow_permission(eng, participant);
         } else {
-            drop_muted_track(eng, participant);
-            subscribe_tracks(eng, participant->tracks, participant->tracks_count);
+            note_tracks(eng, participant);
         }
         if (eng->options.on_participant_info) {
             eng->options.on_participant_info(participant, is_local, eng->options.ctx);
         }
     }
+    choose_track(eng);
 }
 
 /// Cleans up resources and state from the previous connection.

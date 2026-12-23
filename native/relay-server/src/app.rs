@@ -311,6 +311,8 @@ impl App {
                         crate::screens_routes::offer_schedule_users(&host, &api);
                         let planned = host.clone();
                         api.set_followed_service_types(Box::new(move || planned.using::<relay_core::caps::PlanCap>(relay_core::caps::PLAN).map_or_else(Vec::new, |p| (p.service_types)())));
+                        let live = host.clone();
+                        api.add_busy(Box::new(move || live.using::<relay_core::caps::PlanLiveCap>(relay_core::caps::PLAN_LIVE).is_some_and(|p| (p.0)())));
                         show_api = Some(Arc::clone(&api));
                         routes = routes.merge(crate::buttons::routes(host.clone()));
                         routes = routes.merge(crate::show::routes(api));
@@ -351,6 +353,10 @@ impl App {
                         });
                         crate::tagacts::provide_capture(&host, &api.campus);
                         campus_here = Some(Arc::clone(&api.campus));
+                        if let Some(show) = &show_api {
+                            let campus = Arc::clone(&api.campus);
+                            show.add_busy(Box::new(move || campus.all().iter().any(|site| site.captions.running())));
+                        }
                         crate::commands::offer_captions(&host);
                         if show_api.is_some() {
                             crate::commands::offer_screens(&host);

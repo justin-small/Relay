@@ -37,6 +37,8 @@ typedef struct {
      * why: 0 the peer sent LMP_max_slot, 1 it accepted our LMP_max_slot_req, 2 it refused it (slots unchanged,
      * err = its reason). */
     void (*on_peer_max_slots)(void *ctx, uint8_t slots, uint8_t why, uint8_t err);
+    /* The peer sent LMP_detach: the link is to be dropped, whether or not the setup had finished. */
+    void (*on_detach)(void *ctx, uint8_t reason);
 } btc_lmp_ops_t;
 
 /* The last PDUs of the link, both ways. With a device nobody has tried the setup can stop with silence on both
@@ -96,6 +98,9 @@ typedef struct btc_lmp {
     uint8_t pending_aco[12];
     bool    waiting_sres;
     bool    tried_fallback_pin;
+    bool    no_pairing;    /* a connection nobody asked to pair: the saved key works or the setup fails */
+    bool    key_unchecked; /* a new link key not yet proven by the peer's answer: on_link_key waits for it */
+    bool    key_from_pin;  /* that key came from legacy PIN pairing */
 
     /* Legacy PIN pairing state */
     bool    legacy_active;
@@ -152,6 +157,13 @@ void btc_lmp_clear_link_key(btc_lmp_t *lmp);
 
 /* Starts LMP setup on a newly established ACL link (`0x0B00`). */
 void btc_lmp_start(btc_lmp_t *lmp, const uint8_t peer_bdaddr[6], btc_lmp_goal_t goal);
+
+/* Whether this and later links may make a new link key. Off, for a connection the panel starts by itself, a peer
+ * without the saved key ends the setup with 0x06 and the key is kept; a pairing the peer starts is refused. */
+void btc_lmp_allow_pairing(btc_lmp_t *lmp, bool allow);
+
+/* Tells the peer the link is about to be dropped (LMP_detach). The caller drops it a little later. */
+void btc_lmp_detach(btc_lmp_t *lmp, uint8_t reason);
 
 /* Processes an incoming LMP PDU (`BR_VSEVT_LMP_RX`). */
 void btc_lmp_on_pdu(btc_lmp_t *lmp, const uint8_t *pdu, uint8_t len);

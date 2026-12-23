@@ -31,6 +31,7 @@
 #include "captions.h"
 #include "feeds.h"
 #include "panel_link.h"
+#include "panel_lock.h"
 #include "wifi_policy.h"
 
 #if !CONFIG_RELAY_QEMU
@@ -226,6 +227,21 @@ struct panel_lines_t {
     }
 };
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// The 10.1" panel's reachable button is not BOOT, so the screens that say to change the network offer it on the glass.
+void wifi_setup_from_glass()
+{
+    // Off the screen's task: opening the setup network takes a while and draws its own screen.
+    xTaskCreate(
+        [](void *) {
+            ESP_LOGI(TAG, "setup: Wi-Fi setup asked for at the screen");
+            provision_open_setup(true);
+            vTaskDelete(nullptr);
+        },
+        "wifi_setup", 6144, nullptr, 3, nullptr);
+}
+#endif
+
 // Draw the panel for the current state. Called from every task that changes the state,
 // so the screen always shows the last thing that happened.
 void draw_panel()
@@ -259,6 +275,13 @@ void draw_panel()
     // The setup network's join code, drawn beside its lines so a phone's camera joins without typing (empty for
     // every other screen). It holds the name and passphrase the lines already print, and nothing more.
     char qr[160] = "";
+    void (*wifi_setup)() = nullptr;
+#if CONFIG_IDF_TARGET_ESP32P4
+    // Not while the operator has locked the screen (#126).
+    if (!open && (link_down || other_relay[0] != '\0') && !panel_lock_refuses()) {
+        wifi_setup = wifi_setup_from_glass;
+    }
+#endif
     if (open && connecting) {
         p.add("Connecting", 5);
         p.add(network, 4);
@@ -291,17 +314,25 @@ void draw_panel()
         p.add("To change the network:", 3);
         // The BOOT hint is the longest line the panel prints (51 characters), and the buffer has room for it.
         // A longer line is cut at the buffer.
+#if CONFIG_IDF_TARGET_ESP32P4
+        p.add(wifi_setup != nullptr ? "Tap Wi-Fi setup, or type recover on serial" : "Type recover on serial", 3);
+#else
         p.add("Hold BOOT 5 s and let go, or type recover on serial", 3);
+#endif
     } else if (other_relay[0] != '\0') {
         p.add("Another Relay found,", 4);
         p.add("not this panel's", 4);
         p.add("Looking for", 3);
         p.add(other_relay, 4);
+#if CONFIG_IDF_TARGET_ESP32P4
+        p.add(wifi_setup != nullptr ? "Tap Wi-Fi setup to set its address" : "Type recover on serial", 3);
+#else
         p.add("Hold BOOT 5 s and let go to set its address", 3);
+#endif
     }
 
     if (p.count > 0) {
-        if (screen_show_lines(p.lines, p.count, qr) != ESP_OK) {
+        if (screen_show_lines(p.lines, p.count, qr, wifi_setup) != ESP_OK) {
             ESP_LOGE(TAG, "panel: the screen did not reach the panel");
         }
     } else {
@@ -1099,12 +1130,25 @@ esp_err_t provision_open_setup(bool recovery)
         sta_cfg = sta_from_settings(stored);
         sta = &sta_cfg;
     }
-    ESP_RETURN_ON_ERROR(net_radio_start(&ap, sta), TAG, "setup network");
+    // A setup that does not open leaves the panel joining its stored network again, not off the air with retries off.
+    const auto back_to_station = [sta]() {
+        net_set_reconnect(true);
+        if (sta != nullptr && net_radio_start(nullptr, sta) != ESP_OK) {
+            ESP_LOGE(TAG, "setup: the stored network could not be started again");
+        }
+    };
+    const esp_err_t radio = net_radio_start(&ap, sta);
+    if (radio != ESP_OK) {
+        ESP_LOGE(TAG, "setup: the setup network did not start (%s)", esp_err_to_name(radio));
+        back_to_station();
+        return radio;
+    }
 
 #if !CONFIG_RELAY_QEMU
     const esp_err_t http = start_http();
     if (http != ESP_OK) {
         ESP_LOGE(TAG, "setup: the setup page did not start (%s)", esp_err_to_name(http));
+        back_to_station();
         return http;
     }
 #else

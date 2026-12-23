@@ -27,6 +27,53 @@ inline void headset_gain(int16_t *pcm, size_t n, int percent)
     }
 }
 
+// What the screen says after a search: `result` is what the radio returned (negative: it could not search),
+// `found` how many headsets are listed.
+inline const char *headset_search_note(int result, int found)
+{
+    return result < 0 ? "The search did not work. Try again." : found != 0 ? "" : "Nothing found. Put the headset in pairing mode.";
+}
+
+// Whether a radio that reports `radio_build` is offered the image with `image_build` that this firmware carries.
+inline bool headset_radio_outdated(uint32_t radio_build, uint32_t image_build)
+{
+    return radio_build < image_build;
+}
+
+// Starting the headset's sound takes seconds when it will not, so it is not tried again for a while.
+class headset_stream_gate {
+public:
+    static constexpr int64_t kRetryMs = 10000;
+
+    // Whether sound can be handed to the headset now. `streaming` is what the radio says; `start` asks it to begin.
+    template <class Start> bool ready(bool streaming, int64_t now_ms, Start start)
+    {
+        if (streaming) {
+            return true;
+        }
+        if (now_ms < retry_ms_) {
+            return false;
+        }
+        if (start()) {
+            return true;
+        }
+        retry_ms_ = now_ms + kRetryMs;
+        return false;
+    }
+
+private:
+    int64_t retry_ms_ = 0;
+};
+
+// Saves what is marked as changed and keeps the mark when the write fails, so it is tried again. `take` copies
+// what is to be written and clears the mark; false when there is nothing.
+template <class Take, class Write, class Mark> inline void headset_flush(Take take, Write write, Mark mark)
+{
+    if (take() && !write()) {
+        mark();
+    }
+}
+
 // 64 kHz to 24 kHz: three samples out for every eight in, through a windowed-sinc low pass at 11 kHz.
 class headset_resampler {
 public:

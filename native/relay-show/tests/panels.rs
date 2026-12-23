@@ -15,14 +15,19 @@ use sha2::{Digest, Sha256};
 struct MemCfg {
     stored: Mutex<Value>,
     config: Mutex<Value>,
+    refuse: std::sync::atomic::AtomicBool,
 }
 
 impl Cfg for MemCfg {
     fn panels(&self) -> Value {
         self.stored.lock().unwrap().clone()
     }
-    fn save_panels(&self, stored: &Value) {
-        *self.stored.lock().unwrap() = stored.clone();
+    fn save_panels(&self, stored: &Value) -> bool {
+        let refused = self.refuse.load(std::sync::atomic::Ordering::Relaxed);
+        if !refused {
+            *self.stored.lock().unwrap() = stored.clone();
+        }
+        !refused
     }
     fn config(&self) -> Value {
         self.config.lock().unwrap().clone()
@@ -200,9 +205,48 @@ fn admin_control_and_feed_revisions() {
     assert_eq!(r.cfg.panels()[pid(1)]["name"], "Lobby", "clearing keeps the name");
 
     // forget
-    assert!(r.reg.forget(&pid(1)));
+    assert!(r.reg.forget(&pid(1)).is_ok());
     assert!(r.cfg.panels().get(pid(1)).is_none());
-    assert!(!r.reg.forget(&pid(1)));
+    assert_eq!(r.reg.forget(&pid(1)), Err(PanelError::Unknown));
+}
+
+#[test]
+fn a_save_that_fails_is_refused_and_a_forgotten_panels_rotation_still_counts_on() {
+    let r = rig();
+    r.reg.checkin(&with(body(1), "rotation_rev", json!(1)), "p").unwrap();
+    let turn = || r.reg.update(&pid(1), &Update { rotation: Some(json!(90)), ..Update::default() });
+    let mut s = r.reg.subscribe(&pid(1));
+    drain(&mut s);
+    r.cfg.refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(turn(), Err(PanelError::NotSaved));
+    assert!(drain(&mut s).is_empty(), "nothing is pushed that was not saved");
+    r.cfg.refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+    turn().unwrap();
+    assert_eq!(drain(&mut s)[0]["rev"], 2);
+}
+
+#[test]
+fn a_tags_feeds_are_sent_again_until_the_panel_has_them_even_after_a_restart() {
+    let r = rig();
+    r.reg.set_lyrics_offered(Box::new(|| true));
+    let spanish = json!([{"stream": "translation", "lang": "SPANISH"}]);
+    r.reg.checkin(&with(body(1), "feeds", spanish.clone()), "p").unwrap();
+    let mut s = r.reg.subscribe(&pid(1));
+    r.reg.show_lyrics().unwrap();
+    let rev = drain(&mut s)[0]["rev"].as_i64().unwrap();
+    let lyrics = with(with(body(1), "feeds", json!([{"stream": "lyrics"}])), "feed_rev", json!(rev));
+    r.reg.checkin(&lyrics, "p").unwrap();
+    drop(s);
+    // The connection is gone, and Relay restarts, before the captions come back.
+    r.reg.show_captions();
+    let fw = Arc::new(firmware::Store::new(&r.dir));
+    let again = Registry::new(Arc::clone(&r.cfg) as _, fw, Arc::clone(&r.clock) as _);
+    let back = again.checkin(&lyrics, "p").unwrap();
+    assert_eq!(back["set_feed"]["feeds"], spanish);
+    let took = back["set_feed"]["rev"].clone();
+    let done = again.checkin(&with(with(body(1), "feeds", spanish), "feed_rev", took), "p").unwrap();
+    assert!(done.get("set_feed").is_none());
+    assert!(r.cfg.panels().get(pid(1)).is_none(), "nothing is left behind");
 }
 
 #[test]

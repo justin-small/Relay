@@ -1409,6 +1409,129 @@ static int test_bonds_remember_several_devices(void)
     return 0;
 }
 
+/* A pair of engines for the cases that go wrong. `legacy` is a peer from before Bluetooth 2.1; `refuse` is an opcode
+ * of the master's that the peer answers with LMP_not_accepted in place of handling it. */
+struct LmpPair {
+    LmpTestHarness h;
+    bool           legacy = false;
+    uint8_t        refuse = 0u;
+
+    explicit LmpPair(const char *peer_pin)
+    {
+        static const uint8_t master_bd[6] = {0x36, 0x10, 0xAA, 0xBB, 0xCC, 0xDD};
+        static const uint8_t slave_bd[6]  = {0x99, 0x88, 0x77, 0x66, 0x55, 0x44};
+        btc_lmp_ops_t m_ops = { &h, harness_send_master, harness_start_enc_master, harness_rand,
+                                harness_on_name, harness_on_lk, harness_on_done, harness_on_slots, nullptr };
+        btc_lmp_ops_t s_ops = { &h, harness_send_slave, nullptr, harness_rand, nullptr, nullptr, nullptr, nullptr,
+                                nullptr };
+        btc_lmp_init(&h.master, &m_ops, master_bd, "Tab5 Classic", "0000");
+        btc_lmp_init(&h.slave, &s_ops, slave_bd, "Old speaker", peer_pin);
+        h.slave.is_slave_sim = true;
+    }
+
+    void connect()
+    {
+        h.wire.clear();
+        h.master_done = h.master_ok = h.lk_saved = false;
+        h.master_err = 0u;
+        btc_lmp_start(&h.slave, h.master.local_bdaddr, BTC_LMP_GOAL_CONNECT);
+        btc_lmp_start(&h.master, h.slave.local_bdaddr, BTC_LMP_GOAL_CONNECT);
+        for (int quiet = 0, guard = 0; !h.master_done && quiet < 16 && guard < 2000; guard++) {
+            if (h.wire.empty()) {
+                quiet++;
+                btc_lmp_on_tick(&h.master);
+                btc_lmp_on_tick(&h.slave);
+                continue;
+            }
+            quiet = 0;
+            LmpPkt pkt = std::move(h.wire.front());
+            h.wire.pop_front();
+            const uint8_t op = (uint8_t)(pkt.bytes[0] >> 1);
+            if (pkt.from_master && refuse != 0u && op == refuse) {
+                uint8_t no[3] = { (uint8_t)((4u << 1) | (pkt.bytes[0] & 1u)), op, 0x25u };
+                h.wire.push_back({false, std::vector<uint8_t>(no, no + 3)});
+            } else if (pkt.from_master) {
+                btc_lmp_on_pdu(&h.slave, pkt.bytes.data(), (uint8_t)pkt.bytes.size());
+            } else {
+                if (legacy && op == 40u && pkt.bytes.size() >= 9u) {
+                    pkt.bytes[7] = pkt.bytes[8] = 0x00u; /* no SSP, no extended features */
+                }
+                if (pkt.bytes.size() >= 2 && op == 3u && pkt.bytes[1] == 17u) {
+                    btc_lmp_on_encryption_state(&h.master, 0x00u, true);
+                }
+                btc_lmp_on_pdu(&h.master, pkt.bytes.data(), (uint8_t)pkt.bytes.size());
+            }
+        }
+    }
+};
+
+static int test_lmp_refusals_end_the_setup(void)
+{
+    /* Encryption mode, key size, public key header, pairing number, pairing check. */
+    for (const uint8_t op : {(uint8_t)15u, (uint8_t)16u, (uint8_t)61u, (uint8_t)64u, (uint8_t)65u}) {
+        LmpPair p("0000");
+        p.refuse = op;
+        p.connect();
+        CHECK(p.h.master_done && !p.h.master_ok && p.h.master_err == 0x25u, "a refused step ends the setup at once");
+    }
+    return 0;
+}
+
+static int test_lmp_tries_the_other_pin_and_saves_only_a_proven_key(void)
+{
+    LmpPair old_headset("1234");
+    old_headset.legacy = true;
+    old_headset.connect();
+    CHECK(old_headset.h.master_done && old_headset.h.master_ok && old_headset.h.lk_saved, "PIN 1234 pairs");
+    CHECK(std::memcmp(old_headset.h.saved_lk, old_headset.h.slave.link_key, 16) == 0, "the saved key is the good one");
+
+    btc_lmp_clear_link_key(&old_headset.h.master);
+    btc_lmp_clear_link_key(&old_headset.h.slave);
+    std::strcpy(old_headset.h.slave.pin_code, "0000");
+    old_headset.connect();
+    CHECK(old_headset.h.master_ok && std::strcmp(old_headset.h.master.pin_code, "0000") == 0,
+          "the next headset is offered 0000 again");
+
+    LmpPair neither("9999");
+    neither.legacy = true;
+    neither.connect();
+    CHECK(neither.h.master_done && !neither.h.master_ok && !neither.h.lk_saved, "a wrong PIN saves no key");
+    return 0;
+}
+
+static int test_lmp_a_connection_nobody_asked_for_never_pairs(void)
+{
+    LmpPair p("0000");
+    p.connect();
+    CHECK(p.h.master_ok && p.h.lk_saved, "paired when asked");
+    uint8_t kept[16];
+    std::memcpy(kept, p.h.master.link_key, 16);
+
+    btc_lmp_allow_pairing(&p.h.master, false);
+    btc_lmp_clear_link_key(&p.h.slave);
+    p.connect();
+    CHECK(p.h.master_done && !p.h.master_ok && p.h.master_err == 0x06u, "a peer without the key is not paired again");
+    CHECK(!p.h.lk_saved && p.h.master.has_link_key && std::memcmp(kept, p.h.master.link_key, 16) == 0,
+          "and the saved key stays");
+    return 0;
+}
+
+static int test_lmp_detach_is_sent_and_heard(void)
+{
+    LmpPair p("0000");
+    p.connect();
+    p.h.wire.clear();
+    btc_lmp_detach(&p.h.master, 0x13u);
+    CHECK(p.h.wire.size() == 1u && (p.h.wire.front().bytes[0] >> 1) == 7u && p.h.wire.front().bytes[1] == 0x13u,
+          "one LMP_detach with its reason");
+
+    static int heard = 0;
+    p.h.slave.ops.on_detach = [](void *, uint8_t reason) { heard = reason; };
+    btc_lmp_on_pdu(&p.h.slave, p.h.wire.front().bytes.data(), 2u);
+    CHECK(heard == 0x13, "a received LMP_detach is passed on");
+    return 0;
+}
+
 int main(void)
 {
     std::printf("=== p4_bt_classic host tests ===\n");
@@ -1426,6 +1549,10 @@ int main(void)
     if (test_upper_refused_audio_channel_is_asked_for_again() != 0) return 1;
     if (test_sdp_server_answers_within_the_limits_of_the_request() != 0) return 1;
     if (test_bonds_remember_several_devices() != 0) return 1;
+    if (test_lmp_refusals_end_the_setup() != 0) return 1;
+    if (test_lmp_tries_the_other_pin_and_saves_only_a_proven_key() != 0) return 1;
+    if (test_lmp_a_connection_nobody_asked_for_never_pairs() != 0) return 1;
+    if (test_lmp_detach_is_sent_and_heard() != 0) return 1;
     std::printf("ALL PASS\n");
     return 0;
 }

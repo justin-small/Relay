@@ -738,3 +738,19 @@ async fn the_missing_language_and_key_warnings_follow_what_is_changed_while_runn
     r.cap.stop().await;
     assert_eq!(r.cap.last_error(), None, "nothing is running to warn about");
 }
+
+#[test]
+fn a_target_set_too_large_for_a_panel_gives_up_entries_until_it_fits() {
+    use relay_captions::engine::{fit_targets, TARGETS_BYTES_MAX};
+    let name = "é".repeat(300);
+    let list = |n: usize| Value::Array((0..n).map(|i| json!({"page": i, "name": name})).collect());
+    // Everything the server offers at once, each list full and every name long.
+    let mut out = json!({"source": {"lang": "ENGLISH"}, "live": [], "button_pages": list(8), "tally": list(12), "signage": list(8),
+        "video": list(8), "desks": list(4), "talk": list(8), "service": list(12), "pills": list(4)});
+    assert!(fit_targets(&mut out) > 0);
+    assert!(serde_json::to_string(&out).unwrap().len() <= TARGETS_BYTES_MAX);
+    assert_eq!(out["desks"].as_array().unwrap().len(), 4, "the lists that give way are the long ones");
+    let mut small = json!({"button_pages": [{"page": "a", "name": "Lights"}]});
+    assert_eq!(fit_targets(&mut small), 0);
+    assert_eq!(small["button_pages"].as_array().unwrap().len(), 1);
+}

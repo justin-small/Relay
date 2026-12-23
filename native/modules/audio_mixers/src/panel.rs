@@ -16,6 +16,7 @@ use relay_core::caps::{self, RundownNow, RUNDOWN_NOW};
 use relay_core::routes::{RoutesCap, ROUTES};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
+use tokio::time::Instant;
 
 use crate::models::parse_strip;
 use crate::service::{Desk, Service};
@@ -162,7 +163,8 @@ pub fn follow(service: Arc<Service>, query: &BTreeMap<String, String>, permit: O
     tokio::spawn(async move {
         let _permit = permit;
         let mut last = None::<Value>;
-        let mut quiet = Duration::ZERO;
+        // Counted from the last thing sent: a desk's meters end the wait below many times a second.
+        let mut sent = Instant::now();
         loop {
             let view = if mics { micboard(&service).await } else { wall(&service, &desk, page) };
             if last.as_ref() != Some(&view) {
@@ -170,7 +172,7 @@ pub fn follow(service: Arc<Service>, query: &BTreeMap<String, String>, permit: O
                     return;
                 }
                 last = Some(view);
-                quiet = Duration::ZERO;
+                sent = Instant::now();
             }
             tokio::select! {
                 got = changed.changed() => {
@@ -178,12 +180,12 @@ pub fn follow(service: Arc<Service>, query: &BTreeMap<String, String>, permit: O
                     tokio::time::sleep(PACE).await;
                 }
                 // A new plan puts other people on the mics without the desk saying anything.
-                () = tokio::time::sleep(Duration::from_secs(5)) => quiet += Duration::from_secs(5),
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
                 () = tx.closed() => return,
                 () = shutdown.wait() => return,
             }
-            if quiet >= HEARTBEAT {
-                quiet = Duration::ZERO;
+            if sent.elapsed() >= HEARTBEAT {
+                sent = Instant::now();
                 if tx.send(Bytes::from_static(b": keepalive\n\n")).await.is_err() {
                     return;
                 }

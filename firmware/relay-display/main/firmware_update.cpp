@@ -34,6 +34,7 @@
 #include "lwip/sockets.h"
 #include "ota_format.h"
 #include "panel_link_format.h"
+#include "panel_lock.h"
 #include "settings.h"
 #include "update_format.h"
 
@@ -327,11 +328,13 @@ update_error download(const update_format::Order &order)
         } else {
             char buf[1024];
             const int64_t started = now_us();
+            int64_t heard = started;
             unsigned reported = 0;
             report(update_state::downloading, order.version, 0, update_error::none);
             while (k->failure == update_error::none && k->total < order.size) {
                 const ssize_t n = recv(fd, buf, sizeof buf, 0);
                 if (n > 0) {
+                    heard = now_us();
                     if (!http->feed(buf, static_cast<size_t>(n), on_body, k)) {
                         k->failure = update_error::download;
                         break;
@@ -349,7 +352,8 @@ update_error download(const update_format::Order &order)
                     continue;
                 }
                 if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                    if (now_us() - started > update_format::kMaxDownloadSeconds * kSecondUs) {
+                    if (update_format::download_stalled(static_cast<uint32_t>((now_us() - started) / kSecondUs),
+                                                        static_cast<uint32_t>((now_us() - heard) / kSecondUs))) {
                         k->failure = update_error::download;
                         break;
                     }
@@ -488,7 +492,7 @@ void tick()
         part = s_.staged_part;
         std::strcpy(version, s_.staged_version);
     }
-    if (update_format::may_restart(staged, operator_now, update_format::quiet_moment(since))) {
+    if (update_format::may_restart(staged, operator_now, update_format::quiet_moment(since, panel_lock_idle_s()))) {
         install_and_restart(part, version);
         return;
     }

@@ -137,6 +137,10 @@ bool bt_classic_has_mic(void);
 
 /* Probes/returns whether the ESP32-C6 coprocessor runs Soft-BR firmware (>= 1.5.0). */
 bool bt_classic_c6_supported(void);
+/* The radio firmware's own build number (br_proto.h's BR_RADIO_BUILD), 0 for one that has none. */
+uint32_t bt_classic_radio_build(void);
+/* With no link up: asks the radio whether it is still there, and starts its controller again if it restarted. */
+void bt_classic_check_radio(void);
 
 /* Runs GIAC Inquiry for `duration_ms` (e.g. 5120..7680 ms).
  * If `resolve_names` is true, briefly pages discovered Audio Sink devices to fetch `LMP_name_req`.

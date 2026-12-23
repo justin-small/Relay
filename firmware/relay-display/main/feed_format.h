@@ -30,6 +30,14 @@ constexpr size_t kFeedLangBytes = sizeof(relay_settings_t::feed_lang);
 // The 10.1" panel offers desk pages, button pages, cameras and screens as well, which is past 24 in an ordinary room;
 // what does not fit is dropped from the end, the Alert buttons first.
 constexpr int kFeedOptionsMax = kFeedPanes > 2 ? 64 : 24;
+
+// A save of the choice that failed is tried again, this long after it.
+constexpr uint32_t kFeedSaveRetryMs = 5000;
+
+inline bool feed_save_due(bool dirty, bool failed, uint32_t ms_since_failure)
+{
+    return dirty && (!failed || ms_since_failure >= kFeedSaveRetryMs);
+}
 constexpr size_t kFeedLabelBytes = 32;
 
 // ---------------------------------------------------------------------------

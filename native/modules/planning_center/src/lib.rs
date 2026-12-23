@@ -305,6 +305,11 @@ impl Module for PlanningCenter {
             host.provide(MANIFEST.id, relay_core::caps::PLAN_BUILDING_TIMES, Arc::new(relay_core::caps::PlanBuildingTimesCap(Box::new(move |building, from, to| building_times(&follower, building, from, to)))));
             let follower = Arc::clone(&p.ctx.follower);
             host.provide(MANIFEST.id, relay_core::caps::PLAN_ANSWERED, Arc::new(relay_core::caps::PlanAnsweredCap(Box::new(move || follower.answered()))));
+            let follower = Arc::clone(&p.ctx.follower);
+            host.provide(MANIFEST.id, relay_core::caps::PLAN_LIVE, Arc::new(relay_core::caps::PlanLiveCap(Box::new(move || {
+                let now = crate::follower::now();
+                follower.tracks().iter().any(|t| crate::plan::running(t.live.as_ref(), now))
+            }))));
             // The time left of what is LIVE, for the panels' speaker timer (#222).
             let follower = Arc::clone(&p.ctx.follower);
             host.provide(MANIFEST.id, PLAN_ITEM_LEFT, Arc::new(PlanItemLeftCap(Box::new(move |st: &str| item_left(&follower, st)))));

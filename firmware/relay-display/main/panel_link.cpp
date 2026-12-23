@@ -97,6 +97,9 @@ void restart(const char *why)
     if (s_.restarting.exchange(true)) {
         return;
     }
+    // Only Relay asks for this, so Relay was reached: a new image on approval is confirmed first, or the restart
+    // would roll it back.
+    firmware_update_reached_relay();
     ESP_LOGW(TAG, "panel_link: restarting: %s", why);
     vTaskDelay(pdMS_TO_TICKS(500));
     esp_restart();
@@ -225,6 +228,11 @@ bool checkin(const char *url)
             const panel_reply r = panel_parse_reply(s_reply, reply.len);
             ok = r.ok;
             if (ok) {
+                // A 200 that parsed is the proof a new image needs, taken before anything below can restart the panel.
+                firmware_update_reached_relay();
+                if (r.busy) {
+                    firmware_update_note_line();
+                }
                 if (strcmp(r.name, s_.name) != 0) {
                     snprintf(s_.name, sizeof s_.name, "%s", r.name);
                     ESP_LOGI(TAG, "panel_link: Relay calls this panel \"%s\"", s_.name);
@@ -241,10 +249,8 @@ bool checkin(const char *url)
                 if (r.has_policy) {
                     panel_lock_set(r.policy, "check-in");
                 }
-                // The reply is Relay's current word on an update: no `update` is the ask withdrawn. A 200 that
-                // parsed is also the proof a new image needs.
+                // The reply is Relay's current word on an update: no `update` is the ask withdrawn.
                 firmware_update_offer(r.update);
-                firmware_update_reached_relay();
             }
         } else if (http->status() != 0) {
             ESP_LOGW(TAG, "panel_link: Relay answered the check-in with %d", http->status());

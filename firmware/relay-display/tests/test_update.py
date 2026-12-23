@@ -5,10 +5,10 @@ emulator's host, a port per boot), so the address survives the restarts an updat
 panel and at Relay's admin page could each see: the serial log the firmware writes, and the reports and requests the
 fake Relay answered.
 
-* **a good image installs.** Relay asks for 0.2.0 with `now`; the panel downloads it, checks the checksum and the
+* **a good image installs.** Relay asks for 0.3.0 with `now`; the panel downloads it, checks the checksum and the
   signature, restarts into it, the new image checks in with Relay and is confirmed, and Relay hears `installed`.
 * **a bad signature is refused.** The same image signed with a key the panel does not hold is whole, correctly
-  checksummed and validly signed, and refused by `esp_ota_end` on the panel. The panel keeps running 0.1.0, tells
+  checksummed and validly signed, and refused by `esp_ota_end` on the panel. The panel keeps running 0.2.0, tells
   Relay `failed` with `signature`, and never restarts. (Relay checks only that the image is a panel's and is
   signed at all; this is the check that keeps a stranger's image off a panel.)
 * **an image that never checks in rolls back.** The new image boots and cannot reach Relay (the fake answers its
@@ -41,7 +41,7 @@ from qemu import Board
 from seeds import UPDATE_PANEL_ID as PANEL_ID
 from seeds import UPDATE_PORTS
 
-UPDATE_VERSION = "0.2.0"
+UPDATE_VERSION = "0.3.0"
 UPDATE_DIR = PROJECT / "build-qemu-update"
 GOOD = UPDATE_DIR / "relay-display-app.bin"
 WRONG_KEY = UPDATE_DIR / "relay-display-app-wrongkey.bin"
@@ -165,7 +165,7 @@ def rolled_back(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Run]:
         wait(board, r"update: " + re.escape(UPDATE_VERSION) + r" is on approval", BOOT_TIMEOUT)
         wait(board, rf"update: not confirmed within {CONFIRM_SECONDS} s", CONFIRM_SECONDS + BOOT_TIMEOUT)
         deadline = time.monotonic() + BOOT_TIMEOUT
-        while boots_of(board, "0.1.0") < 2:
+        while boots_of(board, "0.2.0") < 2:
             assert time.monotonic() < deadline, "the old image never booted again"
             time.sleep(0.25)
         wait(board, r"update: the bootloader took " + re.escape(UPDATE_VERSION) + r" back", BOOT_TIMEOUT)
@@ -216,21 +216,21 @@ class TestABadSignatureIsRefusedOnThePanel:
     def test_the_panel_never_restarts_into_it(self, refused: Run) -> None:
         assert "update: restarting into" not in refused.transcript
         assert boots_of(refused.board, UPDATE_VERSION) == 0
-        assert boots_of(refused.board, "0.1.0") == 1
+        assert boots_of(refused.board, "0.2.0") == 1
         assert not any(c["version"] == UPDATE_VERSION for c in refused.relay.checkins)
 
 
 class TestAnImageThatNeverChecksInRollsBack:
     def test_the_bootloader_takes_the_unconfirmed_image_back(self, rolled_back: Run) -> None:
         assert f"update: not confirmed within {CONFIRM_SECONDS} s" in rolled_back.transcript
-        assert boots_of(rolled_back.board, "0.1.0") >= 2
+        assert boots_of(rolled_back.board, "0.2.0") >= 2
         assert f"update: the bootloader took {UPDATE_VERSION} back" in rolled_back.transcript
 
     def test_relay_hears_the_rollback_from_the_old_version(self, rolled_back: Run) -> None:
         reports = [r for r in rolled_back.relay.update_reports if r["state"] == "rolled_back"]
         assert reports and reports[0]["version"] == UPDATE_VERSION
         # The old version checks in again, so it is the one running.
-        assert rolled_back.relay.checkins[-1]["version"] == "0.1.0"
+        assert rolled_back.relay.checkins[-1]["version"] == "0.2.0"
 
     def test_the_refused_version_is_not_fetched_again(self, rolled_back: Run) -> None:
         assert rolled_back.again == 0  # type: ignore[attr-defined]
