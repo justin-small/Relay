@@ -2556,6 +2556,30 @@ void check_alerts()
     f.ends_in_s = 60;
     CHECK(!alert_flash_expired(f, 64999) && alert_flash_expired(f, 65000));
 
+    // Two alerts on: the newer shows, and ending it brings the older back.
+    alert_stack<alert_flash, 2> live;
+    alert_flash first = f;
+    alert_flash second = f;
+    snprintf(first.id, sizeof first.id, "aaaaaaaaaaaaaaaa");
+    snprintf(second.id, sizeof second.id, "bbbbbbbbbbbbbbbb");
+    live.put(first, 0);
+    live.put(second, 10000);
+    live.put(first, 1000);  // said again by a reconnect: it stays under the newer one
+    CHECK(live.count == 2 && strcmp(live.items[1].id, second.id) == 0);
+    CHECK(live.remove(second.id) && live.count == 1 && strcmp(live.items[0].id, first.id) == 0 && !live.remove(second.id));
+    live.put(second, 10000);
+    CHECK(live.prune(66000, alert_flash_expired) && live.count == 1 && strcmp(live.items[0].id, second.id) == 0);
+
+    // Taps wait their turn instead of overwriting each other, and a failed acknowledgement is tried again.
+    alert_queue q;
+    q.push(first.id);
+    q.push(second.id);
+    q.push(first.id);
+    char next[kAlertFlashIdBytes];
+    CHECK(q.count == 2 && q.pop(next) && strcmp(next, first.id) == 0 && q.pop(next) && strcmp(next, second.id) == 0 &&
+          !q.pop(next));
+    CHECK(alert_ack_retry(0) && alert_ack_retry(503) && !alert_ack_retry(200) && !alert_ack_retry(404));
+
     // The requests.
     const char *pid = "0123456789abcdef0123456789abcdef";
     char req[512];

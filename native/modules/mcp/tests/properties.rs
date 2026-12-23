@@ -57,3 +57,18 @@ fn only_a_plain_yes_is_a_yes() {
         assert!(!protocol::accepted(&no), "{no}");
     }
 }
+
+#[test]
+fn a_long_turn_is_shortened_to_what_may_be_sent() {
+    use relay_module_mcp::history::{fitted, BYTES_MAX};
+    let answer = "x".repeat(24 * 1024);
+    let mut messages = vec![serde_json::json!({"role": "user", "content": "read everything"})];
+    for i in 0..64 {
+        messages.push(serde_json::json!({"role": "tool", "tool_call_id": i.to_string(), "content": answer}));
+    }
+    let sent = fitted(&messages);
+    let size: usize = sent.iter().map(|m| m.to_string().len()).sum();
+    assert_eq!(sent.len(), messages.len(), "every call keeps an answer");
+    assert!(size <= BYTES_MAX, "{size}");
+    assert_eq!(sent.last(), messages.last(), "the newest answer is whole");
+}

@@ -14,7 +14,11 @@
     return data;
   }
 
+  let dirty = false;      // a test sends by what is saved
+
   function fill(cfg) {
+    dirty = false;
+    showError(cfg.last_error);
     $('aeHookOn').checked = !!cfg.webhook.enabled;
     $('aeHookUrl').value = cfg.webhook.url || '';
     $('aeOscOn').checked = !!cfg.osc.enabled;
@@ -30,6 +34,7 @@
   }
 
   async function refresh() {
+    if (dirty) return;
     try { fill(await api('/api/admin/alert-events')); } catch (e) { /* the page keeps what it had */ }
   }
 
@@ -48,12 +53,14 @@
   });
   $('aeTest').addEventListener('click', async function () {
     showError(''); $('aeMsg').textContent = '';
+    if (dirty) { showError('Save first.'); return; }
     try {
       const r = await send('/api/admin/alert-events/test');
       if (r.ok) $('aeMsg').textContent = r.detail; else showError(r.detail);
     } catch (e) { showError(e.message); }
   });
 
+  $('page-alertevents').addEventListener('input', function () { dirty = true; });
   document.addEventListener('relay:config', refresh);
   refresh();
 })();

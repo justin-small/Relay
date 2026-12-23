@@ -138,7 +138,10 @@
     }));
   }
 
+  let editing = null;   // the id of the pipeline in the editor, so a rename replaces it and a new name never overwrites one
+
   function edit(pipeline) {
+    editing = pipeline ? pipeline.id : null;
     $('ccName').value = pipeline ? pipeline.name : '';
     $('ccAbout').value = pipeline ? pipeline.description : '';
     steps = pipeline ? JSON.parse(JSON.stringify(pipeline.steps)) : [];
@@ -221,7 +224,7 @@
     const kept = steps.filter(function (s) { return s.command; });
     if (!name || !kept.length) { showError('Give the pipeline a name and at least one step.'); return; }
     try {
-      await savePipelines(state.pipelines.filter(function (p) { return p.name !== name; })
+      await savePipelines(state.pipelines.filter(function (p) { return p.id !== editing; })
         .concat([{ name: name, description: $('ccAbout').value, steps: kept }]));
       edit(null);
     } catch (e) { showError(e.message); }

@@ -128,7 +128,7 @@ impl Module for AlertEvents {
 
     fn start(&self, host: Host, _settings: Value) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
-            commands::offer(&host, MANIFEST.id, "alert_events.status", Command::get("Alert events", "Where alerts are also sent, and whether it got there.", "alert_events.view", "/api/admin/alert-events/state"));
+            commands::offer(&host, MANIFEST.id, "alert_events.status", Command::get("Alert events", "Where alerts are also sent, and whether it got there.", "alert_events.view", "/api/admin/alert-events"));
             if let Some(c) = self.ctx.get() {
                 c.service.start();
             }
@@ -151,8 +151,7 @@ impl Module for AlertEvents {
     fn test(&self) -> BoxFuture<'_, Value> {
         Box::pin(async move {
             let Some(c) = self.ctx.get() else { return json!({"ok": false, "detail": "Not running."}) };
-            let errors = c.service.deliver(&c.service.settings(), &events::test_event()).await;
-            json!({"ok": errors.is_empty(), "detail": errors.first().copied().unwrap_or("A test event was sent.")})
+            c.service.test().await
         })
     }
 

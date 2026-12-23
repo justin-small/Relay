@@ -11,7 +11,7 @@
       <div class="field">
         <label for="aeHookUrl">Address</label>
         <input id="aeHookUrl" placeholder="https://…" autocomplete="off" spellcheck="false" maxlength="500">
-        <div class="note">Relay POSTs a JSON body: <span class="mono">event</span> (<span class="mono">alert.sent</span>,
+        <div class="note">Each event is sent once and not tried again. Relay POSTs a JSON body: <span class="mono">event</span> (<span class="mono">alert.sent</span>,
           <span class="mono">alert.acknowledged</span>, <span class="mono">alert.ended</span> or
           <span class="mono">message.sent</span>), <span class="mono">button</span>, <span class="mono">from</span>,
           <span class="mono">level</span>, <span class="mono">targets</span>, and on an acknowledge

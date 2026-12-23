@@ -245,14 +245,24 @@ fn ask_client(ctx: Ctx, parts: Parts, session: Session, id: Value, tool: Tool, a
     ([(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
+/// Takes the question off the page however the wait ends, a client that gives up included.
+struct Asked<'a>(&'a Inner, u64);
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        self.0.approvals.drop_one(self.1);
+    }
+}
+
 /// Wait for a yes on the Command Center page.
-async fn ask_page(ctx: &Inner, parts: &Parts, client: &str, tool: &Tool, args: &Map<String, Value>, who: &Caller) -> Ran {
+async fn ask_page(ctx: &Ctx, parts: &Parts, client: &str, tool: &Tool, args: &Map<String, Value>, who: &Caller) -> Ran {
     let words = tools::words(tool, args);
     let Some((id, heard)) = ctx.approvals.ask(who, client, words.clone(), tool.needs.clone()) else {
         return Ran::not("Not run: too many calls are already waiting for a yes.");
     };
+    let asked = Asked(ctx, id);
     let said = tokio::time::timeout(APPROVAL_WAIT, heard).await;
-    ctx.approvals.drop_one(id);
+    drop(asked);
     let why = match said {
         Ok(Ok(true)) => {
             return match tools::find(&ctx.host, &ctx.settings(), who, &tool.name) {
@@ -267,10 +277,15 @@ async fn ask_page(ctx: &Inner, parts: &Parts, client: &str, tool: &Tool, args: &
     Ran::not(why)
 }
 
-async fn run_and_record(ctx: &Inner, parts: &Parts, tool: &Tool, args: &Map<String, Value>, who: &Caller) -> Ran {
-    let ran = run::run(&ctx.host, tool, args, who).await;
-    run::audit(&ctx.host, parts, tool, args, &ran).await;
-    ran
+/// A task of its own: a client that goes away must not leave a run half done or unrecorded.
+async fn run_and_record(ctx: &Ctx, parts: &Parts, tool: &Tool, args: &Map<String, Value>, who: &Caller) -> Ran {
+    let (ctx, parts, tool, args, who) = (Arc::clone(ctx), parts.clone(), tool.clone(), args.clone(), who.clone());
+    let done = tokio::spawn(async move {
+        let ran = run::run(&ctx.host, &tool, &args, &who).await;
+        run::audit(&ctx.host, &parts, &tool, &args, &ran).await;
+        ran
+    });
+    done.await.unwrap_or_else(|_| Ran::not("That did not work."))
 }
 
 async fn call(ctx: &Ctx, parts: Parts, session: Option<Session>, id: Value, params: &Value, who: Caller) -> Response {
@@ -585,6 +600,11 @@ async fn save(ctx: Ctx, req: Request, key: &'static str, summary: &'static str) 
         .any(|s| s["command"].as_str().and_then(|c| commands::find(&ctx.host, c)).is_some_and(|c| c.risk == Risk::Blocked));
     if blocked {
         return error(StatusCode::BAD_REQUEST, "A step only a person may do cannot be part of a pipeline.");
+    }
+    if key == "pipelines" {
+        if let Some(why) = settings::refusal(&payload[key]) {
+            return error(StatusCode::BAD_REQUEST, &why);
+        }
     }
     let mut whole = ctx.settings();
     whole[key] = payload[key].clone();

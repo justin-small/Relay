@@ -14,7 +14,7 @@ use relay_core::commands;
 use relay_core::http::Request;
 use serde_json::{json, Map, Value};
 
-use crate::history::Conversation;
+use crate::history::{self, Conversation};
 use crate::routes::{Ctx, Inner};
 use crate::run::{self, Ran};
 use crate::tools::{self, Tool};
@@ -88,7 +88,7 @@ pub fn search(usable: &[Tool], words: &str) -> Vec<Value> {
 
 /// Ask the model once. The error is a fixed sentence: the provider's own words can hold what was sent.
 async fn ask(ctx: &Inner, route: &AiRoute, system: &Value, conversation: &Conversation, specs: &[Value]) -> Result<Value, &'static str> {
-    let messages: Vec<&Value> = std::iter::once(system).chain(&conversation.messages).collect();
+    let messages: Vec<Value> = std::iter::once(system.clone()).chain(history::fitted(&conversation.messages)).collect();
     let body = json!({"model": route.model, "messages": messages, "tools": specs}).to_string();
     let request = Request::new(Method::POST, &route.url, MODEL_TIMEOUT, REPLY_MAX)
         .map_err(|_| "The AI model's address is not one Relay can use.")?

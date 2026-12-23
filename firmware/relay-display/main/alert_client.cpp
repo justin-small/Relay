@@ -22,8 +22,8 @@ namespace {
 const char *TAG = "alerts";
 
 portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-char s_send[kAlertIdBytes] = {};      // a button tapped and not yet sent
-char s_ack[kAlertFlashIdBytes] = {};  // an alert tapped away and not yet acknowledged
+alert_queue s_send;  // buttons tapped and not yet sent
+alert_queue s_ack;   // alerts tapped away and not yet acknowledged
 alert_client_state s_state;
 TaskHandle_t s_task = nullptr;
 char s_id[33] = {};
@@ -89,13 +89,13 @@ void task(void *)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         for (;;) {
-            char send[kAlertIdBytes];
-            char ack[kAlertFlashIdBytes];
+            char send[kAlertFlashIdBytes] = {};
+            char ack[kAlertFlashIdBytes] = {};
             taskENTER_CRITICAL(&s_mux);
-            memcpy(send, s_send, sizeof send);
-            memcpy(ack, s_ack, sizeof ack);
-            s_send[0] = '\0';
-            s_ack[0] = '\0';
+            s_ack.pop(ack);
+            if (ack[0] == '\0') {
+                s_send.pop(send);  // the acknowledgements first: they stop someone's flashing screen
+            }
             taskEXIT_CRITICAL(&s_mux);
             if (send[0] == '\0' && ack[0] == '\0') {
                 break;
@@ -103,13 +103,24 @@ void task(void *)
             char host[sizeof(relay_settings_t::relay_addr)];
             uint16_t port = 0;
             const bool known = relay(host, sizeof host, &port);
-            // The acknowledgement first: it stops someone's flashing screen.
             if (ack[0] != '\0') {
                 const size_t n = known ? alert_ack_request(s_request, sizeof s_request, host, port, ack, s_id,
                                                            RELAY_FW_VERSION)
                                        : 0;
-                const int status = n > 0 ? post(n, host, port) : 0;
+                int status = 0;
+                for (int tried = 0; tried < kAlertAckTries; ++tried) {
+                    if (tried > 0) {
+                        vTaskDelay(pdMS_TO_TICKS(1000));
+                    }
+                    status = n > 0 ? post(n, host, port) : 0;
+                    if (!alert_ack_retry(status)) {
+                        break;
+                    }
+                }
                 ESP_LOGI(TAG, "alerts: acknowledged %s: %d", ack, status);
+                if (alert_ack_retry(status)) {
+                    set_result(alert_send_result::unreachable);
+                }
             }
             if (send[0] != '\0') {
                 const size_t n = known ? alert_send_request(s_request, sizeof s_request, host, port, send, s_id,
@@ -148,7 +159,7 @@ bool alert_client_send(const char *button)
         return false;
     }
     taskENTER_CRITICAL(&s_mux);
-    memcpy(s_send, button, kAlertIdBytes);
+    s_send.push(button);
     s_state.result = alert_send_result::sending;
     s_state.at_ms = now_ms();
     ++s_state.revision;
@@ -164,7 +175,7 @@ bool alert_client_ack(const char *alert_id)
         return false;
     }
     taskENTER_CRITICAL(&s_mux);
-    memcpy(s_ack, alert_id, kAlertFlashIdBytes);
+    s_ack.push(alert_id);
     taskEXIT_CRITICAL(&s_mux);
     xTaskNotifyGive(s_task);
     return true;

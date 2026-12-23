@@ -165,6 +165,33 @@ with Live(config={"modules": {"mcp": {"enabled": True}, "propresenter": {"enable
         stopping = owner.put(f"{API}/pipelines", json={"pipelines": [{"name": "Bad", "steps": [{"command": blocked[0].replace("-", ".", 1)}]}]})
         eq("a blocked step is refused", stopping.status_code, 400)
 
+    with section("a pipeline that cannot be kept is refused"):
+        step = {"steps": [{"command": "captions.status"}]}
+        for names in (["!!!"], ["Walk in", "walk  IN!"]):
+            refused = owner.put(f"{API}/pipelines", json={"pipelines": [{"name": n, **step} for n in names]})
+            eq(f"{names} answers 400", refused.status_code, 400)
+
+    with section("a client that gives up leaves no question"):
+        def give_up():
+            try:
+                mcp.client.post("/api/mcp", json=mcp.message("tools/call", {"name": "captions-stop", "arguments": {}}), headers=mcp.headers, timeout=2)
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=give_up)
+        thread.start()
+        check("it waits", wait_for(lambda: waiting(owner)))
+        thread.join()
+        check("the question goes with it", wait_for(lambda: not waiting(owner)), waiting(owner))
+
+    with section("a rehearsal only reads"):
+        changing = [n for n, t in mcp.tools().items() if not t["annotations"]["readOnlyHint"] and not t["annotations"]["destructiveHint"] and not t["inputSchema"].get("required")]
+        check("there is a safe command that changes something", changing)
+        eq("rehearsal on", owner.post("/api/admin/automation/rehearsal", json={"on": True}).status_code, 200)
+        failed, text = mcp.call(changing[0])
+        check("it is only described", not failed and text.startswith("Rehearsal: nothing was run."), (changing[0], text))
+        owner.post("/api/admin/automation/rehearsal", json={"on": False})
+
     with section("the audit log and no key for the model"):
         eq("a bad argument is refused", mcp.call("captions-status", {"nonsense": 1})[0], True)
         eq("a chat with no model is refused", owner.post(f"{API}/chat", json={"message": "purple monkey"}).status_code, 409)

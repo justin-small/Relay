@@ -79,6 +79,27 @@ fn pipeline(v: &Value) -> Option<Value> {
     (!id.is_empty() && !steps.is_empty()).then(|| json!({"id": id, "name": name, "description": clip(&v["description"], ABOUT_MAX), "steps": steps}))
 }
 
+/// Why one of these pipelines would not be kept as sent: cleaning drops it, and the page would think it was saved.
+pub fn refusal(list: &Value) -> Option<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for p in list.as_array().into_iter().flatten() {
+        let name = clip(&p["name"], NAME_MAX);
+        let Some(kept) = pipeline(p) else {
+            return Some(if slug(&name).is_empty() {
+                "A pipeline's name needs a letter or a number (a to z, 0 to 9).".to_owned()
+            } else {
+                format!("The pipeline {name} has no step that can run.")
+            });
+        };
+        let id = kept["id"].as_str().unwrap_or("").to_owned();
+        if ids.contains(&id) {
+            return Some(format!("Two pipelines are too alike to tell apart: rename {name}."));
+        }
+        ids.push(id);
+    }
+    (ids.len() > PIPELINES_MAX).then(|| format!("At most {PIPELINES_MAX} pipelines."))
+}
+
 pub fn clean(raw: &Value) -> Value {
     let disabled: Vec<&str> = raw["disabled"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|i| is_id(i)).take(DISABLED_MAX).collect();
     let mut pipelines: Vec<Value> = Vec::new();

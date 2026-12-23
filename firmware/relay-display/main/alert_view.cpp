@@ -214,11 +214,11 @@ void draw_message(APane &p, uint32_t now_ms)
 // ---------------------------------------------------------------------------
 
 struct Flash {
-    // Left by the panel link, under `s_mux`.
-    bool want = false;
+    // Left by the panel link, under `s_mux`: every alert on for this panel, the newest shown.
+    alert_stack<alert_flash, kAlertButtonsMax> on;
     bool changed = false;
-    alert_flash alert;
     // The LVGL task's own.
+    alert_flash alert;  // the one shown
     bool shown = false;
     char shown_id[kAlertFlashIdBytes] = {};
     uint32_t started_ms = 0;
@@ -260,9 +260,8 @@ void on_flash_pressed(lv_event_t *)
     ESP_LOGI(TAG, "view: alert %s acknowledged at the screen", s_flash.shown_id);
     alert_client_ack(s_flash.shown_id);
     taskENTER_CRITICAL(&s_mux);
-    if (strcmp(s_flash.alert.id, s_flash.shown_id) == 0) {
-        s_flash.want = false;
-    }
+    s_flash.on.remove(s_flash.shown_id);
+    s_flash.changed = true;  // an older one still on shows next
     taskEXIT_CRITICAL(&s_mux);
     hide_flash();
 }
@@ -310,15 +309,21 @@ void on_flash_tick(lv_timer_t *)
 {
     const uint32_t now = lv_tick_get();
     tick_stage(now);
+    bool want = false;
+    uint32_t came_ms = 0;
     taskENTER_CRITICAL(&s_mux);
-    const bool changed = s_flash.changed;
-    const bool want = s_flash.want;
-    const alert_flash a = s_flash.alert;
+    // Relay has gone quiet on one past its auto-stop: it stops by itself.
+    const bool changed = s_flash.on.prune(now, alert_flash_expired) || s_flash.changed;
+    if (changed && s_flash.on.count > 0) {
+        want = true;
+        s_flash.alert = s_flash.on.items[s_flash.on.count - 1];
+        came_ms = s_flash.on.at_ms[s_flash.on.count - 1];
+    }
     s_flash.changed = false;
     taskEXIT_CRITICAL(&s_mux);
     if (changed) {
         if (want) {
-            show_flash(a, now);
+            show_flash(s_flash.alert, came_ms);
         } else if (s_flash.shown) {
             ESP_LOGI(TAG, "view: alert %s over", s_flash.shown_id);
             hide_flash();
@@ -328,20 +333,11 @@ void on_flash_tick(lv_timer_t *)
         return;
     }
     const uint32_t elapsed = now - s_flash.started_ms;
-    if (alert_flash_expired(a, elapsed)) {
-        // Relay has gone quiet: its auto-stop has passed, so this one stops by itself.
-        ESP_LOGW(TAG, "view: alert %s ran past its auto-stop with no word from Relay", s_flash.shown_id);
-        taskENTER_CRITICAL(&s_mux);
-        s_flash.want = false;
-        taskEXIT_CRITICAL(&s_mux);
-        hide_flash();
-        return;
-    }
     // Info stays the steady blue it was painted; attention and urgent flash.
     if (!alert_level_flashes(s_flash.level)) {
         return;
     }
-    const bool red = alert_flash_red(elapsed, a.hz);
+    const bool red = alert_flash_red(elapsed, s_flash.alert.hz);
     if (red != s_flash.red) {
         paint(red);
     }
@@ -353,10 +349,12 @@ void on_flash_tick(lv_timer_t *)
 
 // Two slots: the banner (a strip across the top) and the message (a card in the middle). Words are left by the panel
 // link under `s_mux`; the objects are the LVGL task's. Not clickable, so a tap goes through to the feed beneath.
+constexpr int kStageMax = 8;  // as many as Relay shows at once
+
 struct Stage {
-    bool want = false;
+    alert_stack<alert_message, kStageMax> on;
     bool changed = false;
-    alert_message msg;
+    alert_message msg;  // the one shown, the LVGL task's own
     bool shown = false;
     char shown_id[kAlertFlashIdBytes] = {};
     uint32_t started_ms = 0;
@@ -447,25 +445,23 @@ void tick_stage(uint32_t now)
 {
     for (int i = 0; i < 2; ++i) {
         Stage &st = s_stage[i];
+        bool want = false;
+        uint32_t came_ms = 0;
         taskENTER_CRITICAL(&s_mux);
-        const bool changed = st.changed;
-        const bool want = st.want;
-        const alert_message m = st.msg;
+        const bool changed = st.on.prune(now, alert_message_expired) || st.changed;
+        if (changed && st.on.count > 0) {
+            want = true;
+            st.msg = st.on.items[st.on.count - 1];
+            came_ms = st.on.at_ms[st.on.count - 1];
+        }
         st.changed = false;
         taskEXIT_CRITICAL(&s_mux);
         if (changed) {
             if (want) {
-                show_stage(st, i == 0, m, now);
+                show_stage(st, i == 0, st.msg, came_ms);
             } else if (st.shown) {
                 hide_stage(st);
             }
-        }
-        if (st.shown && alert_message_expired(m, now - st.started_ms)) {
-            ESP_LOGW(TAG, "view: message %s ran past its time with no word from Relay", st.shown_id);
-            taskENTER_CRITICAL(&s_mux);
-            st.want = false;
-            taskEXIT_CRITICAL(&s_mux);
-            hide_stage(st);
         }
         // Attention and urgent flash, once a second; info stays as painted.
         if (st.shown && alert_level_flashes(st.level)) {
@@ -564,8 +560,7 @@ void alert_view_start()
 void alert_view_flash(const alert_flash &alert)
 {
     taskENTER_CRITICAL(&s_mux);
-    s_flash.alert = alert;
-    s_flash.want = true;
+    s_flash.on.put(alert, lv_tick_get());
     s_flash.changed = true;
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -573,8 +568,7 @@ void alert_view_flash(const alert_flash &alert)
 void alert_view_flash_end(const char *id)
 {
     taskENTER_CRITICAL(&s_mux);
-    if (id != nullptr && strcmp(s_flash.alert.id, id) == 0 && s_flash.want) {
-        s_flash.want = false;
+    if (id != nullptr && s_flash.on.remove(id)) {
         s_flash.changed = true;
     }
     taskEXIT_CRITICAL(&s_mux);
@@ -584,8 +578,7 @@ void alert_view_message(const alert_message &message)
 {
     Stage &st = s_stage[message.banner ? 0 : 1];
     taskENTER_CRITICAL(&s_mux);
-    st.msg = message;
-    st.want = true;
+    st.on.put(message, lv_tick_get());
     st.changed = true;
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -594,8 +587,7 @@ void alert_view_message_end(const char *id)
 {
     taskENTER_CRITICAL(&s_mux);
     for (Stage &st : s_stage) {
-        if (id != nullptr && strcmp(st.msg.id, id) == 0 && st.want) {
-            st.want = false;
+        if (id != nullptr && st.on.remove(id)) {
             st.changed = true;
         }
     }
@@ -610,9 +602,11 @@ void alert_view_report()
         }
     }
     taskENTER_CRITICAL(&s_mux);
-    const bool want = s_flash.want;
-    char id[kAlertFlashIdBytes];
-    memcpy(id, s_flash.alert.id, sizeof id);
+    const bool want = s_flash.on.count > 0;
+    char id[kAlertFlashIdBytes] = {};
+    if (want) {
+        memcpy(id, s_flash.on.items[s_flash.on.count - 1].id, sizeof id);
+    }
     taskEXIT_CRITICAL(&s_mux);
     if (want) {
         ESP_LOGI(TAG, "view: report: flashing for alert %s", id);

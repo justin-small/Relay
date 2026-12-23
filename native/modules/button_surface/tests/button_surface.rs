@@ -76,3 +76,18 @@ fn a_press_calls_companions_location_or_the_webhook() {
     assert_eq!(url, "http://x/bell");
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"event": "button.pressed", "id": "b2", "button": "Bell", "panel": "Booth"}));
 }
+
+#[tokio::test]
+async fn a_redirect_is_not_a_delivery() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let _ = s.read(&mut [0u8; 4096]).await;
+        let _ = s.write_all(b"HTTP/1.1 301 Moved\r\nLocation: http://elsewhere.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+    });
+    let host = relay_core::Host::new(relay_core::Shutdown::new());
+    let sent = relay_module_button_surface::http::post(host.net(), &url, Vec::new(), std::time::Duration::from_secs(3)).await;
+    assert_eq!(sent, Err(relay_module_button_surface::http::Failed::Moved));
+}

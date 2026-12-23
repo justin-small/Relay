@@ -288,16 +288,24 @@ fn test_message_and_streams_are_bounded() {
     assert_eq!(r.env.take(&pid(1))[0]["text"], "Test from Relay");
     assert_eq!(r.alerts.test(None, Some(&json!("Nowhere TV"))).unwrap(), 0);
     assert_eq!(r.alerts.test(None, None).unwrap_err().key, "no_test_target");
-    // no more than 32 screen names, and each name keeps at most 4 readers
+    // no more than 32 screen names, and each name takes at most 16 readers
     let mut keep = Vec::new();
     for n in 0..32 {
         keep.push(r.alerts.subscribe_screen(&format!("tv {n}")).unwrap());
     }
     assert_eq!(r.alerts.subscribe_screen("one too many").unwrap_err().status, 429);
-    let mut same: Vec<_> = (0..5).map(|_| r.alerts.subscribe_screen("tv 0").unwrap()).collect();
-    let mut oldest = same.remove(0);
+    let same: Vec<_> = (0..15).map(|_| r.alerts.subscribe_screen("tv 0").unwrap()).collect();
+    assert_eq!(r.alerts.subscribe_screen("tv 0").unwrap_err().key, "too_many_same_screen", "the newest is refused, none is dropped");
+    let mut oldest = keep.remove(0);
+    drain(&mut oldest);
+    assert!(matches!(oldest.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)), "the first is still listening");
+    // one that stops reading is closed once its queue is full, so it reconnects and is told what is on
+    for _ in 0..80 {
+        r.alerts.test(None, Some(&json!("tv 0"))).unwrap();
+    }
     while oldest.try_recv().is_ok() {}
-    assert!(matches!(oldest.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)), "the fifth reader of a name cuts the oldest");
+    assert!(matches!(oldest.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)));
+    drop(same);
     // a reader that stops reading is cut: its frames end instead of piling up
     let mut slow = r.alerts.subscribe_sender();
     for n in 0..40 {
@@ -310,6 +318,60 @@ fn test_message_and_streams_are_bounded() {
         got += 1;
     }
     assert!(got <= 17, "a stalled reader holds at most its queue: {got}");
+}
+
+#[test]
+fn targets_changed_while_flashing_are_told() {
+    let r = rig();
+    r.alerts.save(&json!({"auto_stop_s": 60, "buttons": [{"name": "A", "panels": [pid(1)], "screens": ["Old TV"]}]})).unwrap();
+    let mut old = r.alerts.subscribe_screen("Old TV").unwrap();
+    let mut new = r.alerts.subscribe_screen("New TV").unwrap();
+    let id = button(&r, "A")["id"].as_str().unwrap().to_owned();
+    r.alerts.press(&id, "Pat", None).unwrap();
+    drain(&mut old);
+    drain(&mut new);
+    r.env.take(&pid(1));
+    r.alerts.save(&json!({"auto_stop_s": 60, "buttons": [{"id": id, "name": "A", "panels": [pid(2)], "screens": ["New TV"]}]})).unwrap();
+    assert_eq!(drain(&mut old)[0]["type"], "alert_end");
+    assert_eq!(drain(&mut new)[0]["type"], "alert");
+    assert_eq!(r.env.take(&pid(1))[0]["type"], "alert_end");
+    assert_eq!(r.env.take(&pid(2))[0]["type"], "alert");
+    // a screen that comes back is told what is on, first as a list
+    let mut again = r.alerts.subscribe_screen("new tv").unwrap();
+    let got = drain(&mut again);
+    assert_eq!((got[0]["type"].clone(), got[0]["alerts"].clone()), (json!("screen_sync"), json!([got[1]["id"].clone()])));
+}
+
+#[test]
+fn an_expiry_found_by_a_read_is_told_to_every_reader() {
+    let r = rig();
+    r.alerts.save(&json!({"auto_stop_s": 60, "buttons": [{"name": "A", "panels": [pid(1)]}]})).unwrap();
+    let mut sender = r.alerts.subscribe_sender();
+    r.alerts.press(button(&r, "A")["id"].as_str().unwrap(),"Pat", None).unwrap();
+    drain(&mut sender);
+    r.clock.advance(60.0);
+    r.alerts.state();
+    assert_eq!(row(drain(&mut sender).last().unwrap(), "A")["state"], "missed");
+}
+
+#[test]
+fn a_place_takes_messages_and_tests_and_is_forgotten_when_deleted() {
+    let r = rig();
+    r.env.places.lock().unwrap().insert(3, vec![("Foyer TV".into(), String::new())]);
+    r.alerts
+        .save(&json!({"auto_stop_s": 60, "buttons": [{"name": "A", "panels": [pid(1)], "screens": ["place:relay:3"]}],
+            "messages": {"presets": [{"text": "Doors", "screens": ["place:relay:3"]}]}}))
+        .unwrap();
+    let mut tv = r.alerts.subscribe_screen("Foyer TV").unwrap();
+    drain(&mut tv);
+    let preset = r.alerts.settings()["messages"]["presets"][0]["id"].clone();
+    let shown = r.alerts.send_message("Pat", Some(&preset), None, None, None).unwrap();
+    assert_eq!(shown["reached"], 1);
+    assert_eq!(drain(&mut tv)[0]["type"], "message");
+    assert_eq!(r.alerts.test(None, Some(&json!("place:relay:3"))).unwrap(), 1);
+    r.alerts.forget_place("place:relay:3");
+    assert_eq!(button(&r, "A")["screens"], json!([]));
+    assert_eq!(r.alerts.settings()["messages"]["presets"][0]["screens"], json!([]), "it stays, to be given somewhere");
 }
 
 #[test]

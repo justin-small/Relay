@@ -42,15 +42,16 @@ async fn admin_save(State(c): State<Ctx>, req: Request) -> Response {
     if c.host.replace_settings(KEY, &clean).is_err() {
         return detail(500, "The settings could not be saved.");
     }
+    c.service.clear_errors();
     c.host.note(&parts, "alert_events.change", "Changed where alert events are sent", "", Some(json!({"webhook": clean["webhook"]["enabled"], "osc": clean["osc"]["enabled"]}))).await;
     Json(c.service.settings()).into_response()
 }
 
 async fn admin_test(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    let errors = c.service.deliver(&c.service.settings(), &events::test_event()).await;
-    c.host.note(&parts, "alert_events.test", "Sent a test alert event", "", Some(json!({"ok": errors.is_empty()}))).await;
-    Json(json!({"ok": errors.is_empty(), "detail": errors.first().copied().unwrap_or("A test event was sent.")})).into_response()
+    let out = c.service.test().await;
+    c.host.note(&parts, "alert_events.test", "Sent a test alert event", "", Some(json!({"ok": out["ok"]}))).await;
+    Json(out).into_response()
 }
 
 /// Alert state for Bitfocus Companion: `variables` are flat strings a Companion module can publish as variables, and `feedbacks` say which buttons are

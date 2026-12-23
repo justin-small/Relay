@@ -445,3 +445,47 @@ async fn switched_off_it_listens_to_nothing_and_answers_404() {
     registry.stop_all().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn a_test_with_nothing_switched_on_or_a_redirect_is_not_a_success() {
+    let r = rig();
+    let (_, v) = r.send(Method::POST, &format!("{A}/test"), None).await;
+    assert_eq!(v["ok"], false, "both off: {v}");
+
+    let moved = hook(301).await;
+    r.store.replace("alert_events", &json!({"webhook": {"enabled": true, "url": format!("http://127.0.0.1:{}/", moved.port)}})).unwrap();
+    let (_, v) = r.send(Method::POST, &format!("{A}/test"), None).await;
+    assert_eq!(v, json!({"ok": false, "detail": "The webhook's address has moved; enter the new one."}));
+}
+
+#[tokio::test]
+async fn a_hung_webhook_holds_up_no_osc_and_a_good_test_clears_the_error() {
+    let r = rig();
+    let stuck = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = stuck.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok(c) = stuck.accept().await {
+            held.push(c);
+        }
+    });
+    let (udp, osc) = osc_socket().await;
+    let settings = |url: u16| json!({"webhook": {"enabled": true, "url": format!("http://127.0.0.1:{url}/")}, "osc": {"enabled": true, "host": "127.0.0.1", "port": osc}});
+    r.store.replace("alert_events", &settings(port)).unwrap();
+    r.start().await;
+    r.alerts.say(&json!({"event": "alert.sent", "button": "one"}));
+    r.alerts.say(&json!({"event": "alert.sent", "button": "two"}));
+    assert!(recv(&udp).await.is_some() && recv(&udp).await.is_some(), "both messages go");
+    assert_eq!(r.module.service().unwrap().sent(), 0, "while the first webhook still waits");
+    assert!(until(3.0, || !r.module.service().unwrap().last_error().is_empty()).await);
+
+    let ok = hook(200).await;
+    r.store.replace("alert_events", &settings(ok.port)).unwrap();
+    // The second event still waits for the dead address it was sent to; let it fail first.
+    assert!(until(3.0, || r.module.service().unwrap().sent() == 2).await);
+    assert!(!r.module.service().unwrap().last_error().is_empty());
+    let (_, v) = r.send(Method::POST, &format!("{A}/test"), None).await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(r.module.service().unwrap().last_error(), "", "a good test clears it");
+    r.stop().await;
+}
