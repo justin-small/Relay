@@ -18,7 +18,7 @@
   const POLL_MS = 3000;
 
   function start(opts) {
-    const capFeeds = {};      // language -> {es, lines, open, retry}
+    const capFeeds = {};      // language -> {es, lines, open}
     let statusEs = null, stopped = false, timer = 0;
     let building = null;      // whose captions (#1025), from the first answer; '' is the first building
 
@@ -37,45 +37,40 @@
       return { langs: langs, status: status };
     }
     function openCaptions(lang) {
-      const f = capFeeds[lang] = capFeeds[lang] || { lines: [], open: '', retry: 1000, es: null };
+      const f = capFeeds[lang] = capFeeds[lang] || { lines: [], open: '', es: null };
       const qs = lang === 'SOURCE' ? 'stream=transcription' : 'stream=translation&lang=' + encodeURIComponent(lang);
-      const es = new EventSource('/stream?' + qs + (building ? '&building=' + encodeURIComponent(building) : ''));
-      f.es = es;
-      es.onopen = function () { f.retry = 1000; };
-      es.onmessage = function (ev) {
-        let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'targets') return;
-        if (m.type === 'snapshot') {
-          f.lines = (m.lines || []).map(function (l) { return l.text; }).slice(-8); f.open = m.open || '';
-        } else if (m.final) {
-          f.lines = f.lines.concat([m.text]).slice(-8); f.open = '';
-        } else {
-          f.open = m.text !== undefined ? m.text : f.open + (m.delta || '');
-        }
-        pushCaptions(lang);
-      };
-      es.onerror = function () {
-        es.close();
-        if (f.es !== es) return;
-        f.es = null;
-        setTimeout(function () { if (!stopped && !f.es && wanted().langs[lang]) openCaptions(lang); }, f.retry);
-        f.retry = Math.min(10000, f.retry * 2);
-      };
+      // A new stream after any error starts again with a snapshot.
+      f.es = relayUI.stream('/stream?' + qs + (building ? '&building=' + encodeURIComponent(building) : ''), {
+        fresh: true, wait: 1000, max: 10000,
+        message: function (ev) {
+          let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+          if (m.type === 'targets') return;
+          if (m.type === 'snapshot') {
+            f.lines = (m.lines || []).map(function (l) { return l.text; }).slice(-8); f.open = m.open || '';
+          } else if (m.final) {
+            f.lines = f.lines.concat([m.text]).slice(-8); f.open = '';
+          } else {
+            f.open = m.text !== undefined ? m.text : f.open + (m.delta || '');
+          }
+          pushCaptions(lang);
+        },
+      });
     }
     function openStatus() {
-      statusEs = new EventSource('/stream?stream=status&sound=1');
-      statusEs.onmessage = function (ev) {
-        let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        const on = (m.streams || []).filter(function (s) { return s.on_air; });
-        const since = on.map(function (s) { return s.live_since; }).filter(Boolean);
-        const viewers = on.map(function (s) { return s.viewers; }).filter(function (v) { return typeof v === 'number'; });
-        const d = { on_air: m.on_air, live_since: since.length ? Math.min.apply(null, since) : 0,
-          viewers: viewers.length ? viewers.reduce(function (a, b) { return a + b; }, 0) : null };
-        items().forEach(function (it) {
-          if (it.type === 'stream') opts.apply(it.id, d);
-          if (it.type === 'spl' || it.type === 'rta') opts.apply(it.id, { sound: m.sound || null });
-        });
-      };
+      statusEs = relayUI.stream('/stream?stream=status&sound=1', {
+        message: function (ev) {
+          let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+          const on = (m.streams || []).filter(function (s) { return s.on_air; });
+          const since = on.map(function (s) { return s.live_since; }).filter(Boolean);
+          const viewers = on.map(function (s) { return s.viewers; }).filter(function (v) { return typeof v === 'number'; });
+          const d = { on_air: m.on_air, live_since: since.length ? Math.min.apply(null, since) : 0,
+            viewers: viewers.length ? viewers.reduce(function (a, b) { return a + b; }, 0) : null };
+          items().forEach(function (it) {
+            if (it.type === 'stream') opts.apply(it.id, d);
+            if (it.type === 'spl' || it.type === 'rta') opts.apply(it.id, { sound: m.sound || null });
+          });
+        },
+      });
     }
     function refresh() {
       if (stopped) return;

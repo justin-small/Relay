@@ -297,7 +297,7 @@ impl Hub {
         let joined = if first["type"] == "hello" {
             let (id, out) = (id.clone(), peer.sender());
             // Settings that cannot be read are not a refusal: "refused" is final to a helper, so only the connection is closed.
-            let asked = self.off_worker(move |hub| hub.settings.get().is_ok().then(|| hub.join(&id, &first, out))).await.flatten();
+            let asked = self.off_worker(move |hub| hub.join(&id, &first, out).ok()).await.flatten();
             let Some(joined) = asked else {
                 peer.close(1011, "").await;
                 return;
@@ -334,13 +334,15 @@ impl Hub {
         peer.close(1000, "").await;
     }
 
-    /// Check a `hello` and list the connection. Gives its serial and the connection it replaces.
-    fn join(&self, id: &str, hello: &Value, out: Sender) -> Option<(u64, Option<Connection>)> {
+    /// Check a `hello` and list the connection. Gives its serial and the connection it replaces, `Ok(None)` for one that is
+    /// not paired, and `Err` when the saved helpers cannot be read, which says nothing about the helper.
+    fn join(&self, id: &str, hello: &Value, out: Sender) -> Result<Option<(u64, Option<Connection>)>, relay_core::AppError> {
         // Held until the connection is listed, so a helper removed meanwhile cannot slip back in.
         let _saving = self.saving();
-        let stored = self.stored();
+        // One read: a second one failing would pass for a Relay with no helpers.
+        let stored = self.settings.get()?["helpers"].as_object().cloned().unwrap_or_default();
         if !Self::authenticate(&stored, id, hello["token"].as_str().unwrap_or("")) {
-            return None;
+            return Ok(None);
         }
         let (name, os, version) = (clean_name(&hello["name"], FALLBACK_NAME), short(&hello["os"]), short(&hello["version"]));
         let caps = clean_caps(&hello["capabilities"]);
@@ -363,7 +365,7 @@ impl Hub {
         // Queued before anyone can find the connection, so the welcome is always ahead of the first call.
         out.try_send_text(json!({"type": "welcome", "relay_version": self.version}).to_string());
         let conn = Connection { serial, name, caps, connected_at: now(), out, pending: HashMap::new(), next_id: 1 };
-        Some((serial, inner.connections.insert(id.to_owned(), conn)))
+        Ok(Some((serial, inner.connections.insert(id.to_owned(), conn))))
     }
 
     /// Note when a helper that just left was last here.

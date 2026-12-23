@@ -92,6 +92,15 @@
         ],
         "createdAt": "2026-12-21T00:16:22.240Z",
         "reason": "assistant: false positive, only sees the template's inline 12px margins; with static() stylesheets resolved (spacing scale 4/8/12/16/24) detect does not report it"
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "app/modules/intercom/static/live.js"
+        ],
+        "createdAt": "2026-12-23T14:17:05.925Z",
+        "reason": "Claude triage: edge shows each intercom channel's own colour, informational"
       }
     ]
   }

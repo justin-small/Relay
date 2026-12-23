@@ -111,6 +111,7 @@ describe("a screen's language", () => {
       querySelector: () => null, querySelectorAll: (q) => (q === "[data-stream]" ? [feed] : []), addEventListener() {},
       getElementById: () => null,
     });
+    b.run(source("relay-ui.js"));
     b.run(source("viewer.js"));
     await settle();
     const push = () => streams[streams.length - 1].onmessage({ data: JSON.stringify({ type: "targets", live: [{ target: "FRENCH", iso: "fr", label: "French" }] }) });

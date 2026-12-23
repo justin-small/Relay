@@ -115,17 +115,15 @@
   window.addEventListener('pagehide', stop);
 
   if (d.camera) {            // tally from the shared state the switcher modules fill (app/tally.py)
-    let es = null;
-    const open = function () {
-      es = new EventSource('/stream?stream=tally');
-      es.onmessage = function (ev) {
+    relayUI.stream('/stream?stream=tally', {
+      fresh: true, wait: 3000, max: 3000,
+      message: function (ev) {
         let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         const c = (m.cameras || []).filter(function (x) { return x.n === d.camera; })[0];
         root.dataset.tally = c ? (c.program ? 'program' : (c.preview ? 'preview' : '')) : '';
-      };
-      es.onerror = function () { es.close(); root.dataset.tally = ''; setTimeout(open, 3000); };
-    };
-    open();
+      },
+      error: function () { root.dataset.tally = ''; },
+    });
   }
   img.addEventListener('dblclick', function () {
     if (document.fullscreenElement) document.exitFullscreen(); else root.requestFullscreen && root.requestFullscreen();

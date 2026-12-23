@@ -94,9 +94,9 @@
 
   function open() {
     if (es || typeof EventSource === 'undefined') return;
-    es = new EventSource(BASE + '/stream');
-    es.onmessage = function (m) { try { render(JSON.parse(m.data)); } catch (e) { /* a bad frame is skipped */ } };
-    es.onerror = function () { /* the browser reconnects; the admin page reports a lost sign-in */ };
+    es = relayUI.stream(BASE + '/stream', {
+      message: function (m) { try { render(JSON.parse(m.data)); } catch (e) { /* a bad frame is skipped */ } },
+    });
   }
 
   function close() {

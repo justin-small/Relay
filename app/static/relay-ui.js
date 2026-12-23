@@ -14,8 +14,17 @@
      say(target, text, bad, opts)  a status line: target is an element or its id. Marked "err" when bad, else "ok"
                                    when there is text. opts: plain (leave the classes alone), hide (hidden while
                                    empty), ms (show it, then hide it after that many milliseconds).
-     confirm(text, opts)           a promise for the operator's yes or no. The native dialog for now, so a styled
-                                   one can replace it here once. opts.danger marks a destructive question.
+     confirm(text, opts)           a promise for the operator's yes or no, from an in-page dialog: always await it.
+                                   opts.danger marks a destructive question (red OK, Cancel focused).
+     ask(text, value)              a promise for a line of text from the operator, or null when cancelled. Use it in
+                                   place of window.prompt, which the desktop app's web view may not have.
+     stream(url, opts)             an EventSource that comes back. The browser retries a dropped connection itself but
+                                   closes one for good after an HTTP error, so a closed one is opened again after a wait
+                                   that doubles from wait (2 s) to max (30 s, or wait if that is longer). url is a
+                                   string, or a function asked at every opening. opts: open, message (the event),
+                                   error(closed) (answer false to stop here and reopen nothing), fresh (a new stream
+                                   after any error, not only a closed one). Handle: { close(), live() (is a stream
+                                   open or connecting, not waiting) }.
 
    The shared controls (#463), drawn by the classes in components.css so a script never styles one itself:
 
@@ -143,7 +152,64 @@
     }
   }
 
-  function confirm(text) { return Promise.resolve(!!root.confirm(text)); }
+  // An in-page dialog, not the browser's own: the desktop app's web view replaces window.confirm with one that answers
+  // before the operator does, and has no window.prompt. Escape closes it with the cancelled answer.
+  function modal(content, ok, cancelled, focus) {
+    return new Promise(function (resolve) {
+      let answer = cancelled;
+      const go = el('button', { type: 'submit', className: ok.cls, text: 'OK' });
+      const cancel = el('button', { type: 'button', text: 'Cancel' });
+      const form = el('form', '', content, el('div', 'ctl', go, cancel));
+      const box = el('dialog', 'ask', form);
+      form.onsubmit = function (e) { e.preventDefault(); answer = ok.value(); box.close(); };
+      cancel.onclick = function () { box.close(); };
+      box.addEventListener('close', function () { box.remove(); resolve(answer); });
+      root.document.body.appendChild(box);
+      box.showModal();
+      focus(go, cancel);
+    });
+  }
+
+  function confirm(text, opts) {
+    const danger = !!(opts && opts.danger);
+    return modal(el('p', '', String(text)), { cls: danger ? 'danger' : 'primary', value: function () { return true; } },
+      false, function (go, cancel) { (danger ? cancel : go).focus(); });
+  }
+
+  function ask(text, value) {
+    const input = el('input', { type: 'text', value: value === undefined || value === null ? '' : String(value) });
+    return modal(field(text, input), { cls: 'primary', value: function () { return input.value; } },
+      null, function () { input.select(); });
+  }
+
+  function stream(url, opts) {
+    const o = opts || {};
+    const first = o.wait || 2000, max = o.max || Math.max(first, 30000);
+    let es = null, timer = 0, wait = first;
+    function close() {
+      clearTimeout(timer);
+      if (es) es.close();
+      es = null;
+    }
+    function open() {
+      const mine = es = new root.EventSource(typeof url === 'function' ? url() : url);
+      mine.onopen = function (ev) { if (mine !== es) return; wait = first; if (o.open) o.open(ev); };
+      mine.onmessage = function (ev) { if (mine !== es) return; wait = first; if (o.message) o.message(ev); };
+      mine.onerror = function () {
+        if (mine !== es) return;
+        const closed = mine.readyState === 2;
+        const again = !o.error || o.error(closed) !== false;
+        if (mine !== es) return;                       // the handler closed it
+        if (again && !closed && !o.fresh) return;      // the browser is already retrying
+        close();
+        if (!again) return;
+        timer = setTimeout(open, wait);
+        wait = Math.min(max, wait * 2);
+      };
+    }
+    open();
+    return { close: close, live: function () { return !!es; } };
+  }
 
   function button(text, fn, opts) {
     const o = typeof opts === 'string' || !opts ? { cls: opts || '' } : opts;
@@ -785,7 +851,7 @@
     return { attach, face, gallery };
   }
 
-  root.relayUI = { deviceFace, deviceModels, deviceArt: deviceArt, taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm,
+  root.relayUI = { deviceFace, deviceModels, deviceArt: deviceArt, taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm, ask: ask, stream: stream,
     button: button, buttons: buttons, note: note, field: field, pill: pill, link: link, bench: bench, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
     picker: picker, pickedName: pickedName,
     portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor,

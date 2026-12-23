@@ -179,18 +179,14 @@
     }
   }
 
-  let source = null;
-  function connect() {
-    if (source) source.close();
-    source = new EventSource('/stream?stream=tally');
-    source.onmessage = function (e) {
+  relayUI.stream('/stream?stream=tally', {
+    message: function (e) {
       try { state = JSON.parse(e.data); } catch (err) { return; }
       lastMsg = Date.now();
       paint();
-    };
-    source.onerror = function () { paint(); };
-  }
-  connect();
+    },
+    error: function () { paint(); },
+  });
   setInterval(paint, 2000);   // a silent connection turns the screen grey
   document.addEventListener('visibilitychange', function () { if (!document.hidden) paint(); });
 })();

@@ -217,14 +217,14 @@
     // With several buildings a new place goes in the one chosen in the filter, else the first.
     const building = several() ? Number($('scBuilding').value) || B.buildings[0].id : 0;
     const where = building ? ' in ' + B.buildings.filter(function (b) { return b.id === building; })[0].name : '';
-    const name = window.prompt('Name this place' + where + ' (Foyer, Stage, Kids)');
+    const name = await relayUI.ask('Name this place' + where + ' (Foyer, Stage, Kids)');
     if (!name) return;
     F = await api('POST', '/api/admin/places', building ? { name: name, building_id: building } : { name: name });
     draw();
   }
 
   async function renamePlace(p) {
-    const name = window.prompt('Rename this place', p.name);
+    const name = await relayUI.ask('Rename this place', p.name);
     if (!name || name === p.name) return;
     F = await api('PUT', '/api/admin/places/' + p.id, { name: name });
     draw();
@@ -265,7 +265,7 @@
     if (canChurch) {
       row.appendChild(button('Save name', function () { return churchSend('PUT', '/api/admin/organization', { name: name.value }); }, 'sm'));
       row.appendChild(button('Add a building', async function () {
-        const text = window.prompt('Name this building (Main Sanctuary, Youth Sanctuary, Fellowship Hall)');
+        const text = await relayUI.ask('Name this building (Main Sanctuary, Youth Sanctuary, Fellowship Hall)');
         if (text) await churchSend('POST', '/api/admin/buildings', { name: text });
       }, 'sm'));
     }
@@ -276,7 +276,7 @@
         el('small', 'muted', plural(b.places, 'place', 'places') + ', ' + plural(b.equipment, 'piece of equipment', 'pieces of equipment')));
       if (canChurch) {
         line.appendChild(button('Rename', async function () {
-          const text = window.prompt('Rename this building', b.name);
+          const text = await relayUI.ask('Rename this building', b.name);
           if (text && text !== b.name) await churchSend('PUT', '/api/admin/buildings/' + b.id, { name: text });
         }, 'sm'));
         line.appendChild(button('Remove', async function () {

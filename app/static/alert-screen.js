@@ -77,22 +77,20 @@
   overlay.addEventListener('pointerdown', function (ev) { ev.preventDefault(); ack(); });
   document.addEventListener('keydown', function () { if (current) ack(); });
 
-  let es = null;
+  // The stream opens with what is still on. A refusal (too many browsers) is asked again later.
   function connect() {
-    if (es) es.close();
-    es = new EventSource('/api/alerts/screen?name=' + encodeURIComponent(name));
-    es.onmessage = function (ev) {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type === 'alert') raise(msg);
-      else if (msg.type === 'screen_sync') sync(msg);
-      else if (msg.type === 'alert_end') hide(msg.id);
-      else if (msg.type === 'message') showMessage(msg);
-      else if (msg.type === 'message_end') dropMessage(msg.id);
-    };
-    // EventSource reconnects by itself; the stream opens with what is still on. A refusal (too many browsers) ends it for
-    // good, so ask again later.
-    es.onerror = function () { if (es.readyState === 2) setTimeout(connect, 10000); };
+    relayUI.stream('/api/alerts/screen?name=' + encodeURIComponent(name), {
+      wait: 10000, max: 10000,
+      message: function (ev) {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (msg.type === 'alert') raise(msg);
+        else if (msg.type === 'screen_sync') sync(msg);
+        else if (msg.type === 'alert_end') hide(msg.id);
+        else if (msg.type === 'message') showMessage(msg);
+        else if (msg.type === 'message_end') dropMessage(msg.id);
+      },
+    });
   }
   /* Stage messages (#214): words over the captions, no flash, nothing to tap. They end on their own timer, or when
      Relay says so. */

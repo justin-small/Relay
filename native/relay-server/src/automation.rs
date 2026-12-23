@@ -348,8 +348,10 @@ impl Engine {
             })
             .collect();
         let log: Vec<Value> = self.memory().log.iter().cloned().collect();
+        let rules = cfg[KEY]["rules"].as_array().cloned().unwrap_or_default();
         json!({
-            "rules": cfg[KEY]["rules"].as_array().cloned().unwrap_or_default(),
+            "revision": revision(&rules),
+            "rules": rules,
             "rehearsal": self.rehearsal(&cfg),
             "demo": self.demo,
             "triggers": triggers,
@@ -398,6 +400,16 @@ fn note(log: &mut VecDeque<Value>, fired: &Fired, heard: &Heard, outcome: &str, 
     log.truncate(LOG_MAX);
 }
 
+/// Names the list as it is now, so a save made from an older one is refused.
+fn revision(rules: &[Value]) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    for rule in rules {
+        rule.to_string().hash(&mut hash);
+    }
+    format!("{:016x}", hash.finish())
+}
+
 fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
@@ -443,7 +455,8 @@ async fn show(State(c): State<Ctx>, conn: Ext, req: Request) -> Response {
     }
 }
 
-/// `{"rules": [...]}`: the whole list, in the order they run.
+/// `{"rules": [...], "revision": "..."}`: the whole list, in the order they run, and the revision it was made from. 409
+/// when the list has changed since.
 async fn save(State(c): State<Ctx>, conn: Ext, req: Request) -> Response {
     let who = match guard(&c, conn, req.headers(), "automation.manage").await {
         Ok(w) => w,
@@ -454,6 +467,7 @@ async fn save(State(c): State<Ctx>, conn: Ext, req: Request) -> Response {
         Err(r) => return r,
     };
     let Some(raw) = payload["rules"].as_array() else { return detail(422, "That request is not valid.") };
+    let Some(seen) = payload["revision"].as_str().map(str::to_owned) else { return detail(422, "That request is not valid.") };
     if raw.len() > automation::MAX_RULES {
         return detail(400, "There can be at most 100 rules.");
     }
@@ -474,6 +488,9 @@ async fn save(State(c): State<Ctx>, conn: Ext, req: Request) -> Response {
         let mut auto = cfg.get(KEY).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
         // A rule left exactly as it was (moved, or kept while another changed) needs nothing new of the person saving.
         let kept = auto["rules"].as_array().cloned().unwrap_or_default();
+        if revision(&kept) != seen {
+            return Err(detail(409, "The rules changed since this page read them. Check the list, then make your change again."));
+        }
         let changed = rules.iter().filter(|r| !kept.contains(r));
         if changed.flat_map(|r| r["actions"].as_array().into_iter().flatten()).any(|s| !s["action"].as_str().is_some_and(|a| allowed.contains(a))) {
             return Err(detail(403, "Your role cannot use one of those actions, or it is not available now."));

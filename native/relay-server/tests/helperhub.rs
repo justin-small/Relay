@@ -175,7 +175,7 @@ async fn the_real_helper_pairs_with_the_server_and_opens_a_song() {
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Rig {
-    _dir: Dir,
+    dir: Dir,
     hub: Arc<Hub>,
     url: String,
     shutdown: Shutdown,
@@ -194,7 +194,7 @@ async fn rig(limits: Limits) -> Rig {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws/helper", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
-    Rig { _dir: dir, hub, url, shutdown }
+    Rig { dir, hub, url, shutdown }
 }
 
 async fn dial(url: &str, first: Option<Value>) -> Socket {
@@ -310,6 +310,16 @@ async fn bad_first_frames_and_bad_tokens_are_turned_away() {
     assert_eq!(next(&mut ws).await, None, "pairing closes");
     let mut ws = dial(&r.url, Some(pair_frame(&code))).await;
     assert_eq!(next(&mut ws).await.unwrap()["type"], "refused");
+}
+
+#[tokio::test]
+async fn a_hello_while_the_settings_cannot_be_read_is_closed_but_not_refused() {
+    let r = rig(Limits::default()).await;
+    // Broken before the hub has read it, so there is no earlier copy to answer from.
+    std::fs::write(r.dir.0.join("config.json"), "{nope").unwrap();
+    let mut ws = dial(&r.url, Some(hello("0123456789abcdef", "token"))).await;
+    // A `refused` frame is final to a helper; a bare close makes it dial again.
+    assert_eq!(next(&mut ws).await, None);
 }
 
 #[tokio::test]

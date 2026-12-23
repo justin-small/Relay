@@ -37,11 +37,11 @@ impl Launcher for SystemLauncher {
     fn launch(&self, program: &str, project: &Path) -> Result<(), String> {
         let ok = if cfg!(target_os = "macos") {
             let app = if program.is_empty() { "REAPER" } else { program };
-            std::process::Command::new("open").arg("-a").arg(app).arg(project).status().is_ok_and(|s| s.success())
+            crate::child::hidden("open").arg("-a").arg(app).arg(project).status().is_ok_and(|s| s.success())
         } else {
             let default = if cfg!(windows) { r"C:\Program Files\REAPER (x64)\reaper.exe" } else { "reaper" };
             let exe = if program.is_empty() { default } else { program };
-            std::process::Command::new(exe).arg(project).spawn().is_ok()
+            crate::child::hidden(exe).arg(project).spawn().is_ok()
         };
         if ok { Ok(()) } else { Err(NO_REAPER.to_string()) }
     }

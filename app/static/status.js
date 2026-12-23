@@ -93,18 +93,19 @@
   }
 
   function open() {
-    const es = new EventSource('/stream?stream=status');
-    es.onmessage = function (ev) {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (!msg || msg.type !== 'status') return;
-      state = msg;
-      skew = msg.server_time - Date.now() / 1000;
-      lastMsg = Date.now();
-      connected(true);
-      paint();
-    };
-    es.onerror = function () { connected(false); };
+    relayUI.stream('/stream?stream=status', {
+      message: function (ev) {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (!msg || msg.type !== 'status') return;
+        state = msg;
+        skew = msg.server_time - Date.now() / 1000;
+        lastMsg = Date.now();
+        connected(true);
+        paint();
+      },
+      error: function () { connected(false); },
+    });
   }
 
   setInterval(function () {

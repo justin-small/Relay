@@ -38,7 +38,8 @@ const storage = (seed = {}) => {
 /** Let the page's own promises run. */
 export const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
-export function load(script, { stored = {}, extra = {}, data = {} } = {}) {
+/** `first` names scripts the page's template loads ahead of `script`. */
+export function load(script, { stored = {}, extra = {}, data = {}, first = [] } = {}) {
   const ids = new Map();
   const sockets = [];
   class Socket {
@@ -77,6 +78,6 @@ export function load(script, { stored = {}, extra = {}, data = {} } = {}) {
   vm.createContext(page);
   // The sandbox has its own Date; the page must see node's, so mocked time reaches it.
   page.Date = { now: () => Date.now() };
-  vm.runInContext(readFileSync(new URL(script, import.meta.url), "utf8"), page);
+  for (const file of [...first, script]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), page);
   return { page, document, $: byId, sockets, track, socket: () => sockets[sockets.length - 1] };
 }

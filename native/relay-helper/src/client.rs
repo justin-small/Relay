@@ -94,7 +94,7 @@ pub async fn pair(mut config: Config, code: &str) -> Result<Config, String> {
 /// The computer's own name: Windows sets a variable; a Mac keeps it in its settings and exports nothing.
 fn default_name() -> String {
     let ask = |program: &str, args: &[&str]| {
-        let out = std::process::Command::new(program).args(args).output().ok().filter(|o| o.status.success())?;
+        let out = crate::child::hidden(program).args(args).output().ok().filter(|o| o.status.success())?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|n| !n.is_empty())
     };
     std::env::var("COMPUTERNAME")
@@ -131,7 +131,7 @@ pub async fn session(config: &Config, registry: &Registry) -> Result<bool, Strin
 
 pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive) -> Result<bool, String> {
     let ws = dial(config).await?;
-    let (mut sink, mut stream) = ws.split();
+    let (mut sink, stream) = ws.split();
     let hello = FromHelper::Hello {
         helper_id: config.helper_id.clone(),
         name: config.name.clone(),
@@ -143,9 +143,18 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
     let mut first = serde_json::to_value(&hello).map_err(|e| e.to_string())?;
     first["token"] = serde_json::Value::String(config.token.clone());
     send(&mut sink, Message::text(first.to_string())).await?;
+    Ok(converse(sink, stream, registry, keep).await)
+}
 
+/// The connection after the `hello`: answer calls and ping until either half ends. True means Relay refused us.
+pub async fn converse<Si, St>(mut sink: Si, mut stream: St, registry: &Registry, keep: Keepalive) -> bool
+where
+    Si: futures_util::Sink<Message> + Unpin + Send + 'static,
+    Si::Error: std::fmt::Display,
+    St: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
     let (tx, mut rx) = mpsc::channel::<FromHelper>(64);
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         let mut beat = tokio::time::interval(keep.ping_every);
         beat.tick().await;
         loop {
@@ -169,7 +178,12 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
     let calls = Arc::new(Semaphore::new(MAX_CALLS));
     loop {
         // A read that waits longer than `dead_after` means the connection is dead even though nothing closed it.
-        let Ok(next) = tokio::time::timeout(keep.dead_after, stream.next()).await else { break };
+        // A writer that has ended means no call can be answered any more, however much still arrives.
+        let next = tokio::select! {
+            _ = &mut writer => break,
+            next = tokio::time::timeout(keep.dead_after, stream.next()) => next,
+        };
+        let Ok(next) = next else { break };
         let Some(frame) = next else { break };
         let Ok(frame) = frame else { break };
         let Message::Text(text) = frame else {
@@ -208,7 +222,7 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
     }
     drop(tx);
     writer.abort();
-    Ok(refused)
+    refused
 }
 
 /// How long a helper that was refused waits before it asks again.

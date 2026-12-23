@@ -98,7 +98,7 @@
         showLink(await post(BASE + '/rooms/' + r.id + '/new-link'));
       }));
       top.appendChild(button('Rename', '', async function () {
-        const n = prompt('Name for this room', r.name);
+        const n = await relayUI.ask('Name for this room', r.name);
         if (n === null) return;
         render(await send('PUT', BASE + '/rooms/' + r.id, { name: n }));
       }));

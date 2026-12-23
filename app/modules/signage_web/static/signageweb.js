@@ -40,7 +40,7 @@
       const rename = document.createElement('button');
       rename.type = 'button'; rename.textContent = 'Rename';
       rename.onclick = async function () {
-        const n = prompt('Name for this link', link.name);
+        const n = await relayUI.ask('Name for this link', link.name);
         if (n === null) return;
         showError('');
         try { await send('PUT', '/api/admin/signage-web/links/' + link.id, { name: n }); await refresh(); }

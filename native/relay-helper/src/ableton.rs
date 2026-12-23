@@ -70,9 +70,9 @@ fn newest(dir: &Path, prefix: &str, suffix: &str) -> Option<PathBuf> {
 impl Live for SystemLive {
     fn running(&self) -> bool {
         if cfg!(target_os = "macos") {
-            succeeded(std::process::Command::new("pgrep").args(["-x", "Live"]))
+            succeeded(crate::child::hidden("pgrep").args(["-x", "Live"]))
         } else if cfg!(windows) {
-            std::process::Command::new("tasklist")
+            crate::child::hidden("tasklist")
                 .args(["/FI", "IMAGENAME eq Ableton Live*", "/NH"])
                 .output()
                 .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Ableton Live"))
@@ -84,7 +84,7 @@ impl Live for SystemLive {
     fn launch(&self, program: &str, set: Option<&Path>) -> Result<(), String> {
         if cfg!(target_os = "macos") {
             let app = if program.is_empty() { newest(Path::new("/Applications"), "Ableton Live", ".app").ok_or_else(|| NO_LIVE.to_string())? } else { PathBuf::from(program) };
-            let mut open = std::process::Command::new("open");
+            let mut open = crate::child::hidden("open");
             open.arg("-a").arg(app);
             if let Some(set) = set {
                 open.arg(set);
@@ -97,7 +97,7 @@ impl Live for SystemLive {
             } else {
                 PathBuf::from(program)
             };
-            let mut start = std::process::Command::new(exe);
+            let mut start = crate::child::hidden(exe);
             if let Some(set) = set {
                 start.arg(set);
             }
@@ -110,9 +110,9 @@ impl Live for SystemLive {
     fn quit(&self) -> Result<(), String> {
         let ok = if cfg!(target_os = "macos") {
             // Without this, osascript stays until someone answers Live's "save changes?" box, past any caller's limit.
-            succeeded(std::process::Command::new("osascript").args(["-e", "ignoring application responses", "-e", "tell application id \"com.ableton.live\" to quit", "-e", "end ignoring"]))
+            succeeded(crate::child::hidden("osascript").args(["-e", "ignoring application responses", "-e", "tell application id \"com.ableton.live\" to quit", "-e", "end ignoring"]))
         } else if cfg!(windows) {
-            succeeded(std::process::Command::new("taskkill").args(["/IM", "Ableton Live*.exe"]))
+            succeeded(crate::child::hidden("taskkill").args(["/IM", "Ableton Live*.exe"]))
         } else {
             false
         };

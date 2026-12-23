@@ -182,6 +182,11 @@ th[aria-sort=ascending] .sort,th[aria-sort=descending] .sort{color:var(--fg);fon
 /* ---------- shared port, channel and route pickers (#546), built by relay-ui.js ---------- */
 .pk-btn{display:flex;align-items:center;gap:var(--sp-2);width:100%;text-align:left}
 .pk-val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+dialog.ask{width:min(420px,calc(100vw - var(--sp-4)));background:var(--card);color:var(--fg);border:1px solid var(--border);
+  border-radius:var(--r);box-shadow:var(--shadow-pop);padding:var(--sp-4)}
+dialog.ask::backdrop{background:var(--scrim)}
+dialog.ask input{width:100%}
+dialog.ask p{white-space:pre-line;overflow-wrap:anywhere}
 .pk-veil{position:fixed;inset:0;background:var(--scrim);z-index:30}
 .pk-drawer{position:fixed;top:0;right:0;bottom:0;width:min(640px,100vw);z-index:31;background:var(--card);border-left:1px solid var(--border);
   box-shadow:var(--shadow-pop);display:flex;flex-direction:column;padding:var(--sp-4);gap:var(--sp-3)}

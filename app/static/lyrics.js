@@ -16,20 +16,13 @@
     document.body.classList.toggle('lyrics-on', on);
   }
 
-  let es = null;
-  function connect() {
-    if (es) es.close();
-    es = new EventSource('/stream?stream=lyrics&for=' + audience);
-    es.onmessage = function (ev) {
+  relayUI.stream('/stream?stream=lyrics&for=' + audience, {
+    wait: 15000, max: 15000,
+    message: function (ev) {
       let msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (msg.type === 'lyrics') show(msg);
-    };
-    es.onerror = function () {
-      show(null);
-      // A refusal ends the stream for good; a dropped connection is retried by the browser.
-      if (es.readyState === EventSource.CLOSED) setTimeout(connect, 15000);
-    };
-  }
-  connect();
+    },
+    error: function () { show(null); },
+  });
 })();

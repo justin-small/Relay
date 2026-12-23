@@ -142,15 +142,18 @@
     clear();
     listening = true;
     $('tbvState').textContent = 'Connecting…';
-    feed = new EventSource(root.dataset.stream + 'lane=' + encodeURIComponent(lane));
-    feed.onopen = laneState;
-    feed.onmessage = function (m) { take(JSON.parse(m.data)); };
-    feed.onerror = function () {
-      $('tbvState').textContent = 'Reconnecting…';
-      // A dropped connection retries by itself; a refused one is closed, and we ask why.
-      // The stream closes when a lane is taken away, so what it showed goes too.
-      if (feed && feed.readyState === EventSource.CLOSED) { close(); clear(); again(2000); }
-    };
+    feed = relayUI.stream(root.dataset.stream + 'lane=' + encodeURIComponent(lane), {
+      open: laneState,
+      message: function (m) { take(JSON.parse(m.data)); },
+      error: function (closed) {
+        $('tbvState').textContent = 'Reconnecting…';
+        // A dropped connection retries by itself; a refused one is closed, and we ask why.
+        // The stream closes when a lane is taken away, so what it showed goes too.
+        if (!closed) return true;
+        close(); clear(); again(2000);
+        return false;
+      },
+    });
   }
   function stop() {
     turn += 1;

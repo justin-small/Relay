@@ -382,28 +382,25 @@
   }
 
   // -- the stream ------------------------------------------------------------------------------------------------
-  let es = null;
   function connect() {
-    if (es) es.close();
     const q = new URLSearchParams({ stream: 'rundown' });
     if (body.dataset.type) q.set('type', body.dataset.type);
     if (body.dataset.time) q.set('time', body.dataset.time);
-    es = new EventSource('/stream?' + q.toString());
-    es.onmessage = (ev) => {
-      let m;
-      try { m = JSON.parse(ev.data); } catch (e) { return; }
-      if (m.type !== 'rundown') return;
-      skew = m.now - Date.now() / 1000;
-      msg = m;
-      render();
-    };
-    es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) {
+    relayUI.stream('/stream?' + q.toString(), {
+      wait: 15000, max: 15000,
+      message: (ev) => {
+        let m;
+        try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.type !== 'rundown') return;
+        skew = m.now - Date.now() / 1000;
+        msg = m;
+        render();
+      },
+      error: (closed) => {
         // Refused (switched off in admin, the module is off, or a remote viewer): say so and ask again later.
-        message('The rundown is switched off. Turn it on in Planning Center › Rundown on /screen.');
-        setTimeout(connect, 15000);
-      }
-    };
+        if (closed) message('The rundown is switched off. Turn it on in Planning Center › Rundown on /screen.');
+      },
+    });
   }
 
   window.addEventListener('resize', () => { scale(); render(); });

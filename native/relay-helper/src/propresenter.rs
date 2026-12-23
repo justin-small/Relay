@@ -40,7 +40,7 @@ pub struct SystemOpener;
 impl Opener for SystemOpener {
     fn open(&self, files: &[PathBuf]) -> Result<(), String> {
         if cfg!(target_os = "macos") {
-            let status = std::process::Command::new("open")
+            let status = crate::child::hidden("open")
                 .arg("-a")
                 .arg("ProPresenter")
                 .args(files)
@@ -82,14 +82,10 @@ pub fn start_line(file: &Path) -> String {
     format!("/C start \"\" \"{}\"", file.display())
 }
 
-/// No console window: the helper runs without one, and each child would otherwise flash its own over the show.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 #[cfg(windows)]
 fn start(file: &Path) -> std::io::Result<std::process::ExitStatus> {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("cmd").creation_flags(CREATE_NO_WINDOW).raw_arg(start_line(file)).status()
+    crate::child::hidden("cmd").raw_arg(start_line(file)).status()
 }
 
 /// ProPresenter for Windows asks which library each import goes to, so someone would have to be at that computer.
@@ -104,11 +100,9 @@ fn answer_import_prompts() -> std::io::Result<()> {
 /// One of the helper's own scripts, run hidden and silent. Nothing from Relay goes into it.
 #[cfg(windows)]
 fn powershell(script: &str) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut command = std::process::Command::new("powershell");
+    let mut command = crate::child::hidden("powershell");
     command
-        .creation_flags(CREATE_NO_WINDOW)
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
         .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
         .stdin(std::process::Stdio::null())
@@ -125,7 +119,7 @@ fn answer_import_prompts() -> std::io::Result<()> {
 
 #[cfg(not(windows))]
 fn start(file: &Path) -> std::io::Result<std::process::ExitStatus> {
-    std::process::Command::new("cmd").arg(start_line(file)).status()
+    crate::child::hidden("cmd").arg(start_line(file)).status()
 }
 
 pub struct ProPresenter {

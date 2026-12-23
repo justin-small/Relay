@@ -245,7 +245,10 @@ impl App {
                 accounts.set_settings(Arc::clone(&settings_store));
                 // The database is kept: the audit log pruned and a backup each day (#664).
                 let state_dir = opts.config_path.parent().map_or_default(std::path::Path::to_path_buf);
-                tokio::spawn(crate::dbbackup::run(accounts.auth.clone(), Arc::clone(&settings_store), crate::dbbackup::backups_dir(&state_dir), shutdown.clone()));
+                let backups = crate::dbbackup::backups_dir(&state_dir);
+                routes = routes.merge(crate::dbbackup::routes(Arc::clone(&accounts), backups.clone()));
+                let held = crate::dbbackup::hold(&database_path());
+                tokio::spawn(crate::dbbackup::run(accounts.auth.clone(), Arc::clone(&settings_store), backups, held, shutdown.clone()));
                 accounts.announce_first_run().await;
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));

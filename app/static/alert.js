@@ -146,20 +146,20 @@
     });
   }
 
-  let es = null;
   function connect() {
-    if (es) es.close();
-    es = new EventSource('/stream?stream=alert');
-    es.onopen = function () { dot.className = 'dot ok'; };
-    es.onmessage = function (ev) {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type !== 'alerts') return;
-      rows = msg.buttons || [];
-      receivedAt = Date.now();
-      render();
-    };
-    es.onerror = function () { dot.className = 'dot err'; };
+    relayUI.stream('/stream?stream=alert', {
+      max: 10000,     // this page is used to call for help
+      open: function () { dot.className = 'dot ok'; },
+      message: function (ev) {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (msg.type !== 'alerts') return;
+        rows = msg.buttons || [];
+        receivedAt = Date.now();
+        render();
+      },
+      error: function () { dot.className = 'dot err'; },
+    });
   }
 
   // The countdown ticks every second while an alert flashes; ages every ten seconds otherwise.
@@ -247,17 +247,17 @@
     sendMessage({ text: text, banner: msgBanner.checked }).then(function () { msgText.value = ''; });
   });
 
-  let msgEs = null;
   function connectMessages() {
-    if (msgEs) msgEs.close();
-    msgEs = new EventSource('/api/alerts/messages/stream');
-    msgEs.onmessage = function (ev) {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type !== 'messages') return;
-      msgState = msg;
-      renderMessages();
-    };
+    relayUI.stream('/api/alerts/messages/stream', {
+      max: 10000,
+      message: function (ev) {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (msg.type !== 'messages') return;
+        msgState = msg;
+        renderMessages();
+      },
+    });
   }
 
   showName();

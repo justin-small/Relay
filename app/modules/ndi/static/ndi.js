@@ -211,8 +211,8 @@
   function place(node, c) { node.style.gridColumn = (c[0] + 1) + ' / span ' + c[2]; node.style.gridRow = (c[1] + 1) + ' / span ' + c[3]; }
   function copy(text, b) {
     const done = function () { if (b) { const t = b.textContent; b.textContent = 'Copied'; setTimeout(function () { b.textContent = t; }, 1500); } };
-    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, function () { window.prompt('Copy this link', text); });
-    else window.prompt('Copy this link', text);
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, function () { relayUI.ask('Copy this link', text); });
+    else relayUI.ask('Copy this link', text);
   }
   function openMv(id) {
     const m = (state.settings.multiviews || []).filter(function (x) { return x.id === id; })[0];

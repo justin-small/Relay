@@ -18,9 +18,10 @@
     $('message').textContent = shown ? m.text : '';
   }
 
-  function connect() {
-    const es = new EventSource('/stream?stream=stage');
-    es.onmessage = function (ev) {
+  // A refusal (module off, too many screens) is asked again.
+  relayUI.stream('/stream?stream=stage', {
+    wait: 3000, max: 3000,
+    message: function (ev) {
       let next;
       try { next = JSON.parse(ev.data); } catch (e) { return; }
       if (next.type !== 'stage') return;
@@ -28,14 +29,11 @@
       skew = next.server_time - Date.now() / 1000;
       $('link').hidden = true;
       draw();
-    };
-    es.onerror = function () {
+    },
+    error: function () {
       $('link').hidden = false;
       $('link').textContent = 'Not hearing from Relay';
-      // A dropped connection is retried by the browser; a refused one (module off, too many screens) is closed for good.
-      if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
-    };
-  }
-  connect();
+    },
+  });
   setInterval(draw, 200);
 })();
