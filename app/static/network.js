@@ -109,7 +109,7 @@
   function policySelect(c) {
     const sel = h('select');
     sel.setAttribute('aria-label', 'If the port for ' + c.label + ' is missing');
-    (state.policies || ['strict', 'fallback']).forEach(function (p) {
+    (c.policies || state.policies || ['strict', 'fallback']).forEach(function (p) {
       const o = h('option', '', POLICY[p] + (p === c.default_policy ? ' (default)' : ''));
       o.value = p;
       sel.appendChild(o);

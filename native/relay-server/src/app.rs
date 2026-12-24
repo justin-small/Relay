@@ -502,6 +502,18 @@ impl App {
                 // The helpers' sockets, the Modules, Connections and Network pages.
                 {
                     let hub = Arc::new(crate::helperhub::Hub::new(Arc::clone(&settings_store), opts.version.clone()).with_key_pin(key_pin.clone()));
+                    if let Some(spare) = spare.clone() {
+                        let (told, port, stop) = (Arc::clone(&hub), Arc::clone(&panel_port), shutdown.clone());
+                        tokio::spawn(async move {
+                            loop {
+                                told.answers_at(spare.answers_at(port.load(std::sync::atomic::Ordering::Relaxed)));
+                                tokio::select! {
+                                    () = stop.wait() => break,
+                                    () = tokio::time::sleep(crate::spare::FACTS) => {}
+                                }
+                            }
+                        });
+                    }
                     host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(std::sync::Arc::clone(&hub) as _)));
                     routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), serving: Arc::clone(&serving), shutdown: shutdown.clone() }));
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));

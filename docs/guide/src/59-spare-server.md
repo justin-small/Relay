@@ -31,7 +31,7 @@ working without a change, if you set up a **shared address** (below).
 Pairing makes a new certificate that names both computers. Each browser warns
 about it once. Phones, caption panels and helpers go on as before. Check that
 every helper shows **Connected** before you pair, so that it learns to trust
-the spare.
+the spare. Check it again after you pair, so that it learns where the spare is.
 :::
 
 ::: warning
@@ -61,6 +61,13 @@ computer. The computer in charge always answers at it.
   device that is always on, in case the router is off.
 - **Sound devices with different names.** If the sound device has another name
   on the spare, click **Add a pair of devices** and type both names.
+- **A network port for the link.** The two computers talk to each other all the
+  time. To keep that on one network, open **Network** and choose a port for
+  **The link to the spare server**. If that port fails, Relay uses the others.
+- **An alert.** Relay can raise an alert when the spare is lost or not ready.
+  Open **Network**, then **Alerts and snapshots**. Tick **The spare server is
+  lost or not ready**, choose an **Alert button** and click **Save**. The alert
+  comes even when nobody has the page open.
 
 ## Try it before a service
 
@@ -84,6 +91,28 @@ you.
   large database it can be up to 30 seconds.
 - Recordings and logs stay on the computer that made them.
 
+## Stop using the spare {#spare-leave}
+
+If you can open the operator panel as the Owner, go to **Spare server** and
+click **Remove the spare**. Otherwise, do it on the spare itself:
+
+- **In the Relay app.** Open the Relay menu in the menu bar (Mac) or the tray
+  (Windows, Linux). Choose **Stop being a spare...** and confirm. You should see
+  a message that this computer is no longer a spare.
+- **With a command.** Quit Relay on the spare, then run one of these in a
+  terminal:
+
+| Computer | Command |
+|---|---|
+| macOS | `/Applications/Relay.app/Contents/MacOS/relay-desktop --leave-pair` |
+| Windows | `"%LOCALAPPDATA%\Relay\relay-desktop.exe" --leave-pair` |
+| Linux, service install | `sudo systemctl stop relay`, then `sudo runuser -u relay -- env RELAY_HOME=/var/lib/relay /opt/relay/relay-server --leave-pair`, then `sudo systemctl start relay` |
+
+The main computer goes on alone and keeps everything. The spare starts as a new
+install, and its copy stays in the `backups` folder. If the main computer did
+not answer, the message says so. Then remove the spare on its **Spare server**
+page too.
+
 ## If something is wrong
 
 | What you see | What to do |
@@ -92,6 +121,10 @@ you.
 | **Copying** for a long time | The first copy includes all media files. Wait, and check that the disk of the spare is not full. |
 | **Network check: Does not answer** | Relay cannot reach your router. Add a device under **Extra addresses to check**. Without an answer the spare does not take over after a crash. |
 | "There is no sound device called…" | Connect the device to the spare, or add its name under **Sound devices with different names**. |
+| "No network port on this computer matches…" | The settings choose a network port that the spare does not have. Connect the spare to the same network. |
+| "There is no serial port…" | A device is connected to the main computer by a serial cable. Plug it into the spare after a takeover, or use a network serial server, which both computers can reach. |
+| "The main computer, …, does not answer" in the Relay app on the spare | Check the main computer. The message also says why the spare has not taken over: it has no whole copy, or it has lost the network itself. |
+| "This computer was in charge last and may hold the newest changes" | Start Relay on both computers. Wait until **State** shows **Ready to take over**, then try again. |
 | "The spare runs an older Relay than this one" | Update Relay on the spare first. |
 
 To update Relay later, update the spare first, then the main computer.

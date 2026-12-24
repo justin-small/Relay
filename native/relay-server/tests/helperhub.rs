@@ -254,6 +254,23 @@ async fn the_welcome_names_the_panels_key_when_there_is_one() {
     assert_eq!(next(&mut ws).await.unwrap(), json!({"type": "welcome", "relay_version": "1.2.3", "key_pin": "ab".repeat(32)}));
 }
 
+#[tokio::test]
+async fn helpers_are_told_where_else_relay_answers() {
+    let r = rig(Limits::default()).await;
+    let (id, token) = pair(&r.hub);
+    let mut ws = connect(&r, &id, &token).await;
+    let first = vec!["10.0.0.5:443".to_owned()];
+    r.hub.answers_at(first.clone());
+    assert_eq!(next(&mut ws).await.unwrap(), json!({"type": "addresses", "addresses": first}));
+    r.hub.answers_at(first);
+    let both = vec!["10.0.0.5:443".to_owned(), "10.0.0.6:443".to_owned()];
+    r.hub.answers_at(both.clone());
+    assert_eq!(next(&mut ws).await.unwrap(), json!({"type": "addresses", "addresses": both}), "said once, and again only when it changes");
+    // One that connects later hears it after the welcome.
+    let mut again = connect(&r, &id, &token).await;
+    assert_eq!(next(&mut again).await.unwrap(), json!({"type": "addresses", "addresses": both}));
+}
+
 fn call(hub: &Arc<Hub>) -> tokio::task::JoinHandle<Result<Value, relay_core::caps::HelperError>> {
     let hub = std::sync::Arc::clone(hub);
     tokio::spawn(async move { hub.run("propresenter", "status", Value::Null).await })

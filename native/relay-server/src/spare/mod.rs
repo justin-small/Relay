@@ -22,10 +22,12 @@ pub mod codes;
 mod copy;
 pub mod files;
 pub mod link;
-mod pair;
+pub mod pair;
 mod peer;
+pub mod port;
 pub mod routes;
 pub mod rules;
+pub mod serial;
 pub mod standby;
 pub mod state;
 pub mod witness;
@@ -41,7 +43,7 @@ const LOOK: Duration = Duration::from_millis(250);
 const BEAT: Duration = Duration::from_secs(1);
 const ANSWER: Duration = Duration::from_secs(2);
 /// How often the facts about this computer (its ports, what would not work here) are read again.
-const FACTS: Duration = Duration::from_secs(5);
+pub const FACTS: Duration = Duration::from_secs(5);
 /// How long a computer that did not start as the active one leaves the other to try.
 const FAILED_FOR: u64 = 60;
 /// Captions that ran this recently are started again after a takeover.
@@ -51,6 +53,17 @@ const NOT_SAVED: &str = "Relay could not write to its folder on this computer. C
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Each address once, in the order given.
+fn unique(all: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = Vec::new();
+    for ip in all {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
 }
 
 /// Run work that blocks (the disk, the system's network tools) off the runtime. `None` when it could not finish.
@@ -63,6 +76,8 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 struct Mine {
     nics: Vec<files::Nic>,
     addresses: Vec<String>,
+    /// The address of the network port chosen for the link.
+    route: Option<String>,
     dns: Vec<String>,
     /// Why this computer could not do everything if it took over.
     problems: Vec<String>,
@@ -88,6 +103,9 @@ struct Inner {
     mine: Mine,
     /// Why the last copy did not finish.
     copy_problem: String,
+    /// The connections on a serial port of the computer, as the copied database has them, and which would not connect here.
+    serial: Vec<serial::Wired>,
+    serial_problems: Vec<String>,
     /// The other one has heard that the pairing is over.
     told: bool,
 }
@@ -175,6 +193,8 @@ impl Spare {
             armed: false,
             mine: Mine::default(),
             copy_problem: String::new(),
+            serial: Vec::new(),
+            serial_problems: Vec::new(),
             told: false,
         };
         Ok(Arc::new(Self {
@@ -278,12 +298,14 @@ impl Spare {
         let saved = inner.saved.as_ref()?;
         let mut problems = inner.mine.problems.clone();
         problems.extend(Some(inner.copy_problem.clone()).filter(|p| !p.is_empty()));
+        problems.extend(inner.serial_problems.iter().cloned());
         Some(Beat {
             said,
             name: self.name.clone(),
             version: self.version.clone(),
             leaving: inner.leaving,
             addresses: if saved.same_computer { vec!["127.0.0.1".to_owned()] } else { inner.mine.addresses.clone() },
+            link: inner.mine.route.iter().filter(|_| !saved.same_computer).cloned().collect(),
             port: saved.port,
             dns: inner.mine.dns.clone(),
             nics: inner.mine.nics.clone(),
@@ -292,12 +314,14 @@ impl Spare {
             problems,
             permit: inner.mine.permit.clone(),
             copied: saved.copied,
-            removed: saved.removed || saved.forget,
+            // One that left by itself must never say this: whoever hears it starts again as a new install.
+            removed: saved.removed || (saved.forget && !saved.left),
+            left: saved.left,
         })
     }
 
-    /// Take in what the other one said. Both the answer to a beat and a beat that arrives come here.
-    async fn hear(self: &Arc<Self>, beat: Beat, from: Option<IpAddr>) {
+    /// Take in what the other one said. Both the answer to a beat (`answered`) and a beat that arrives come here.
+    async fn hear(self: &Arc<Self>, beat: Beat, from: Option<IpAddr>, answered: bool) {
         let beat = beat.cleaned();
         let mut forget = false;
         let write = {
@@ -312,11 +336,13 @@ impl Spare {
                 saved.forget = true;
                 forget = true;
             }
-            let told = beat.removed && saved.removed;
+            let left = beat.left && saved.me.role == Role::Active;
+            let told = left || (beat.removed && saved.removed);
             saved.peer = Peer {
                 said: beat.said.clone(),
                 name: beat.name.clone(),
                 addresses: if beat.addresses.is_empty() { before.0.addresses.clone() } else { beat.addresses.clone() },
+                link: beat.link.clone(),
                 port: beat.port,
                 dns: beat.dns.clone(),
                 nics: beat.nics.clone(),
@@ -330,7 +356,12 @@ impl Spare {
                 saved.me.yielding = false;
             }
             let write = before != (saved.peer.clone(), saved.captions.clone(), saved.forget);
-            inner.at = from.or(inner.at);
+            // A link kept to one port does not answer at every address it calls from.
+            let answers = |ip: &IpAddr| answered || beat.link.is_empty() || beat.link.contains(&ip.to_string());
+            inner.at = from.filter(answers).or(inner.at);
+            if left && !inner.told {
+                tracing::warn!("the spare left the pair, so nothing takes over if this computer stops");
+            }
             inner.heard = Some((beat, Instant::now()));
             inner.met = true;
             inner.told |= told;
@@ -366,13 +397,20 @@ impl Spare {
     fn targets(&self) -> Vec<SocketAddr> {
         let inner = lock(&self.inner);
         let Some(saved) = inner.saved.as_ref().filter(|s| s.peer.port != 0) else { return Vec::new() };
-        let mut all: Vec<IpAddr> = inner.at.into_iter().collect();
-        for ip in saved.peer.addresses.iter().filter_map(|a| a.parse().ok()) {
-            if !all.contains(&ip) {
-                all.push(ip);
-            }
+        let named = saved.peer.link.iter().chain(&saved.peer.addresses).filter_map(|a| a.parse().ok());
+        unique(inner.at.into_iter().chain(named)).into_iter().map(|ip| SocketAddr::new(ip, saved.peer.port)).collect()
+    }
+
+    /// Where the other one's pages may be reached. Its link may keep to a network of its own, which the pages need not be on.
+    fn pages(&self) -> Vec<IpAddr> {
+        let inner = lock(&self.inner);
+        let Some(peer) = inner.saved.as_ref().map(|s| &s.peer) else { return Vec::new() };
+        let named = peer.addresses.iter().filter_map(|a| a.parse().ok());
+        if peer.link.is_empty() {
+            return unique(inner.at.into_iter().chain(named));
         }
-        all.into_iter().map(|ip| SocketAddr::new(ip, saved.peer.port)).collect()
+        let (last, first): (Vec<IpAddr>, Vec<IpAddr>) = named.partition(|ip: &IpAddr| peer.link.contains(&ip.to_string()));
+        unique(first.into_iter().chain(last).chain(inner.at))
     }
 
     /// Say how things are here and take in the answer. True when the other one answered.
@@ -399,7 +437,7 @@ impl Spare {
             }
         }
         let Some((beat, ip)) = found else { return false };
-        self.hear(beat, Some(ip)).await;
+        self.hear(beat, Some(ip), true).await;
         true
     }
 
@@ -434,14 +472,7 @@ impl Spare {
 
     /// The beats, the witness, the link's own server and the facts about this computer: what both roles need while paired.
     async fn keep_in_touch(self: &Arc<Self>, tasks: &mut tokio::task::JoinSet<()>) {
-        match self.listener().await {
-            Ok(listener) => {
-                let me = Arc::clone(self);
-                tasks.spawn(async move { peer::serve(me, listener).await });
-            }
-            // The other one still answers this one's beats, which is enough for both to know.
-            Err(e) => tracing::error!("the link to the other Relay could not be opened: {e}"),
-        }
+        tasks.spawn(Arc::clone(self).serve_link());
         let me = Arc::clone(self);
         tasks.spawn(async move {
             loop {
@@ -456,6 +487,7 @@ impl Spare {
             loop {
                 let facts = Arc::clone(&me);
                 let _ = blocking(move || facts.read_facts()).await;
+                me.look_for_serial().await;
                 tokio::time::sleep(FACTS).await;
             }
         });
@@ -485,50 +517,35 @@ impl Spare {
         }
     }
 
-    /// The link's socket: the one pairing opened, else the saved port, the usual one, or any.
-    async fn listener(self: &Arc<Self>) -> Result<tokio::net::TcpListener, String> {
-        let (listener, moved) = {
-            let kept = lock(&self.bound).take();
-            let saved = lock(&self.inner).saved.as_ref().map_or(0, |s| s.port);
-            let (listener, port) = match kept {
-                Some(l) => {
-                    let port = l.local_addr().map_err(|e| e.to_string())?.port();
-                    (l, port)
-                }
-                None => pair::open_port(saved)?,
-            };
-            if let Some(s) = lock(&self.inner).saved.as_mut() {
-                s.port = port;
-            }
-            (listener, port != saved)
-        };
-        if moved {
-            self.persist_soon().await;
-        }
-        tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())
-    }
-
     /// Read again what this computer has: its ports, names and sound devices, and whether it may hold the shared address. Blocks.
     pub fn read_facts(&self) {
-        let ports = crate::netinfo::interfaces();
+        let mut ports = crate::netinfo::interfaces();
         let config = self.config();
         let shared = shared_address(&config);
         let names = crate::tls::names("", &[], &[]);
         let own = |ip: &str| shared.is_none_or(|s| s.to_string() != ip);
+        // The shared address moves between the two, so it is not one of this computer's own.
+        for port in &mut ports {
+            port.ipv4.retain(|a| own(a.split('/').next().unwrap_or(a)));
+        }
         let mut mine = Mine {
-            nics: ports.iter().map(|p| files::Nic { id: p.id.clone(), name: p.name.clone(), ipv4: p.ipv4.iter().filter(|a| own(a.split('/').next().unwrap_or(a))).cloned().collect() }).collect(),
+            nics: ports.iter().map(|p| files::Nic { id: p.id.clone(), name: p.name.clone(), ipv4: p.ipv4.clone() }).collect(),
             addresses: crate::netinfo::lan_ips(&ports).into_iter().filter(|a| own(a)).collect(),
+            route: port::route(config.get("network").unwrap_or(&Value::Null), &ports),
             dns: names.dns.into_iter().filter(|d| d != "localhost").collect(),
             ..Mine::default()
         };
-        let waiting = lock(&self.inner).saved.as_ref().is_some_and(|s| s.me.role == Role::Standby);
+        let theirs = lock(&self.inner).saved.as_ref().filter(|s| s.me.role == Role::Standby).map(|s| s.peer.nics.clone());
         if let Some(ip) = shared {
             let (problem, permit) = address::check(ip);
             mine.problems.extend(problem);
             mine.permit = permit;
         }
-        // The active one's audio bus says itself when a device is missing.
-        if waiting {
+        // The active one's Network page and audio bus say themselves what is missing.
+        if let Some(theirs) = theirs {
+            mine.problems.extend(files::unmatched(&config, &theirs, &mine.nics).iter().map(|name| {
+                format!("No network port on this computer matches \"{name}\", which the settings choose for some traffic. Connect this computer to the same network.")
+            }));
             let used = files::devices_used(&config);
             if !used.is_empty() {
                 let here = self.sound_cards();
@@ -560,6 +577,16 @@ impl Spare {
             dns: peer.map_or_default(|p| p.dns.clone()),
             ips: shared.into_iter().chain(peer.map_or_default(|p| p.addresses.clone())).collect(),
         }
+    }
+
+    /// Every address the panel on `port` may answer at, whichever of the two is in charge, as `address:port`. Empty without a spare,
+    /// and when both are this one computer, where the ports differ instead.
+    pub fn answers_at(&self, port: u16) -> Vec<String> {
+        let shared = shared_address(&self.config()).map(|ip| ip.to_string());
+        let inner = lock(&self.inner);
+        let Some(saved) = inner.saved.as_ref().filter(|s| !s.removed && !s.same_computer && port != 0) else { return Vec::new() };
+        let all: BTreeSet<Ipv4Addr> = shared.iter().chain(&inner.mine.addresses).chain(&saved.peer.addresses).filter_map(|a| a.parse().ok()).collect();
+        all.into_iter().map(|ip| SocketAddr::new(ip.into(), port).to_string()).collect()
     }
 
     /// Become the active one: written down, told to the other one, and then the server starts again. False when it could not
@@ -718,5 +745,38 @@ impl Spare {
             _ => "Ready to take over",
         };
         vec![json!({"name": peer["name"], "ok": ready && clear, "detail": detail})]
+    }
+
+    /// On a standby: that the main computer does not answer, and why this one has not taken over. Nothing while a takeover is only
+    /// a moment away, or while the other one restarts.
+    pub fn alone(&self) -> Option<String> {
+        self.alone_at(Instant::now())
+    }
+
+    /// [`Self::alone`] at a given time, so that a test need not wait for a real silence.
+    pub fn alone_at(&self, now: Instant) -> Option<String> {
+        let inner = lock(&self.inner);
+        let me = self.me(&inner).filter(|m| m.role == Role::Standby)?;
+        let saved = inner.saved.as_ref().filter(|s| !s.removed && !s.forget)?;
+        let (since, leaving) = inner.heard.as_ref().map_or((inner.started, None), |(b, at)| (*at, b.leaving));
+        let wait = if leaving == Some(Leaving::BackSoon) { rules::BACK_SOON } else { rules::TAKEOVER };
+        if now.saturating_duration_since(since) < wait + rules::LOST {
+            return None;
+        }
+        let why = if !(me.ready || me.fresh) {
+            "This spare cannot take over, because it does not have a whole copy."
+        } else if inner.witness_since.is_none() {
+            "This spare does not take over, because it reaches nothing else on the network either. Check its network cable."
+        } else {
+            "This spare takes over by itself soon."
+        };
+        Some(format!("The main computer, {}, does not answer. {why}", saved.peer.name))
+    }
+
+    /// The spare as a problem for the network alerts, while it is gone or could not take over everything.
+    pub fn trouble(&self) -> Option<Value> {
+        let row = self.readiness().into_iter().find(|r| r["ok"] != true)?;
+        let title = format!("The spare, {}, is not ready", row["name"].as_str().unwrap_or_default());
+        Some(json!({"level": "err", "kind": "spare", "title": title, "detail": row["detail"]}))
     }
 }

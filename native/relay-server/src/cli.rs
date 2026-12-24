@@ -1,7 +1,7 @@
 //! The commands a person runs at the keyboard instead of starting the server (#664): lockout recovery
 //! (`--reset-owner <username>`, `tools/reset_owner.py`), restoring a backup (`--restore-backup <file>`,
-//! `tools/restore_backup.py`) and the panel certificate's fingerprint (`--fingerprint`). The server program and the desktop
-//! app both take them. Run reset and restore with Relay stopped.
+//! `tools/restore_backup.py`), the panel certificate's fingerprint (`--fingerprint`) and ending a pairing on the spare
+//! (`--leave-pair`). The server program and the desktop app both take them. Run all but the fingerprint with Relay stopped.
 
 use std::path::PathBuf;
 
@@ -26,6 +26,8 @@ pub async fn run(args: &[String]) -> Option<u8> {
         }
     } else if args.iter().any(|a| a == "--fingerprint") {
         fingerprint()
+    } else if args.iter().any(|a| a == "--leave-pair") {
+        leave_pair().await
     } else {
         return None;
     };
@@ -51,6 +53,14 @@ fn fingerprint() -> Result<(), String> {
     let names = tls::names(&settings.admin_fqdn, &crate::netinfo::lan_ips(&net.ports), &[]);
     let panel = Panel::start(&tls::cert_dir(), &settings.admin_fqdn, &names)?;
     println!("{}", panel.fingerprint());
+    Ok(())
+}
+
+/// Stop being the spare of another Relay (`docs/spare-server.md`).
+async fn leave_pair() -> Result<(), String> {
+    let settings = std::sync::Arc::new(relay_config::Settings::new(&paths::config_path()));
+    let spare = crate::spare::Spare::open(settings, "", &crate::announce::install_name())?;
+    println!("{}", spare.leave_stopped().await?);
     Ok(())
 }
 

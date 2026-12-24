@@ -55,8 +55,10 @@ pub struct Info {
 pub struct Snapshot {
     pub status: Status,
     pub info: Option<Info>,
-    /// One sentence for the user: why it is in `Error`, or that it is restarting.
+    /// One sentence for the user: why it is in `Error`, that it is restarting, or on a spare that the main computer is gone.
     pub message: String,
+    /// This computer is the spare of another Relay.
+    pub standby: bool,
     /// The last log lines, shown with an error.
     pub log_tail: String,
     /// Captions stopped without anyone asking, while the server runs on.
@@ -76,6 +78,8 @@ pub struct Pins {
 enum Cmd {
     Restart,
     Quit(oneshot::Sender<()>),
+    /// Stop being a spare; the answer is a sentence for the user.
+    LeavePair(oneshot::Sender<&'static str>),
 }
 
 #[derive(Clone)]
@@ -92,6 +96,13 @@ impl Backend {
 
     pub fn restart(&self) {
         let _ = self.cmd.send(Cmd::Restart);
+    }
+
+    /// End the pairing on this spare, and say how that went.
+    pub async fn leave_pair(&self) -> &'static str {
+        let (answer, said) = oneshot::channel();
+        let _ = self.cmd.send(Cmd::LeavePair(answer));
+        said.await.unwrap_or("Relay was busy starting. Try again in a moment.")
     }
 
     /// Stop the server gracefully and wait until it has stopped (or the timeout passes).
@@ -208,7 +219,7 @@ pub fn init_logging() {
 /// Start the server `launch` describes, and keep it running.
 pub fn spawn(launch: impl Fn() -> Launch + Send + 'static) -> std::io::Result<Backend> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (state_tx, state_rx) = watch::channel(Snapshot { status: Status::Starting, info: None, message: String::new(), log_tail: String::new(), dropped: false });
+    let (state_tx, state_rx) = watch::channel(Snapshot { status: Status::Starting, info: None, message: String::new(), standby: false, log_tail: String::new(), dropped: false });
     let pins = Arc::new(Pins::default());
     let shared = std::sync::Arc::clone(&pins);
     std::thread::Builder::new()
@@ -227,7 +238,7 @@ enum Outcome {
 
 fn set(state: &watch::Sender<Snapshot>, status: Status, info: Option<Info>, message: String) {
     let log_tail = if status == Status::Error { logs().tail() } else { String::new() };
-    state.send_replace(Snapshot { status, info, message, log_tail, dropped: false });
+    state.send_replace(Snapshot { status, info, message, standby: false, log_tail, dropped: false });
 }
 
 fn supervise(launch: impl Fn() -> Launch, mut cmds: mpsc::UnboundedReceiver<Cmd>, state: watch::Sender<Snapshot>, pins: Arc<Pins>) {
@@ -370,7 +381,8 @@ async fn run_once(
         },
         () = tokio::time::sleep(READY_TIMEOUT) => return failed("Relay did not finish starting within a minute.".into()),
         Some(cmd) = cmds.recv() => return match cmd {
-            Cmd::Restart => Outcome::Restart,
+            // The menu offers to leave the pair only while it runs, so one that comes now is answered with "try again".
+            Cmd::Restart | Cmd::LeavePair(_) => Outcome::Restart,
             Cmd::Quit(ack) => Outcome::Quit(ack),
         },
     };
@@ -400,16 +412,26 @@ async fn run_once(
                 let down = running.captions_dropped();
                 let dropped = down && was_down;
                 was_down = down;
-                let changed = { let now = state.borrow(); now.status != status || now.info.as_ref() != Some(&info) || now.dropped != dropped };
+                let (message, standby) = (running.alone().unwrap_or_default(), running.is_standby());
+                let changed = {
+                    let now = state.borrow();
+                    now.status != status || now.info.as_ref() != Some(&info) || now.dropped != dropped || now.message != message || now.standby != standby
+                };
                 if changed {
-                    state.send_replace(Snapshot { status, info: Some(info), message: String::new(), log_tail: String::new(), dropped });
+                    state.send_replace(Snapshot { status, info: Some(info), message, standby, log_tail: String::new(), dropped });
                 }
             }
             // This computer became the active one of two, or stopped being it: the next start is the other kind.
             () = running.role_changed() => break Outcome::Restart,
-            Some(cmd) = cmds.recv() => break match cmd {
-                Cmd::Restart => Outcome::Restart,
-                Cmd::Quit(ack) => Outcome::Quit(ack),
+            Some(cmd) = cmds.recv() => match cmd {
+                Cmd::Restart => break Outcome::Restart,
+                Cmd::Quit(ack) => break Outcome::Quit(ack),
+                // Leaving changes the role, which starts the server again.
+                Cmd::LeavePair(answer) => {
+                    if let Ok(said) = server.spawn(running.leave_pair()).await {
+                        let _ = answer.send(said.unwrap_or_else(|why| why));
+                    }
+                }
             },
         }
     };

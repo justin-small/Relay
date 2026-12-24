@@ -32,7 +32,7 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _harness import check, done, eq, section, skip, tmpdir, wait_for  # noqa: E402
+from _harness import check, done, eq, no_display, section, skip, tmpdir, wait_for  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "native"
@@ -170,7 +170,7 @@ try:
         if sync_playwright is not None:
             try:
                 with sync_playwright() as pw:
-                    browser = pw.chromium.launch()
+                    browser = pw.chromium.launch(env=no_display())
                     # The panel's certificate is its own, minted for this folder; this test talks to a server it started itself.
                     context = browser.new_context(ignore_https_errors=True)
                     context.add_cookies([{"name": "relay_admin", "value": cookie, "url": f"https://127.0.0.1:{ADMIN}"}])

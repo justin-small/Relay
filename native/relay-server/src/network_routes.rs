@@ -733,7 +733,7 @@ impl Ctx {
             let chosen = routes.get(c.id).and_then(|v| v["port"].as_str()).filter(|p| gear::port_id(p).is_some()).map(str::to_owned).or_else(|| key_of(c.id).and_then(|k| by_key.get(&k).cloned()));
             let has_test = c.owner.is_some_and(|o| self.n.modules.modules().iter().any(|m| m.manifest().id == o && m.has_test()));
             class_rows.push(json!({"id": c.id, "label": c.label, "owner": c.owner_name, "module": c.owner, "media": c.media, "exclusive": c.exclusive,
-                "port_id": chosen, "policy": policy_name(r.policy), "default_policy": policy_name(c.default_policy()), "status": chip, "detail": sentence,
+                "port_id": chosen, "policy": policy_name(r.policy), "default_policy": policy_name(c.default_policy()), "policies": c.policies(), "status": chip, "detail": sentence,
                 "address": r.address, "has_module_test": has_test}));
             if r.routed() && port.is_some_and(|p| p.link_local_only) {
                 let name = port.map_or("", |p| if p.friendly_name.is_empty() { &p.name } else { &p.friendly_name });
@@ -805,6 +805,9 @@ impl Ctx {
         if let Some(policy) = policy {
             if Policy::parse(policy).is_none() {
                 return Err(said(409, "Choose strict or use the default network."));
+            }
+            if !found.policies().contains(&policy) {
+                return Err(said(409, "The link to the spare server always uses the default network when its port is missing. Otherwise both computers could be in charge."));
             }
             policies.insert(class.to_owned(), json!(policy));
         }

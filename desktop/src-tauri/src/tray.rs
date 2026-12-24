@@ -16,6 +16,7 @@ pub struct Tray {
     link: MenuItem<Wry>,
     fingerprint: MenuItem<Wry>,
     updates: MenuItem<Wry>,
+    leave: MenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
     base: Image<'static>,
 }
@@ -72,10 +73,11 @@ pub fn build(app: &AppHandle, autostart_on: bool) -> tauri::Result<Tray> {
     let restart = MenuItemBuilder::with_id("restart", "Restart Relay").build(app)?;
     let updates = MenuItemBuilder::with_id("updates", "Check for updates").build(app)?;
     let autostart = CheckMenuItemBuilder::with_id("autostart", "Start at login").checked(autostart_on).build(app)?;
+    let leave = MenuItemBuilder::with_id("leave_pair", "Stop being a spare...").enabled(false).build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit Relay").build(app)?;
     let sep = |a: &AppHandle| PredefinedMenuItem::separator(a);
     let menu: Menu<Wry> = MenuBuilder::new(app)
-        .items(&[&status, &sep(app)?, &panel, &browser, &link, &fingerprint, &sep(app)?, &logs, &state, &sep(app)?, &restart, &updates, &autostart, &sep(app)?, &quit])
+        .items(&[&status, &sep(app)?, &panel, &browser, &link, &fingerprint, &sep(app)?, &logs, &state, &sep(app)?, &restart, &updates, &autostart, &leave, &sep(app)?, &quit])
         .build()?;
 
     let base = app.default_window_icon().cloned().map(tauri::image::Image::to_owned).ok_or_else(|| tauri::Error::AssetNotFound("app icon".into()))?;
@@ -92,7 +94,7 @@ pub fn build(app: &AppHandle, autostart_on: bool) -> tauri::Result<Tray> {
     // On macOS a click on the menu-bar icon opens the menu; elsewhere a left click opens the panel.
     builder = builder.show_menu_on_left_click(cfg!(target_os = "macos"));
     let icon = builder.build(app)?;
-    Ok(Tray { icon, status, panel, link, fingerprint, updates, autostart, base })
+    Ok(Tray { icon, status, panel, link, fingerprint, updates, leave, autostart, base })
 }
 
 impl Tray {
@@ -123,6 +125,7 @@ impl Tray {
         for item in [&self.panel, &self.link, &self.fingerprint] {
             let _ = item.set_enabled(live);
         }
+        let _ = self.leave.set_enabled(snap.standby);
     }
 }
 

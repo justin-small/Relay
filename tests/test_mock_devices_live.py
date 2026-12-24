@@ -70,8 +70,9 @@ def config_for(d: dict) -> dict:
     config["unifi"] = {"host": host, "port": port("unifi"), "api_key": at("unifi", "API key"),
                        "fingerprint": at("unifi", "Certificate fingerprint")}
     if "allen_heath" in d:
-        config["audio_mixers"] = {"desks": [{"id": i, "name": i, "model": m, "host": host} for i, m in
-                                            [("a", "avantis"), ("y", "cl5"), ("x", "x32"), ("w", "wing")]]}
+        config["audio_mixers"] = {"desks": [{"id": i, "name": i, "model": m, "host": host, "port": p} for i, m, p in
+                                            [("a", "avantis", port("allen_heath")), ("y", "cl5", port("yamaha")),
+                                             ("x", "x32", 0), ("w", "wing", 0)]]}
     config["lighting"] = {"programs": [{"id": k, "name": k, "backend": b, "host": host, "port": port(k)} for k, b in
                                        [("tlc", "thelightingcontroller"), ("qlcplus", "qlcplus"), ("lightkey", "lightkey"), ("vista", "vista")]],
                           "passwords": json.dumps({"tlc": at("tlc", "Password")}),
@@ -293,7 +294,7 @@ with section("relay-mock and Relay together"):
                              ("rename" if name in ("allen_heath", "yamaha") else "name", "Guest"),
                              lambda x, i=index: x["desks"][i]["strips"][0]["name"] == "Guest")
                 else:
-                    print(f"{SKIP_MARK} the Allen & Heath fake did not start (its port is taken), so no sound desk was checked")
+                    print(f"{SKIP_MARK} the sound desk fakes did not start (one of their ports is taken), so no sound desk was checked")
                 for program in ("tlc", "qlcplus"):
                     away(program, "lighting", lambda x, p=program: not next(r for r in x["programs"] if r["id"] == p)["error"],
                          lambda x, p=program: next(r for r in x["programs"] if r["id"] == p)["error"],

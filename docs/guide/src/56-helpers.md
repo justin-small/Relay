@@ -95,5 +95,9 @@ buttons.
   address it was paired with. Make a new code and pair again with the new one.
   A new certificate alone needs nothing: the helper trusts Relay's key once it
   has connected with this version.
+- **It stopped connecting after the [spare server](#spare-server) took over.**
+  A helper paired with a command that ends in `--pin` finds the spare by itself,
+  if it was connected once since you paired the spare. For any other helper, set
+  up a shared address and pair it again with that address.
 - **To check the helper itself**, run `relay-helper status`. It should say
   `running: true` and `paired: true`.

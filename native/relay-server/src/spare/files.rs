@@ -1,7 +1,7 @@
 //! Which files of the state folder a spare gets, and what of the other computer's settings is changed to fit this one. Paths
 //! from the other computer are checked here before anything touches the disk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -186,6 +186,25 @@ pub fn match_ports(theirs: &[Nic], mine: &[Nic]) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// The ids of the network ports the settings choose that are not on this computer.
+pub fn missing_ports(config: &Value, mine: &[Nic]) -> BTreeSet<String> {
+    let routes = config.pointer("/network/routes").and_then(Value::as_object);
+    let chosen = routes.into_iter().flat_map(Map::values).filter_map(crate::netroute::route_key);
+    chosen.filter(|id| !mine.iter().any(|n| &n.id == id)).collect()
+}
+
+/// Those ports by a name an operator knows.
+pub fn unmatched(config: &Value, theirs: &[Nic], mine: &[Nic]) -> Vec<String> {
+    let known = config.pointer("/network/known_ports");
+    let called = |id: &String| {
+        let info = known.and_then(|k| k.get(id));
+        let text = |key: &str| info.and_then(|i| i.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        let there = || theirs.iter().find(|n| &n.id == id).map(|n| n.name.clone());
+        text("friendly_name").or_else(|| text("name")).or_else(there).unwrap_or_else(|| id.split_once(':').map_or(id.as_str(), |(_, rest)| rest).to_owned())
+    };
+    missing_ports(config, mine).iter().map(called).collect()
 }
 
 fn rewrite(value: &mut Value, names: &BTreeMap<String, String>) {

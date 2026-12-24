@@ -6,7 +6,7 @@
 //! Rust (backend.rs), and the panel is loaded through a loopback proxy that pins the panel's certificate
 //! (proxy.rs).
 //!
-//!   relay-desktop --reset-owner USERNAME | --restore-backup FILE [--passphrase] [--to DATABASE] | --fingerprint
+//!   relay-desktop --reset-owner USERNAME | --restore-backup FILE [--passphrase] [--to DATABASE] | --fingerprint | --leave-pair
 //!
 //! runs one command at the keyboard and exits, with Relay stopped.
 
@@ -37,7 +37,7 @@ use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, Webvie
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_deep_link::DeepLinkExt;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_window_state::AppHandleExt as _;
 
@@ -249,9 +249,28 @@ pub fn on_menu(app: &AppHandle, id: &str) {
                 let _ = t.autostart.set_checked(manager.is_enabled().unwrap_or(!on));
             }
         }
+        "leave_pair" => leave_pair(app),
         "quit" => begin_quit(app),
         _ => {}
     }
+}
+
+/// Ask, then end the pairing on this spare and say how it went.
+fn leave_pair(app: &AppHandle) {
+    let asking = app.clone();
+    app.dialog()
+        .message("This computer stops being a spare and starts as a new install. Its copy of Relay is kept in the backups folder. The main computer goes on alone.")
+        .title("Stop being a spare?")
+        .buttons(MessageDialogButtons::OkCancelCustom("Stop being a spare".into(), "Cancel".into()))
+        .show(move |ok| {
+            if ok {
+                tauri::async_runtime::spawn(async move {
+                    let backend = shell(&asking).backend.clone();
+                    let said = backend.leave_pair().await;
+                    asking.dialog().message(said).title("Spare server").show(|_| {});
+                });
+            }
+        });
 }
 
 /// The Mac menu's own Quit ends the process through AppKit, past the graceful stop, so it is replaced (with
@@ -340,7 +359,7 @@ fn prepare_environment(resources: Option<&std::path::Path>) {
 /// `--reset-owner` and the other keyboard commands: the exit code, or `None` to open the app.
 fn command() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.iter().any(|a| matches!(a.as_str(), "--reset-owner" | "--restore-backup" | "--fingerprint")) {
+    if !args.iter().any(|a| matches!(a.as_str(), "--reset-owner" | "--restore-backup" | "--fingerprint" | "--leave-pair")) {
         return None;
     }
     // The installed Windows app has no console of its own, so it opens one to ask and answer in.

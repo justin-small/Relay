@@ -63,6 +63,17 @@ impl Running {
         matches!(self.kind, Kind::Standby(_))
     }
 
+    /// On a standby whose main computer does not answer: a sentence that says so.
+    pub fn alone(&self) -> Option<String> {
+        self.spare.alone().filter(|_| self.is_standby())
+    }
+
+    /// End the pairing from the spare's side; the sentence says how it went. [`Running::role_changed`] resolves if it did.
+    pub fn leave_pair(&self) -> impl std::future::Future<Output = Result<&'static str, &'static str>> + Send + 'static {
+        let spare = Arc::clone(&self.spare);
+        async move { spare.leave().await.map(crate::spare::pair::left) }
+    }
+
     /// False once the watch over the network has ended without [`Running::stop`]: it only does so when it has failed.
     pub fn is_alive(&self) -> bool {
         match &self.kind {

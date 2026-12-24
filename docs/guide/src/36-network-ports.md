@@ -51,7 +51,9 @@ and the **Network** page warns you.
      video (intercom, Dante, NDI) use this, so they never end up on the crew
      Wi-Fi by accident.
    - **Use the default network.** The traffic carries on over the default
-     network, and the module's health says so.
+     network, and the module's health says so. **The link to the spare server**
+     has only this choice, so that one bad port cannot separate the two
+     computers.
 5. Press **Test** on a row. It shows the address the traffic leaves from, without
    sending anything.
 
@@ -80,7 +82,8 @@ Relay sends each kind of traffic out of the port you choose:
 - Relay's announcement to caption panels;
 - translation (OpenAI), Planning Center, remote access and crew notifications;
 - ProPresenter, ATEM, Tally Arbiter, alert webhooks and OSC;
-- intercom audio from the phones.
+- intercom audio from the phones;
+- the link to a [spare server](#spare-server).
 
 Relay's Dante and NDI modules, as they arrive, use the same settings.
 

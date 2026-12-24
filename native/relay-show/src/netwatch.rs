@@ -6,8 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-/// The kinds an operator can choose, as `netmap::issues` marks them; `module` is a module that has stopped working.
-pub const KINDS: [&str; 6] = ["port", "poe", "offline", "source", "note", "module"];
+/// The kinds an operator can choose, as `netmap::issues` marks them; `module` is a module that has stopped working, `spare` a spare
+/// server that is gone or could not take over.
+pub const KINDS: [&str; 7] = ["port", "poe", "offline", "source", "note", "module", "spare"];
+/// The kinds that are not read from the map.
+const OFF_MAP: [&str; 2] = ["module", "spare"];
 pub const AFTER_MIN: i64 = 10;
 pub const AFTER_MAX: i64 = 3600;
 pub const AFTER_DEFAULT: i64 = 60;
@@ -44,6 +47,11 @@ impl Settings {
         }
     }
 
+    /// Whether a chosen kind needs the map to be read.
+    pub fn need_map(&self) -> bool {
+        self.kinds.iter().any(|k| !OFF_MAP.contains(&k.as_str()))
+    }
+
     pub fn json(&self) -> Value {
         json!({"kinds": self.kinds, "devices": self.devices, "after_s": self.after_s, "button": self.button})
     }
@@ -65,6 +73,8 @@ pub fn key_of(issue: &Value) -> String {
     match kind.as_str() {
         "port" => format!("port:{}:{}", text("switch"), text("port")),
         "module" => format!("module:{}", text("module")),
+        // There is one spare, whatever is wrong with it and whatever it is called.
+        "spare" => kind,
         "poe" | "offline" => format!("{kind}:{}", text("device")),
         _ => format!("{kind}:{}", text("title")),
     }
@@ -173,6 +183,23 @@ mod tests {
         let s = Settings::read(&json!({"kinds": ["module"], "devices": ["mac:bb"]}));
         assert_eq!(wanted(&list, &s, &BTreeSet::new()).len(), 1);
         assert_eq!(key_of(&list[0]), "module:obs");
+    }
+
+    #[test]
+    fn the_spare_is_one_problem_while_what_is_wrong_with_it_changes() {
+        let s = Settings::read(&json!({"kinds": ["spare"], "devices": ["mac:bb"], "after_s": 30}));
+        let said = |detail: &str| vec![json!({"kind": "spare", "title": "The spare, Booth, is not ready", "detail": detail})];
+        let (gone, copying) = (said("Does not answer"), said("Still copying"));
+        let first = step(&BTreeMap::new(), &wanted(&gone, &s, &BTreeSet::new()), &s, 100);
+        let second = step(&first.open, &wanted(&copying, &s, &BTreeSet::new()), &s, 130);
+        assert_eq!(second.raised, ["spare"], "the time it is not ready goes on counting");
+    }
+
+    #[test]
+    fn the_map_is_read_only_for_the_kinds_on_it() {
+        let need = |kinds: Value| Settings::read(&json!({"kinds": kinds})).need_map();
+        assert!(!need(json!([])) && !need(json!(["module", "spare"])));
+        assert!(need(json!(["port"])) && need(json!(["spare", "offline"])));
     }
 
     #[test]

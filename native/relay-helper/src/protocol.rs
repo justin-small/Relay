@@ -27,6 +27,11 @@ pub enum ToHelper {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         key_pin: String,
     },
+    /// Where else this Relay may answer, as `address:port` of the operator panel: sent when it has a spare, and when that changes.
+    Addresses {
+        #[serde(default)]
+        addresses: Vec<String>,
+    },
     /// Answer to `Pair`: keep the token, connect with it from now on.
     Paired {
         helper_id: String,

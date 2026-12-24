@@ -63,6 +63,15 @@ impl Link {
         Ok(link)
     }
 
+    /// `port`, or any other when this computer refuses it: Windows keeps blocks of high ports for its virtual networks, and no
+    /// program holds those, so nothing can be closed to free one.
+    pub async fn tcp_near(port: u16, target: u16) -> Result<Arc<Self>, String> {
+        match Self::tcp(port, target).await {
+            Ok(link) => Ok(link),
+            Err(_) => Self::tcp(0, target).await,
+        }
+    }
+
     /// A fake that only answers datagrams, on `port` itself. Nothing is kept per sender: an SNMP manager asks from a new
     /// port every time, which would leave `udp` with a socket for each poll.
     pub async fn answering(port: u16, answer: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> Result<Arc<Self>, String> {

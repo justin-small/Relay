@@ -337,9 +337,7 @@ pub async fn watch(ctx: &Ctx) {
     let settings = netwatch::Settings::read(&config(ctx, "network_alerts"));
     let pool = ctx.n.gear.pool();
     let Ok(was) = open_problems(pool).await else { return };
-    let map = if settings.kinds.iter().all(|k| k == "module") {
-        Value::Null
-    } else {
+    let map = if settings.need_map() {
         match ctx.snapshot(false).await {
             Ok(map) => map,
             Err(e) => {
@@ -347,6 +345,8 @@ pub async fn watch(ctx: &Ctx) {
                 return;
             }
         }
+    } else {
+        Value::Null
     };
     let list = |k: &str| map[k].as_array().cloned().unwrap_or_default();
     let mut issues = list("issues");
@@ -358,6 +358,10 @@ pub async fn watch(ctx: &Ctx) {
     }
     if settings.kinds.contains("module") {
         issues.extend(ctx.n.modules.failing().into_iter().map(|(id, name, why)| json!({"level": "err", "kind": "module", "module": id, "title": format!("{name} has a problem"), "detail": why})));
+    }
+    if settings.kinds.contains("spare") {
+        let spare = ctx.n.host.using::<crate::spare::Spare>(crate::spare::SPARE);
+        issues.extend(spare.iter().filter_map(|s| s.trouble()));
     }
     let mut step = netwatch::step(&was, &netwatch::wanted(&issues, &settings, &skip), &settings, now());
     if !step.raised.is_empty() {

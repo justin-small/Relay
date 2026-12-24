@@ -309,6 +309,11 @@ impl Spare {
     pub(super) async fn copy_round(self: &Arc<Self>, known: &mut Known, last: bool) -> Result<bool, &'static str> {
         let (client, to) = self.client().zip(self.targets().into_iter().next()).ok_or(CUT_SHORT)?;
         let term = lock(&self.inner).saved.as_ref().map_or(0, |s| s.peer.said.term);
+        if self.port_appeared() {
+            // The settings are fitted to this computer as they arrive, so they have to arrive again.
+            known.config.clear();
+            known.tag.clear();
+        }
         let listing = client.json(to, Method::GET, &format!("/manifest?tag={}", known.tag), None, LISTED).await.map_err(|_| CUT_SHORT)?;
         let listing: Listing = serde_json::from_value(listing).map_err(|_| CUT_SHORT)?;
         self.first_copy(known).await?;
@@ -362,7 +367,9 @@ impl Spare {
                     tracing::error!("the database copied from the other Relay is damaged; keeping the one before it");
                     return Err(CUT_SHORT);
                 }
+                let wired = super::serial::wired(&tmp).await;
                 self.install_database(tmp, known.aside.clone()).await?;
+                lock(&self.inner).serial = wired;
                 known.db = listing.db;
                 known.db_next = Some(Instant::now() + started.elapsed().saturating_mul(DB_SHARE).min(DB_REST));
             } else {
@@ -374,6 +381,18 @@ impl Spare {
             self.copied(known, term).await;
         }
         Ok(whole)
+    }
+
+    /// A network port the settings choose was not here when they were copied, and one that matches it is now.
+    fn port_appeared(&self) -> bool {
+        let config = self.config();
+        let inner = lock(&self.inner);
+        let missing = files::missing_ports(&config, &inner.mine.nics);
+        if missing.is_empty() {
+            return false;
+        }
+        let matched = inner.saved.as_ref().map_or_default(|s| files::match_ports(&s.peer.nics, &inner.mine.nics));
+        missing.iter().any(|id| matched.contains_key(id))
     }
 
     /// Before anything of the other one's is put in place: this side's own data no longer counts, and is kept aside.

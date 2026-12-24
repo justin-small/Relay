@@ -75,7 +75,7 @@
   $('nkPrintLabels').addEventListener('click', () => print(labelSheet));
 
   // -- alerts -------------------------------------------------------------------------------------------------
-  const KINDS = { port: 'Slow links and port errors', poe: 'PoE near its limit', offline: 'Devices not answering', source: 'Sources not answering', note: 'Notes a source raises', module: 'A module stops working' };
+  const KINDS = { port: 'Slow links and port errors', poe: 'PoE near its limit', offline: 'Devices not answering', source: 'Sources not answering', note: 'Notes a source raises', module: 'A module stops working', spare: 'The spare server is lost or not ready' };
 
   function drawAlerts(a) {
     $('nkKinds').replaceChildren(...a.kinds.map((k) => el('label', { class: 'check' },

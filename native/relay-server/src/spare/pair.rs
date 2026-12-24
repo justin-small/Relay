@@ -13,7 +13,7 @@ use super::files::Nic;
 use super::link::{Client, Failed, Trust};
 use super::rules::{Role, Said};
 use super::state::{self, Beat, Peer, Saved};
-use super::{blocking, can_read, lock, Spare, NOT_SAVED};
+use super::{blocking, can_read, lock, port, Spare, NOT_SAVED};
 
 /// Where a spare asks.
 pub const ADDRESS: &str = "/api/spare/pair";
@@ -21,6 +21,13 @@ const ANSWER: Duration = Duration::from_secs(20);
 /// Long enough for the page that says it worked to reach the browser.
 const SHOWN: Duration = Duration::from_secs(1);
 
+/// How long the other one gets to hear that this one leaves.
+const LEAVING: Duration = Duration::from_secs(6);
+
+const NOT_PAIRED: &str = "This computer is not a spare.";
+const RUNNING: &str = "Relay is running on this computer. Stop it first.";
+const IN_CHARGE: &str = "This computer was in charge when Relay last ran here, so it is not the spare. End the pairing on the Spare server page instead.";
+const NEWEST: &str = "This computer was in charge last and may hold the newest changes. Start Relay on both computers, wait until this one has copied the other, then try again.";
 const HAS_ONE: &str = "This Relay already has a spare. Remove it on the Spare server page first.";
 const NO_CERT: &str = "The operator panel's certificate could not be read.";
 
@@ -45,18 +52,10 @@ pub struct Given {
     same_computer: bool,
 }
 
-/// The link's socket on `saved`, else on the usual port, else on any.
-pub(super) fn open_port(saved: u16) -> Result<(std::net::TcpListener, u16), String> {
-    let ports = [saved, state::PORT, 0];
-    let tried = ports.iter().skip(usize::from(saved == 0)).map(|p| crate::listen::bind("0.0.0.0", *p));
-    let mut last = String::new();
-    for bound in tried {
-        match bound.and_then(|l| l.local_addr().map(|a| (l, a.port()))) {
-            Ok(open) => return Ok(open),
-            Err(e) => crate::listen::why(&e).clone_into(&mut last),
-        }
-    }
-    Err(last)
+/// A socket for the link on the usual port, else on any. The two have not met yet, so it is open everywhere at first.
+fn open_port() -> Result<(std::net::TcpListener, u16), String> {
+    let (sockets, port) = port::open(&[port::EVERYWHERE.to_owned()], 0)?;
+    sockets.into_iter().next().map(|l| (l, port)).ok_or_else(|| "it could not be opened".to_owned())
 }
 
 fn plain_id(id: &str) -> bool {
@@ -64,7 +63,7 @@ fn plain_id(id: &str) -> bool {
 }
 
 fn peer_of(beat: &Beat) -> Peer {
-    Peer { said: beat.said.clone(), name: beat.name.clone(), addresses: beat.addresses.clone(), port: beat.port, dns: beat.dns.clone(), nics: beat.nics.clone() }
+    Peer { said: beat.said.clone(), name: beat.name.clone(), addresses: beat.addresses.clone(), link: beat.link.clone(), port: beat.port, dns: beat.dns.clone(), nics: beat.nics.clone() }
 }
 
 impl Spare {
@@ -77,6 +76,7 @@ impl Spare {
             version: self.version.clone(),
             leaving: None,
             addresses: inner.mine.addresses.clone(),
+            link: Vec::new(),
             port,
             dns: inner.mine.dns.clone(),
             nics,
@@ -86,6 +86,7 @@ impl Spare {
             permit: String::new(),
             copied: 0,
             removed: false,
+            left: false,
         }
     }
 
@@ -156,7 +157,7 @@ impl Spare {
         let vault = self.settings.secretbox().export().map_err(|_| failed("the settings key could not be read".into()))?;
         let secret = state::random_hex(32);
         let sealed = self.settings.secretbox().seal(&secret, state::PURPOSE).map_err(|_| failed("the secret could not be sealed".into()))?;
-        let (listener, port) = open_port(0).map_err(failed)?;
+        let (listener, port) = open_port().map_err(failed)?;
         let old = lock(&self.inner).saved.as_ref().map(|s| s.me.clone());
         let me = Said {
             term: old.as_ref().map_or(0, |o| o.term).max(theirs.said.term).saturating_add(1),
@@ -186,7 +187,7 @@ impl Spare {
         let me = Arc::clone(self);
         let (listener, port) = blocking(move || {
             me.read_facts();
-            open_port(0)
+            open_port()
         })
         .await
         .unwrap_or_else(|| Err("it did not finish".into()))
@@ -250,6 +251,53 @@ impl Spare {
         *lock(&self.codes) = Codes::default();
         self.persist_soon().await;
         Some(name)
+    }
+
+    /// End the pairing from the spare's side. This computer becomes a new install at its next start and the other one goes on
+    /// alone. True when the other one has heard it; one that has not still lists this spare until it is removed there.
+    pub async fn leave(self: &Arc<Self>) -> Result<bool, &'static str> {
+        {
+            let mut inner = lock(&self.inner);
+            let saved = inner.saved.as_mut().filter(|s| !s.removed && !s.forget).ok_or(NOT_PAIRED)?;
+            if saved.me.role == Role::Active || saved.go {
+                return Err(IN_CHARGE);
+            }
+            // It was in charge last, as far as it knows: its data may be the only copy of the newest changes.
+            if saved.me.fresh {
+                return Err(NEWEST);
+            }
+            (saved.forget, saved.left) = (true, true);
+        }
+        let me = Arc::clone(self);
+        if !matches!(blocking(move || me.persist()).await, Some(Ok(()))) {
+            if let Some(saved) = lock(&self.inner).saved.as_mut() {
+                (saved.forget, saved.left) = (false, false);
+            }
+            return Err(NOT_SAVED);
+        }
+        let told = tokio::time::timeout(LEAVING, self.say()).await.unwrap_or(false);
+        self.change.send_replace(true);
+        Ok(told)
+    }
+
+    /// [`Self::leave`] from the keyboard, with Relay stopped. The answer is a sentence either way.
+    pub async fn leave_stopped(self: &Arc<Self>) -> Result<&'static str, &'static str> {
+        let port = lock(&self.inner).saved.as_ref().map(|s| s.port).ok_or(NOT_PAIRED)?;
+        // A Relay that runs would write its own state over this, and go on as a spare that the other one has let go.
+        let link = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        if tokio::time::timeout(Duration::from_secs(2), link).await.is_ok_and(|r| r.is_ok()) {
+            return Err(RUNNING);
+        }
+        self.leave().await.map(left)
+    }
+}
+
+/// What to say once this computer has left the pair; `told` is what [`Spare::leave`] gave.
+pub const fn left(told: bool) -> &'static str {
+    if told {
+        "This computer is no longer a spare. It starts as a new install, and its copy is kept in the backups folder."
+    } else {
+        "This computer is no longer a spare. It starts as a new install, and its copy is kept in the backups folder. The other computer did not answer, so remove the spare on its Spare server page too."
     }
 }
 

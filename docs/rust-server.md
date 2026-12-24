@@ -1539,7 +1539,8 @@ No release needs Python. `launch.rs` is the whole start and stop; `relay-server`
   helper hub are still the app's while one is behind the server.
 - **What Python did at start-up** and the server now does: the core migrations (`relay-auth`), the daily encrypted backup and
   audit-log pruning (`dbbackup.rs`, the same file format, so either server restores the other's backups), an older config's
-  audio input and blocklist (`upgrade.rs`), and `--reset-owner`, `--restore-backup`, `--fingerprint` (`cli.rs`).
+  audio input and blocklist (`upgrade.rs`), and `--reset-owner`, `--restore-backup`, `--fingerprint` (`cli.rs`, which also
+  has `--leave-pair`, `docs/spare-server.md`).
 - **Desktop.** `desktop/src-tauri` runs the server on a thread and Tokio runtime of its own; restart drops the runtime. A
   panic in a server task is logged and does not end the app, so its release profile does not use `panic = "abort"`. Its
   `.cargo/config.toml` and `build.rs` repeat the linker flags libwebrtc needs.

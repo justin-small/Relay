@@ -80,6 +80,8 @@ struct Inner {
     fails: Vec<Instant>,
     connections: HashMap<String, Connection>,
     serial: u64,
+    /// Where else this Relay may answer, as `address:port`; empty without a spare.
+    addresses: Vec<String>,
 }
 
 pub struct Hub {
@@ -146,6 +148,10 @@ pub fn clean_caps(raw: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn addresses_frame(addresses: &[String]) -> Option<String> {
+    (!addresses.is_empty()).then(|| json!({"type": "addresses", "addresses": addresses}).to_string())
+}
+
 fn refused(reason: &str) -> String {
     json!({"type": "refused", "reason": reason}).to_string()
 }
@@ -184,6 +190,21 @@ impl Hub {
     pub fn with_key_pin(mut self, key_pin: String) -> Self {
         self.key_pin = key_pin;
         self
+    }
+
+    /// Where else a helper may find this Relay: at its spare, and at the address the two share. Told to every helper when it
+    /// connects, and to those connected when it changes.
+    pub fn answers_at(&self, addresses: Vec<String>) {
+        let mut inner = self.lock();
+        if inner.addresses == addresses {
+            return;
+        }
+        inner.addresses = addresses;
+        if let Some(frame) = addresses_frame(&inner.addresses) {
+            for connection in inner.connections.values() {
+                connection.out.try_send_text(frame.clone());
+            }
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -376,6 +397,9 @@ impl Hub {
             welcome["key_pin"] = json!(self.key_pin);
         }
         out.try_send_text(welcome.to_string());
+        if let Some(frame) = addresses_frame(&inner.addresses) {
+            out.try_send_text(frame);
+        }
         let conn = Connection { serial, name, caps, connected_at: now(), out, pending: HashMap::new(), next_id: 1 };
         Ok(Some((serial, inner.connections.insert(id.to_owned(), conn))))
     }

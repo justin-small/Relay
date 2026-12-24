@@ -20,7 +20,7 @@ import threading
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import check, done, eq, section, skip, wait_for  # noqa: E402
+from _harness import check, done, eq, no_display, section, skip, wait_for  # noqa: E402
 from _live import PASSWORD, Live, skip_without_server  # noqa: E402
 from _style_probe import EXEMPT, PROBE  # noqa: E402
 
@@ -146,7 +146,7 @@ def clean(path, r, seen):
 try:
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(env=no_display())
         except PlaywrightError as e:
             relay.stop()
             unavailable(f"Playwright's Chromium is not installed ({str(e).splitlines()[0]})")

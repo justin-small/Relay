@@ -56,6 +56,14 @@ Relay's (`docs/spare-server.md`), keep that key, so they need no new pairing. A 
 to do this must be paired again when the certificate changes.
 With no pin, `wss://` uses the public root certificates, which suits a Relay behind a proxy with a real certificate.
 
+### A Relay with a spare
+
+A Relay that has a spare tells its helpers where else it may answer. A helper paired with `wss://` and a pin keeps up to eight of
+those addresses in its settings (`others`). When the address it was paired with does not answer within 5 seconds, it tries the
+others all at once and takes the first that shows the pinned certificate or key; the token is sent only after that check. The
+address it was paired with is always tried first. Pairing again clears the list. Any other helper ignores the addresses, because
+nothing would vouch for who answers there: pair it with the shared address instead.
+
 ### Sleep and flaky networks
 
 The helper pings Relay every 20 seconds and drops the connection when nothing at all has arrived for 50, then dials
@@ -83,6 +91,7 @@ The helper opens `ws(s)://<relay>/ws/helper` and sends JSON text frames (at most
 | --- | --- |
 | `paired {helper_id, token}` | Keep the token |
 | `welcome {relay_version, key_pin?}` | Hello accepted. `key_pin` is the SHA-256 of the operator panel's public key, in hex |
+| `addresses {addresses}` | Where else this Relay may answer, as `IP:port`. Sent after `welcome` when there is a spare, and again when the list changes. An older helper ignores it |
 | `call {id, cap, op, args}` | Run an operation; answer with the same `id` |
 | `ping` | Heartbeat |
 | `refused {reason}` | Bad token or removed helper: the helper stops until paired again |

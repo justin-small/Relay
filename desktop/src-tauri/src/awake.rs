@@ -100,12 +100,11 @@ impl Drop for Hold {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))] // a Linux runner need not have systemd
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(any(windows, target_os = "macos"))] // a Linux runner need not have systemd
     fn the_computer_is_held_awake_only_while_capturing() {
         let mut awake = Awake::default();
         awake.follow(Status::Running);

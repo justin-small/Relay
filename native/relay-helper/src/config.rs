@@ -22,6 +22,10 @@ pub struct Config {
     /// same key is trusted too: Relay's next one, or the one its spare presents.
     #[serde(default)]
     pub tls_key: String,
+    /// Where else this Relay may answer (its spare, the address the two share), as `address:port`, told by Relay itself. Tried
+    /// when `relay_url` does not answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<String>,
     #[serde(default)]
     pub propresenter: ProPresenterConfig,
     #[serde(default)]

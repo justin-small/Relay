@@ -62,6 +62,20 @@ async fn site(tag: &str, on: &[&str]) -> Site {
     Site { dir, auth, registry, router: admin_route(Arc::clone(&acc), shell).merge(relay_server::modules_routes::routes(acc, registry_for_routes)) }
 }
 
+/// The crew invite's second link is made from the name Relay announces, which on a spare is not this computer's own (#1194).
+#[tokio::test]
+async fn the_invite_uses_the_announced_name_when_the_computer_has_another() {
+    use relay_core::caps::PageService;
+    let s = site("localname", &[]).await;
+    let config_path = s.dir.join("config.json");
+    let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
+    let accounts = Accounts::with_fail_delay(s.auth.clone(), Pages::new(&app_dir), config_path.clone(), Duration::ZERO);
+    let pages = relay_server::modulehost::ModulePages { accounts, registry: Arc::clone(&s.registry), config_path: config_path.clone(), install_name: "Booth Spare".into() };
+    assert_eq!(pages.local_name().as_deref(), Some("relay-booth-spare.local"), "no name is saved yet");
+    std::fs::write(&config_path, json!({"announce_name": "Main Hall"}).to_string()).unwrap();
+    assert_eq!(pages.local_name().as_deref(), Some("relay-main-hall.local"));
+}
+
 /// A module that is only a declaration: the server's tests may not name a module crate (`tests/test_rust_modules.py`), and what is
 /// checked here is the page the server draws from what a module declares, using the real templates under `app/modules/<id>/`.
 struct Stub {
