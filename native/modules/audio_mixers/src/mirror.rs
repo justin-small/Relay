@@ -20,7 +20,7 @@ pub struct Strip {
     pub colour: Option<String>,
     pub muted: Option<bool>,
     pub db: Option<f64>,
-    /// dBFS, X32 and M32 only.
+    /// dBFS; only heard from a desk whose model has `meters`.
     pub meter: Option<f64>,
     /// Mix n: (on, dB).
     pub sends: BTreeMap<u32, (Option<bool>, Option<f64>)>,
@@ -253,9 +253,13 @@ impl Mirror {
         self.set_meters([(key, dbfs)]);
     }
 
-    /// Several meters under one lock, for a packet that carries them all.
+    /// Several meters under one lock, for a packet that carries them all. A desk that is not connected keeps none: a WING's come over a connection of
+    /// their own, which may outlast the desk's by a moment.
     pub fn set_meters<'a>(&self, meters: impl IntoIterator<Item = (&'a str, Option<f64>)>) {
         let mut st = self.read();
+        if !st.connected {
+            return;
+        }
         for (key, dbfs) in meters {
             if let Some(s) = st.strip_mut(key) {
                 s.meter = dbfs.map(|v| crate::models::round_to(v.clamp(-90.0, 20.0), 1));

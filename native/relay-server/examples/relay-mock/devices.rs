@@ -398,6 +398,9 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
             desk.set("/ch/1/mute", Arg::Int(0));
             desk.set("/ch/1/fdr", Arg::Float(-10.0));
             desk.set("/$ctl/lib/$actidx", Arg::Int(2));
+            if let Some(meters) = &desk.meters {
+                meters.set((0xA0, 0), [-12.0; 4]);
+            }
         } else {
             desk.set("/ch/01/config/name", Arg::from("Pastor"));
             desk.set("/ch/01/mix/on", Arg::Int(1));
@@ -406,9 +409,11 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
         let link = Link::udp(port, desk.port).await?;
         let (see, act) = (Arc::clone(&desk), Arc::clone(&desk));
         let runtime = tokio::runtime::Handle::current();
-        out.push(Device::new(id, name, "Audio mixers")
-            .setup(&[("Model", name), ("Host", "127.0.0.1")])
-            .link(link)
+        let mut device = Device::new(id, name, "Audio mixers").setup(&[("Model", name), ("Host", "127.0.0.1")]).link(link);
+        if let Some(meters) = &desk.meters {
+            device = device.link(Link::tcp(2222, meters.port).await?);
+        }
+        out.push(device
             .state(move || {
                 let mut got = mixers::lock(&see.got);
                 let old = got.len().saturating_sub(20);

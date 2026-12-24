@@ -77,7 +77,7 @@ fn offer(host: &Host) {
         ("furman.sequence_off", "Sequence power off", "Switches the outlets off in reverse order.", "sequence_off"),
         ("furman.all_off", "Switch all power outlets off", "Switches every switched outlet off at once.", "all_off"),
     ] {
-        commands::offer(host, id, name, Command::post(label, about, "furman.control", Risk::Confirm, "/api/admin/furman/control").with("action", action).arg(unit()));
+        commands::offer(host, id, name, Command::post(label, about, "furman.control", Risk::Confirm, "/api/admin/furman/control").with("action", action).arg(unit()).reads("/api/admin/furman"));
     }
 }
 

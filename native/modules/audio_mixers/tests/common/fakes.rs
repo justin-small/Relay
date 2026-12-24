@@ -335,6 +335,158 @@ pub async fn yamaha_cl() -> Cl {
     Cl { wire, state }
 }
 
+// -- The meters of a WING -------------------------------------------------------------------------------------------------------------
+/// What one connection has asked for so far.
+#[derive(Default)]
+struct MeterAsk {
+    escaped: bool,
+    channel: u8,
+    /// The message being read on the meter channel.
+    said: Vec<u8>,
+    port: u16,
+    id: [u8; 4],
+    /// The strips of the report, by (type, index), and when it was last named.
+    wanted: Vec<(u8, u8)>,
+    named: Option<std::time::Instant>,
+}
+
+impl MeterAsk {
+    /// Bytes off the wire: `DF Dn` picks channel n, `DF DE` is a `DF` that is data. How often the report was named in them.
+    fn feed(&mut self, data: &[u8]) -> usize {
+        let mut named = 0;
+        for &b in data {
+            let mut byte = b;
+            if std::mem::take(&mut self.escaped) {
+                match b {
+                    0xDE => byte = 0xDF,
+                    0xD0..=0xDD => {
+                        self.channel = b - 0xD0;
+                        continue;
+                    }
+                    _ => {}
+                }
+            } else if b == 0xDF {
+                self.escaped = true;
+                continue;
+            }
+            if self.channel != 3 {
+                continue;
+            }
+            self.said.push(byte);
+            match self.said[..] {
+                [0xD3, a, b] => self.port = u16::from_be_bytes([a, b]),
+                [0xD4, a, b, c, d] => {
+                    self.id = [a, b, c, d];
+                    // Naming a report that has ended does not bring it back: the strips are asked for again.
+                    self.named = Some(std::time::Instant::now());
+                    named += 1;
+                }
+                [0xDC, .., 0xDE] => self.wanted = self.said[1..self.said.len() - 1].as_chunks::<2>().0.iter().map(|&[kind, index]| (kind, index)).collect(),
+                [0xD3 | 0xD4 | 0xDC, ..] => continue,
+                _ => {}
+            }
+            self.said.clear();
+        }
+        named
+    }
+}
+
+/// A WING's native port: takes a request for meters over TCP and sends them over UDP, twenty times a second, until they are no longer asked for.
+pub struct WingMeters {
+    pub port: u16,
+    /// Input left and right, output left and right in dB, by (type, index): `A0` a channel, `A2` a bus, counted from 0. The rest are silent.
+    pub levels: Arc<Mutex<HashMap<(u8, u8), [f32; 4]>>>,
+    /// How often a report was asked for or kept alive, and how many connections were made.
+    pub named: Arc<AtomicUsize>,
+    pub connections: Arc<AtomicUsize>,
+    pub open: Arc<AtomicUsize>,
+    /// How long a report lasts: five seconds on a desk.
+    lasts: Arc<Mutex<Duration>>,
+    /// Takes requests and sends nothing.
+    pub mute: Arc<AtomicBool>,
+    tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Drop for WingMeters {
+    fn drop(&mut self) {
+        lock(&self.tasks).drain(..).for_each(|t| t.abort());
+    }
+}
+
+impl WingMeters {
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let me = Self {
+            port: listener.local_addr().expect("addr").port(),
+            levels: Arc::default(),
+            named: Arc::default(),
+            connections: Arc::default(),
+            open: Arc::default(),
+            lasts: Arc::new(Mutex::new(Duration::from_secs(5))),
+            mute: Arc::default(),
+            tasks: Arc::default(),
+        };
+        let (levels, named, connections, open) = (Arc::clone(&me.levels), Arc::clone(&me.named), Arc::clone(&me.connections), Arc::clone(&me.open));
+        let (lasts, mute, tasks) = (Arc::clone(&me.lasts), Arc::clone(&me.mute), Arc::clone(&me.tasks));
+        let accept = tokio::spawn(async move {
+            while let Ok((mut stream, peer)) = listener.accept().await {
+                connections.fetch_add(1, Ordering::SeqCst);
+                open.fetch_add(1, Ordering::SeqCst);
+                let (count, levels, named) = (Count(Arc::clone(&open)), Arc::clone(&levels), Arc::clone(&named));
+                let (lasts, mute) = (Arc::clone(&lasts), Arc::clone(&mute));
+                let conn = tokio::spawn(async move {
+                    let _count = count;
+                    let udp = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+                    let (mut ask, mut buf, mut tick) = (MeterAsk::default(), vec![0u8; 4096], tokio::time::interval(Duration::from_millis(50)));
+                    loop {
+                        tokio::select! {
+                            n = stream.read(&mut buf) => {
+                                let Ok(n @ 1..) = n else { return };
+                                named.fetch_add(ask.feed(&buf[..n]), Ordering::SeqCst);
+                            }
+                            _ = tick.tick() => {
+                                if ask.named.is_some_and(|at| at.elapsed() >= *lock(&lasts)) {
+                                    ask.wanted.clear();
+                                }
+                                if ask.wanted.is_empty() || mute.load(Ordering::SeqCst) {
+                                    continue;
+                                }
+                                let packet = meter_packet(ask.id, &ask.wanted, &lock(&levels));
+                                let _ = udp.send_to(&packet, (peer.ip(), ask.port)).await;
+                            }
+                        }
+                    }
+                });
+                lock(&tasks).push(conn);
+            }
+        });
+        lock(&me.tasks).push(accept);
+        me
+    }
+
+    /// End a report sooner than a real desk, so a test need not wait five seconds.
+    pub fn lasts(&self, time: Duration) {
+        *lock(&self.lasts) = time;
+    }
+
+    pub fn set(&self, strip: (u8, u8), db: [f32; 4]) {
+        lock(&self.levels).insert(strip, db);
+    }
+}
+
+/// The report's id, then eight words a strip in 1/256 dB: the four levels, gate key and gain, dynamics key and gain.
+pub fn meter_packet(id: [u8; 4], strips: &[(u8, u8)], levels: &HashMap<(u8, u8), [f32; 4]>) -> Vec<u8> {
+    let mut packet = id.to_vec();
+    for strip in strips {
+        let level = levels.get(strip).copied().unwrap_or([-128.0; 4]);
+        // A gate and a compressor that are wide open: 0 dB, which must not be shown as a level.
+        for db in level.into_iter().chain([0.0; 4]) {
+            packet.extend(((db * 256.0) as i16).to_be_bytes());
+        }
+    }
+    packet
+}
+
 // -- Behringer over OSC -------------------------------------------------------------------------------------------------------------
 /// An X32 or a WING: answers a query (an address with no arguments) with what it holds and stores a set.
 pub struct Osc {
@@ -348,6 +500,8 @@ pub struct Osc {
     remembers: Mutex<Duration>,
     task: JoinHandle<()>,
     silent: Arc<AtomicBool>,
+    /// A WING's meters are not on OSC.
+    pub meters: Option<WingMeters>,
 }
 
 impl Drop for Osc {
@@ -419,7 +573,8 @@ impl Osc {
                 }
             }
         });
-        Self { port, got, values, sock, subscriber, remembers: Mutex::new(Duration::from_secs(10)), task, silent }
+        let meters = if wing { Some(WingMeters::start().await) } else { None };
+        Self { port, got, values, sock, subscriber, remembers: Mutex::new(Duration::from_secs(10)), task, silent, meters }
     }
 
     /// Switched off (`false`), a UDP desk hears and answers nothing, and forgets who had asked; its socket stays, so it comes

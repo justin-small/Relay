@@ -1432,6 +1432,7 @@ page, its script and the three permissions (`audio_mixers.view`, `.control`, `.m
 | `models.py` | `models.rs` (the desk table, the tested list) |
 | `osc.py`, `ah.py` (Allen & Heath MIDI, SQ NRPN, AH-Net) | `osc.rs`, `ah.rs` |
 | `behringer.py`, `yamaha.py` | `behringer.rs` (X32 / M32 and WING OSC), `yamaha.rs` (RCP) |
+| (new, #1148) | `wing_meters.rs`: a WING's level meters, asked for over TCP 2222 and sent back to a UDP port the system picks, so a firewall on Relay's computer must let the desk in |
 | `mirror.py` | `mirror.rs` |
 | `showfile.py` | `showfile.rs` (tar.gz, with the same decompression cap) |
 | `drivers.py` | `drivers.rs`: one task per desk, TCP or UDP through `Host::net()` under the `audio_mixers` traffic class |

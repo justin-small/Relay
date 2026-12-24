@@ -17,6 +17,7 @@ use relay_module_audio_mixers::ah::{self, Ah};
 use relay_module_audio_mixers::board;
 use relay_module_audio_mixers::drivers::{Tuning, NOT_CONNECTED, NO_NAMES};
 use relay_module_audio_mixers::mirror::Mirror;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use relay_module_audio_mixers::models::{model, OFF_DB};
@@ -131,6 +132,61 @@ async fn the_wing_follows_the_desk() {
     assert_eq!(w.mirror.strip("in1").unwrap().muted, Some(true), "mute 1 is muted");
     assert_eq!(s.control("w", "scene", None, &json!(3)), "", "Relay recalls");
     wait_for("by index, then GO", || fw.heard("/$ctl/lib/$action", &[Arg::from("GO")]) && fw.value("/$ctl/lib/$actionidx") == Some(Arg::Int(3))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wings_meters_are_read() {
+    let fw = Osc::start(true).await;
+    fw.set("/$ctl/lib/$actidx", Arg::Int(2));
+    let fm = fw.meters.as_ref().unwrap();
+    // Channel 1 with its fader down, channel 40 louder on the right, and bus 16, whose output is what counts.
+    fm.set((0xA0, 0), [-12.5, -40.0, -128.0, -128.0]);
+    fm.set((0xA0, 39), [-30.0, -20.0, 0.0, 0.0]);
+    fm.set((0xA2, 15), [0.0, 0.0, -6.0, -9.0]);
+    // A report ends sooner than this test, and Relay keeps it alive far more often than that.
+    fm.lasts(Duration::from_millis(600));
+    let waits = Tuning { wing_meters_port: fm.port, wing_meters_renew: Duration::from_millis(150), ..tuning() };
+    let r = rig_with(json!({"desks": [desk("w", "Hall", "wing", fw.port)]}), waits);
+    r.start().await;
+    let w = r.service().desk("w").expect("desk");
+    let meter = |key: &str| w.mirror.strip(key).unwrap().meter;
+    wait_for("meters", || meter("in1").is_some()).await;
+    assert_eq!((meter("in1"), meter("in40"), meter("mix16")), (Some(-12.5), Some(-20.0), Some(-6.0)));
+    assert_eq!((meter("in2"), meter("mix1")), (Some(-90.0), Some(-90.0)), "silence");
+    assert_eq!((meter("main1"), meter("dca1")), (None, None), "not asked for");
+    let shown = r.service().snapshot(true);
+    assert_eq!((&shown["desks"][0]["meters"], &shown["desks"][0]["strips"][0]["meter"]), (&json!(true), &json!(-12.5)), "as the page is told");
+
+    wait_for("they are kept alive for twice as long as a report lasts", || fm.named.load(Ordering::SeqCst) >= 9).await;
+    fm.set((0xA0, 0), [-3.0; 4]);
+    wait_for("a new level", || meter("in1") == Some(-3.0)).await;
+    assert_eq!(fm.connections.load(Ordering::SeqCst), 1, "all over one connection");
+
+    fm.mute.store(true, Ordering::SeqCst);
+    wait_for("meters that stop are not left standing", || meter("in1").is_none() && meter("mix16").is_none()).await;
+    assert!(w.driver.connected(), "the desk is still there");
+    fm.mute.store(false, Ordering::SeqCst);
+    wait_for("they are asked for again", || meter("in1") == Some(-3.0)).await;
+
+    // The desk is gone, though its meters still come: none is shown for it.
+    w.mirror.link(false);
+    w.mirror.set_meters([("in1", Some(-3.0))]);
+    assert_eq!(meter("in1"), None);
+    r.module.stop().await;
+    wait_for("switched off, its connection closes", || fm.open.load(Ordering::SeqCst) == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wing_without_meters_still_works() {
+    let fw = Osc::start(true).await;
+    fw.set("/$ctl/lib/$actidx", Arg::Int(2));
+    fw.set("/ch/1/name", Arg::from("Choir"));
+    let r = rig(json!({"desks": [desk("w", "Hall", "wing", fw.port)]}));
+    r.start().await;
+    let w = r.service().desk("w").expect("desk");
+    wait_for("it is read", || w.mirror.strip("in1").is_some_and(|i| i.name.as_deref() == Some("Choir"))).await;
+    assert_eq!((w.driver.connected(), w.driver.error()), (true, String::new()), "no meters is not a lost desk");
+    assert_eq!(w.mirror.strip("in1").unwrap().meter, None);
 }
 
 /// Four desks at once, the way an install runs them, for what the rest of Relay asks of the module.

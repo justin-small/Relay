@@ -6,6 +6,7 @@ use relay_module_audio_mixers::board::strip_list;
 use relay_module_audio_mixers::models::{db_to_pos, model, pos_to_db, OFF_DB};
 use relay_module_audio_mixers::osc::{self, Arg};
 use relay_module_audio_mixers::settings::clean_settings;
+use relay_module_audio_mixers::wing_meters::{self, Meters};
 use relay_module_audio_mixers::yamaha::{self, Line, Val};
 use relay_module_audio_mixers::behringer as bh;
 use serde_json::json;
@@ -173,6 +174,29 @@ fn x32_and_wing_addresses() {
     assert_eq!(bh::wing_colour_value("red"), 9.0);
     assert_eq!(bh::wing_scenes(&[Arg::from("$scenes list [Walk in, Worship ,Sermon]")]), Some(vec!["Walk in".to_owned(), "Worship".to_owned(), "Sermon".to_owned()]));
     assert_eq!(osc::parse(&osc::message("/meters/0", &[Arg::Blob(vec![1, 2, 3])])), vec![("/meters/0".to_owned(), vec![Arg::Blob(vec![1, 2, 3])])]);
+}
+
+#[test]
+fn wing_meter_messages() {
+    let meters = Meters::new(m("wing"));
+    // The meter channel, the port, the report's id, forty channels and sixteen buses counted from 0, and back to the desk's own channel.
+    let mut want = hex("DFD3D31F90D4524C4159DC");
+    want.extend((0..40).flat_map(|n| [0xA0, n]).chain((0..16).flat_map(|n| [0xA2, n])));
+    want.extend(hex("DEDFD1"));
+    assert_eq!(meters.subscribe(8080), want);
+    assert_eq!(meters.subscribe(0xDFDF)[..8], hex("DFD3D3DFDEDFDED4"), "a DF in the port is escaped");
+    assert_eq!(wing_meters::renew(), hex("DFD3D4524C4159DFD1"));
+
+    let mut packet = b"RLAY".to_vec();
+    packet.extend(vec![0x80; 56 * 16]);
+    packet[4..8].copy_from_slice(&hex("F600F380"));
+    packet[4 + 40 * 16..][..8].copy_from_slice(&hex("00000000FA00FA01"));
+    let got: Vec<(&str, f64)> = meters.read(&packet).unwrap().collect();
+    assert_eq!((got.len(), got[0], got[40]), (56, ("in1", -10.0), ("mix1", -6.0 + 1.0 / 256.0)));
+    assert!(meters.read(&packet[..packet.len() - 1]).is_none(), "cut short");
+    assert_eq!(meters.read(&[packet.as_slice(), &[1, 2, 3]].concat()).unwrap().count(), 56, "more than was asked for is ignored");
+    packet[0] = b'X';
+    assert!(meters.read(&packet).is_none(), "another report");
 }
 
 #[test]
