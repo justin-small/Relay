@@ -984,7 +984,11 @@ pub fn build_song(song: &Song) -> Fallible<Vec<u8>> {
     if !song.notes.is_empty() {
         put_str(&mut pres, "notes", &song.notes)?;
     }
-    for (label, attr) in [(&song.music_key, "user"), (&song.original_key, "original")] {
+    // ProPresenter moves chords by the distance from the original key to the user's, and reads a key left out as Ab: with
+    // only one of the two given, the other is the same key, so the chords show as typed.
+    let user = if song.music_key.is_empty() { &song.original_key } else { &song.music_key };
+    let original = if song.original_key.is_empty() { &song.music_key } else { &song.original_key };
+    for (label, attr) in [(user, "user"), (original, "original")] {
         if !label.is_empty() {
             let (key, scale) = key_to_proto(label).ok_or_else(|| FileError::new(format!("'{label}' is not a musical key Relay knows (try G, F#m or Bb).")))?;
             put_num(&mut pres, &format!("music.{attr}.music_key"), f64::from(key))?;

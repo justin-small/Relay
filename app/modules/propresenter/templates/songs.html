@@ -4,6 +4,23 @@
     <p class="sub">Build a song, check how the slides will look, and send it to ProPresenter. ProPresenter cannot make a song over its network, so the Relay Helper on the ProPresenter computer opens the file for it.</p>
     <p class="note" id="sngAccessNote" hidden>You can read songs here but not send them.</p>
     <div id="sngHelper"></div>
+    <details class="sect" id="sngCcliBox">
+      <summary>CCLI song list</summary>
+      <p class="note">The songs ProPresenter logged for CCLI on its own computer, for your report after a service. Relay reads the log through the Relay Helper and changes nothing.</p>
+      <div class="ctl">
+        <label for="sngCcliDays">Shown in</label>
+        <select id="sngCcliDays" class="sm">
+          <option value="1">the last 24 hours</option>
+          <option value="7">the last 7 days</option>
+          <option value="31">the last 31 days</option>
+          <option value="0">the whole log</option>
+        </select>
+        <button type="button" class="sm" id="sngCcliShow">Show</button>
+        <a id="sngCcliCsv" href="/api/admin/propresenter/ccli?days=1&amp;format=csv" download hidden>Download CSV</a>
+      </div>
+      <div class="note" id="sngCcliMsg" hidden></div>
+      <dl id="sngCcliList"></dl>
+    </details>
     <section>
       <div class="sngmeta">
         <div class="field"><label for="sngTitle">Song title</label><input id="sngTitle" maxlength="200"></div>

@@ -142,6 +142,32 @@ pub type NotifyFn = dyn Fn(String, Vec<i64>) -> BoxFuture<'static, Option<i64>> 
 
 pub struct CrewNotify(pub Box<NotifyFn>);
 
+/// `Arc<CrewPosition>` provided as `crew.position` while the crew module is on: who is serving a team or position today, and a checklist another
+/// module keeps for one. The RF monitor writes its pre-service check there and pages the audio position (#365).
+pub const CREW_POSITION: &str = "crew.position";
+
+pub type PositionMembersFn = dyn Fn(String, String) -> BoxFuture<'static, Vec<i64>> + Send + Sync;
+pub type PositionCheckFn = dyn Fn(PositionCheck) -> BoxFuture<'static, bool> + Send + Sync;
+
+/// A checklist a module writes for one position: one per `source`, replaced by the next write. An item that passed is ticked for the people in the
+/// position, one that failed is left open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PositionCheck {
+    pub source: String,
+    pub title: String,
+    pub position_ref: String,
+    pub position: String,
+    /// `(text, passed)`.
+    pub items: Vec<(String, bool)>,
+}
+
+pub struct CrewPosition {
+    /// The account ids of the people on today's plan in `(position_ref, position name)`.
+    pub members: Box<PositionMembersFn>,
+    /// Whether the checklist was written.
+    pub check: Box<PositionCheckFn>,
+}
+
 /// `Arc<WirelessReadings>` provided as `wireless_mics.readings` while Wireless mics is on: every receiver channel and manual mic as it is now,
 /// `[{"name", "present", "online", "rf_dbm", "battery"}]` (`present`: its transmitter is on and heard; `rf_dbm` and `battery` are null when not
 /// known). The RF monitor compares its SDR readings with them (#365).
@@ -894,6 +920,26 @@ pub trait AlertButtons: Send + Sync + 'static {
     }
 }
 
+/// `Arc<SerialConnectionsCap>`: the serial connections the operator saved on System > Connections, so a module can open
+/// its own `relay_links::serial::Link` to one. Read it again before using a handle: the operator may have changed it.
+pub const SERIAL_CONNECTIONS: &str = "core.serial_connections";
+
+/// One saved serial connection. `link` is what `relay_links::serial::Settings::clean` reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedSerial {
+    pub id: i64,
+    pub name: String,
+    pub traffic: String,
+    pub link: Value,
+}
+
+pub struct SerialConnectionsCap(pub Arc<dyn SerialConnections>);
+
+pub trait SerialConnections: Send + Sync + 'static {
+    /// By name; `None` when they cannot be read just now.
+    fn list(&self) -> crate::future::BoxFuture<'_, Option<Vec<SavedSerial>>>;
+}
+
 /// `Arc<HubCap>`: the caption hub, so a module can be handed every committed line (`hub.add_line_sink`). Provided by the server while it runs captions.
 pub const HUB: &str = "core.hub";
 
@@ -940,6 +986,21 @@ pub struct Preflight {
     pub presets: Box<PreflightPresets>,
     pub check: Box<PreflightCheck>,
 }
+
+/// `Arc<Readiness>` provided as `ready.<owner>`: things the pre-service check looks at that are not routes (mic batteries, panels
+/// checked in). Each row is `{"name", "ok": bool, "detail"}`; looking changes nothing.
+pub const READINESS_PREFIX: &str = "ready.";
+
+pub struct Readiness {
+    pub label: &'static str,
+    pub check: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
+}
+
+/// `Arc<PreService>` provided as `core.preservice`: the pre-service check as anyone on the crew may read it,
+/// `{"routes": [{"label", "state"}], "ready": [{"label", "rows"}], "modules": [{"name", "health"}]}`, or null when unknown.
+pub const PRE_SERVICE: &str = "core.preservice";
+
+pub struct PreService(pub Box<dyn Fn() -> BoxFuture<'static, Value> + Send + Sync>);
 
 /// `Arc<NetCovers>` provided as `netwatch.covers.<module id>`: flags of network-map devices (`"dante"`) the module already
 /// alerts for, so core does not alert for them a second time.

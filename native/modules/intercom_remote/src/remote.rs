@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::bridge::{mic_name, track_name, Bridge};
+use crate::mixbus::phone_id;
 use crate::{store, Shared};
 
 /// The bridge is down: the phone shows "Lost the link to the church" and retries.
@@ -42,6 +43,8 @@ struct Held {
     cf: String,
     /// The channels it hears, each with the `mid` Cloudflare gave that track on the phone's session.
     listening: Vec<(i64, Option<String>)>,
+    /// Set when it pulls one return of its own for all of them (it talks on one, so their mixes would carry its voice); then they have no `mid`.
+    own: Option<Own>,
     talking: Vec<i64>,
     /// It offered its microphone on its session...
     pushed: bool,
@@ -49,6 +52,11 @@ struct Held {
     up: bool,
     /// Bringing the microphone into the rooms, once the phone is connected.
     starting: Option<JoinHandle<()>>,
+}
+
+/// The `mid` of a phone's own return on its session.
+struct Own {
+    mid: Option<String>,
 }
 
 struct Entry {
@@ -96,16 +104,16 @@ pub struct Hooks {
     pub bridge: Arc<Bridge>,
 }
 
-async fn release(shared: &Shared, bridge: &Bridge, device: i64, held: &mut Held) {
+async fn release(shared: &Shared, bridge: &Bridge, phone: Phone, held: &mut Held) {
     if let Some(task) = held.starting.take() {
         task.abort();
     }
     // Closed in Cloudflare too: ending a session on Relay's side stops nothing, and the phone is not trusted to hang up.
-    if !stop_hearing(shared, bridge, held, |_| true).await {
-        tracing::warn!("intercom_remote: phone {device}'s audio could not be closed");
+    if !stop_hearing(shared, bridge, phone, held, |_| true).await {
+        tracing::warn!("intercom_remote: phone {}'s audio could not be closed", phone.device);
     }
     for channel in std::mem::take(&mut held.talking) {
-        bridge.media().untalk(channel, device).await;
+        bridge.media().untalk(channel, phone.device).await;
     }
     let cf = std::mem::take(&mut held.cf);
     if !cf.is_empty() && bridge.connected() {
@@ -114,18 +122,30 @@ async fn release(shared: &Shared, bridge: &Bridge, device: i64, held: &mut Held)
 }
 
 /// Take the channels `gone` picks out of the phone's audio. `false` when Cloudflare did not confirm that every such track stopped.
-async fn stop_hearing(shared: &Shared, bridge: &Bridge, held: &mut Held, gone: impl Fn(i64) -> bool) -> bool {
+async fn stop_hearing(shared: &Shared, bridge: &Bridge, phone: Phone, held: &mut Held, gone: impl Fn(i64) -> bool) -> bool {
     let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut held.listening).into_iter().partition(|(channel, _)| gone(*channel));
     held.listening = kept;
     if dropped.is_empty() {
         return true;
     }
-    let mids: Vec<&str> = dropped.iter().filter_map(|(_, mid)| mid.as_deref()).collect();
-    let mut stopped = mids.len() == dropped.len();
+    // A phone with its own return keeps that one track while it still hears something; only what the mixer puts in it changes.
+    let left: Vec<i64> = held.listening.iter().map(|(channel, _)| *channel).collect();
+    let (mids, mut stopped): (Vec<&str>, bool) = match &held.own {
+        None => {
+            let mids: Vec<&str> = dropped.iter().filter_map(|(_, mid)| mid.as_deref()).collect();
+            let all = mids.len() == dropped.len();
+            (mids, all)
+        }
+        Some(own) if left.is_empty() => (own.mid.as_deref().into_iter().collect(), own.mid.is_some()),
+        Some(_) => (Vec::new(), bridge.media().mix().is_none_or(|mix| mix.open_phone(phone.conn, phone.device, &left))),
+    };
     if bridge.connected() && !held.cf.is_empty() {
         for some in mids.chunks(16) {
             stopped &= shared.realtime.tracks_close(&held.cf, some).await.is_ok();
         }
+    }
+    if left.is_empty() && held.own.take().is_some() {
+        bridge.media().unlisten_phone(phone.conn).await;
     }
     bridge.release(&dropped.iter().map(|(channel, _)| *channel).collect::<Vec<_>>()).await;
     stopped
@@ -192,7 +212,7 @@ impl Hooks {
         }
         if kind == "cf.open" {
             // Each time the phone connects its audio it starts from nothing: a new connection cannot use the old session.
-            release(&self.shared, bridge, phone.device, held).await;
+            release(&self.shared, bridge, phone, held).await;
             (held.pushed, held.up) = (false, false);
             held.cf = realtime.open_session().await?;
             return Ok(json!({"type": "cf.session", "sessionId": held.cf, "iceServers": realtime.ice_servers().await}));
@@ -209,19 +229,35 @@ impl Hooks {
                 }
                 // Relay picks the tracks: the phone's own listening channels, nothing it names itself.
                 let want = chosen(&intercom.0.phone_config(phone.user).await, "can_listen", "listen_selected");
-                if !stop_hearing(&self.shared, bridge, held, |_| true).await {
+                if !stop_hearing(&self.shared, bridge, phone, held, |_| true).await {
                     return Err(crate::cloud::unexpected());
                 }
                 if want.is_empty() {
                     return Ok(json!({"type": "cf.pulled", "tracks": [], "sessionDescription": null}));
                 }
-                let tracks = bridge.pull_tracks(&want).await?;
+                let mut tracks = bridge.pull_tracks(&want).await?;
                 held.listening = want.iter().map(|c| (*c, None)).collect();
+                // It talks on a channel it hears: give it one return without its own voice instead. If there cannot be one, the channels' mixes
+                // still let it hear.
+                if held.pushed && held.talking.iter().any(|c| want.contains(c)) {
+                    match bridge.pull_own(phone.conn, phone.device, &want).await {
+                        Ok(Some(track)) => {
+                            tracks = vec![track];
+                            held.own = Some(Own { mid: None });
+                        }
+                        Ok(None) => tracing::warn!("intercom_remote: phone {} hears itself: too many remote talkers", phone.device),
+                        Err(e) => tracing::warn!("intercom_remote: phone {} hears itself: no return of its own: {} ({})", phone.device, e.kind, e.status),
+                    }
+                }
                 let out = realtime.tracks_new(&held.cf, json!({"tracks": tracks})).await?;
                 let given = out["tracks"].as_array().map_or_default(Vec::as_slice);
-                for (channel, mid) in &mut held.listening {
-                    let name = track_name(*channel);
-                    *mid = given.iter().find(|t| t["trackName"] == name.as_str()).and_then(|t| t["mid"].as_str()).map(str::to_owned);
+                let mid_of = |name: String| given.iter().find(|t| t["trackName"] == name.as_str()).and_then(|t| t["mid"].as_str()).map(str::to_owned);
+                if let Some(own) = &mut held.own {
+                    own.mid = mid_of(phone_id(phone.conn));
+                } else {
+                    for (channel, mid) in &mut held.listening {
+                        *mid = mid_of(track_name(*channel));
+                    }
                 }
                 json!({"type": "cf.pulled", "channels": want, "sessionDescription": out["sessionDescription"],
                     "requiresImmediateRenegotiation": out["requiresImmediateRenegotiation"] == json!(true)})
@@ -291,7 +327,7 @@ impl PhoneHooks for Hooks {
         tokio::spawn(async move {
             // The record first: it is quick, and the calls to Cloudflare can take a while.
             shared.log("remote_session_ended", Some(phone.user), Some(phone.device), None, json!({"reason": reason})).await;
-            release(&shared, &bridge, entry.device, &mut *entry.held.lock().await).await;
+            release(&shared, &bridge, phone, &mut *entry.held.lock().await).await;
         });
     }
 
@@ -305,7 +341,7 @@ impl PhoneHooks for Hooks {
             let hear = chosen(&rows, "can_listen", "listen_selected");
             let talk = chosen(&rows, "can_talk", "talk_selected");
             // Only what is taken away is done here; the phone connects again to add a channel.
-            let silenced = stop_hearing(&shared, &bridge, &mut held, |c| !hear.contains(&c)).await;
+            let silenced = stop_hearing(&shared, &bridge, phone, &mut held, |c| !hear.contains(&c)).await;
             let (keep, lost): (Vec<i64>, Vec<i64>) = std::mem::take(&mut held.talking).into_iter().partition(|c| talk.contains(c));
             held.talking = keep;
             if !lost.is_empty() {

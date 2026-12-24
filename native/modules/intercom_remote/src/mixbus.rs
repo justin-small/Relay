@@ -1,6 +1,8 @@
 //! The remote intercom's mixer: its own audio engine, with no sound device (#605, `mixbus.py`). Each audio track in a channel's room is an input lane,
 //! fed with [`MixBus::push`]; each channel's mix is an output, drained with [`MixBus::pull`] on the Cloudflare track's 20 ms clock. Main-bus audio reaches a
 //! channel through a [`Link`] from the main engine's lane into this one. The engine has 32 lanes in all: a track or feed past that is left out.
+//!
+//! A remote phone that talks has an output of its own too (mix-minus, #1141): every lane of the channels it hears except its own microphone's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,13 +18,21 @@ pub const FRAME: usize = RATE as usize / 50;
 pub const LANES: usize = 32;
 /// Each mix is held about 60 ms deep: at 40 ms a real LiveKit room underran constantly.
 pub const LATENCY_MS: u32 = 120;
+/// Talking remote phones with a return of their own. An engine lane feeds at most 16 outputs: its channel's, these, and room for ones still ramping down.
+pub const MAX_PHONES: usize = 12;
 const FULL: f32 = 32768.0;
 
 pub fn out_id(channel: i64) -> String {
     format!("ch{channel}")
 }
 
-/// What one feeder reuses from pull to pull: the channel's output id and its buffers.
+/// The output (and Cloudflare track) of the phone on connection `conn`. The connection, not the device: a phone that reconnects must not lose its new
+/// return when the old connection is cleared up.
+pub fn phone_id(conn: u64) -> String {
+    format!("ph{conn}")
+}
+
+/// What one feeder reuses from pull to pull: its output id and buffers.
 pub struct Mix {
     out: String,
     scratch: Vec<f32>,
@@ -31,7 +41,15 @@ pub struct Mix {
 
 impl Mix {
     pub fn new(channel: i64) -> Self {
-        Self { out: out_id(channel), scratch: vec![0.0; FRAME], samples: vec![0; FRAME] }
+        Self::of(out_id(channel))
+    }
+
+    pub fn phone(conn: u64) -> Self {
+        Self::of(phone_id(conn))
+    }
+
+    fn of(out: String) -> Self {
+        Self { out, scratch: vec![0.0; FRAME], samples: vec![0; FRAME] }
     }
 }
 
@@ -51,6 +69,11 @@ impl Kind {
     }
 }
 
+/// Who publishes a room track: its key is `channel/identity/track`.
+fn publisher(key: &str) -> Option<&str> {
+    key.split('/').nth(1)
+}
+
 struct Lane {
     lane: usize,
     channel: i64,
@@ -58,10 +81,20 @@ struct Lane {
     link: Option<Link>,
 }
 
+/// One talking phone's return: the device (whose microphone is left out) and the channels it hears.
+struct PhoneMix {
+    device: i64,
+    channels: BTreeSet<i64>,
+}
+
 #[derive(Default)]
 struct Inner {
     channels: BTreeSet<i64>,
     lanes: BTreeMap<(Kind, String), Lane>,
+    /// By connection.
+    phones: BTreeMap<u64, PhoneMix>,
+    /// device -> the identity its microphone is published under, while it is.
+    own: BTreeMap<i64, String>,
 }
 
 impl Inner {
@@ -87,18 +120,70 @@ impl MixBus {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn apply(&self, inner: &Inner) {
+    /// `false` when the engine refused the setting.
+    fn apply(&self, inner: &Inner) -> bool {
         let mut config = Config { enabled: true, ..Config::default() };
         for ((kind, key), l) in &inner.lanes {
             config.lanes.push(LaneSpec { lane: l.lane, name: key.clone(), source: kind.source().to_owned(), device: Some(key.clone()), channel: ChannelSel::Index(0) });
             config.matrix.push(Cell { lane: l.lane, out: out_id(l.channel), ch: 1, gain_db: l.gain_db });
         }
+        let output = |id: String, name: String| OutputSpec { id, name, output: "mix".to_owned(), device: None, channels: 1, latency_ms: LATENCY_MS };
         for c in &inner.channels {
-            config.outputs.push(OutputSpec { id: out_id(*c), name: format!("Channel {c}"), output: "mix".to_owned(), device: None, channels: 1, latency_ms: LATENCY_MS });
+            config.outputs.push(output(out_id(*c), format!("Channel {c}")));
         }
-        if let Err(e) = self.engine.apply(&config) {
+        for (conn, phone) in &inner.phones {
+            let out = phone_id(*conn);
+            let own = inner.own.get(&phone.device).map(String::as_str);
+            for ((kind, key), l) in &inner.lanes {
+                let mine = *kind == Kind::Track && own.is_some() && publisher(key) == own;
+                if !mine && phone.channels.contains(&l.channel) {
+                    config.matrix.push(Cell { lane: l.lane, out: out.clone(), ch: 1, gain_db: l.gain_db });
+                }
+            }
+            config.outputs.push(output(out, format!("Phone {}", phone.device)));
+        }
+        let applied = self.engine.apply(&config);
+        if let Err(e) = &applied {
             tracing::warn!("intercom_remote: the mixer refused its setting: {e}");
         }
+        applied.is_ok()
+    }
+
+    /// Make (or change) the return of the phone on `conn`: `channels` without `device`'s own microphone. `false` when [`MAX_PHONES`] already have one,
+    /// or the engine refused it.
+    pub fn open_phone(&self, conn: u64, device: i64, channels: &[i64]) -> bool {
+        let mut inner = self.lock();
+        if !inner.phones.contains_key(&conn) && inner.phones.len() >= MAX_PHONES {
+            return false;
+        }
+        inner.phones.insert(conn, PhoneMix { device, channels: channels.iter().copied().collect() });
+        self.apply(&inner)
+    }
+
+    pub fn close_phone(&self, conn: u64) {
+        let mut inner = self.lock();
+        if inner.phones.remove(&conn).is_some() {
+            self.apply(&inner);
+        }
+    }
+
+    /// `device`'s microphone is about to be published as `identity`: its return leaves that out.
+    pub fn set_own(&self, device: i64, identity: &str) {
+        let mut inner = self.lock();
+        if inner.own.get(&device).is_none_or(|have| have != identity) {
+            inner.own.insert(device, identity.to_owned());
+            if inner.phones.values().any(|p| p.device == device) {
+                self.apply(&inner);
+            }
+        }
+    }
+
+    /// `device`'s microphone has left every room. Its tracks go now, not when the room says so, or the tail of them would reach its own return.
+    pub fn forget_own(&self, device: i64) {
+        let mut inner = self.lock();
+        let Some(identity) = inner.own.remove(&device) else { return };
+        inner.lanes.retain(|(kind, key), _| *kind != Kind::Track || publisher(key) != Some(identity.as_str()));
+        self.apply(&inner);
     }
 
     /// Every lane is taken: the next track or feed is left out.
@@ -236,6 +321,8 @@ impl MixBus {
         let mut inner = self.lock();
         inner.lanes.clear();
         inner.channels.clear();
+        inner.phones.clear();
+        inner.own.clear();
         self.engine.shutdown();
     }
 }

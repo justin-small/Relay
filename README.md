@@ -49,7 +49,7 @@ Every integration lives in `native/modules/<id>` and is toggled independently fr
 | **Plan & Slides** | ProPresenter (slides, lyrics, timers, slide-tag triggers, looks & songs), Planning Center Services LIVE & Check-Ins (parent paging) |
 | **Sound & Comms** | 32-lane 48 kHz audio bus (`cpal`), Mixing consoles (Audio Mixers), Dante, Wireless mics (Shure), REAPER, Open Sound Meter, ProdMesh RTA, Intercom (local & remote), Talkback (live crew captions, voice matching & keyword alerts) |
 | **Lighting & Control** | QLC+, Lightkey, Chroma-Q Vista, ShowXpress / TheLightingController, [Art-Net and sACN](#art-net-and-sacn), Panel button surfaces, Bitfocus Companion, Alert webhooks & OSC, Shared serial / Modbus / MQTT connections |
-| **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), [UPS monitoring](#ups-monitoring), [Network discovery](#network-discovery), Remote viewer access |
+| **Screens & Building** | Digital signage (media, playlists, schedules, web & YouTube), Caption panels (ESP32 touch displays), Crew pages (checklists, chat, resources, Wi-Fi check-in), UniFi network monitoring (read-only), [UPS monitoring](#ups-monitoring), [Furman power sequencers](#furman-power-sequencers), [Network discovery](#network-discovery), Remote viewer access |
 
 *In development:* spoken translation, Facebook Live, the shared React Native crew app for iOS and Android (`apps/mobile/`), multi-campus management and Q-SYS.
 
@@ -131,6 +131,25 @@ Switch **UPS monitoring** on, then add each UPS by its address on the **UPS** pa
 alert button you name (default "Power") while one is on battery, low or not answering. It only reads: nothing is shut
 down or switched. Turn SNMP v2c on in the UPS's network card and use a read-only community string. SNMP v3 is not
 supported.
+
+### Furman power sequencers
+
+Sequence Furman Contractor Series outlets (CN-1800S, CN-2400S) on and off and watch their power. Switch **Furman power
+sequencers** on in the Modules page.
+
+- **Cable:** RS-232 on the sequencer's DE-9 port, straight through (2 to 2, 3 to 3, 5 to 5; not a null modem), to a serial
+  server (for example a Waveshare RS232/485/422 to PoE ETH) or to the Relay computer.
+- **Line:** 19200 baud, 8 data bits, no parity, 1 stop bit, no flow control. On a serial server, set this on the server
+  and run it as a TCP server.
+- **Sequencer:** on the primary, **DIP switch 8 on** (primary mode) and the **key switch in REMOTE**, or it ignores Relay.
+- **Relay:** add the connection under **System > Connections** (kind serial), then choose it on the **Power** page.
+  **Test connection** on the Modules page shows the primary's model, serial number and firmware.
+
+The page lists every sequencer in the chain with its three DELAY outlets, voltage, current and power, and offers sequence
+on, sequence off, all off and single outlets. The alert button you name flashes on a protection fault, an active force
+off input, a key switch out of REMOTE or a sequencer that stops answering. The line takes one request at a time, so a
+command given while a sequence is running waits until the sequence is done, **all off included**: use the front panel or
+the force off input for an emergency. Not yet tried on a real sequencer.
 
 ### Network discovery
 
@@ -238,7 +257,10 @@ next to Relay's own meter. See the [user guide](docs/guide/src/57-sound.md).
 
 ### RF monitor
 
-Watches the wireless mic frequencies with an RTL-SDR and alerts when one drops out.
+Watches the wireless mic frequencies with an RTL-SDR and alerts when one drops out. A **Wireless mic levels** widget
+on Boards shows the roster live, read only, on a crew board or a screen. With the Crew app on, choose an **Audio
+position**: its people on today's plan are told about dropouts and unknown carriers, and **Check before service** puts
+each mic's pass or fail on that position's checklist.
 
 ### Intercom
 

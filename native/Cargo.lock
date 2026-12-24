@@ -5271,6 +5271,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-furman"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "quickcheck",
+ "relay-core",
+ "relay-links",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "relay-module-intercom"
 version = "0.1.0"
 dependencies = [
@@ -5796,6 +5808,7 @@ dependencies = [
  "relay-module-crew",
  "relay-module-dante",
  "relay-module-dmx",
+ "relay-module-furman",
  "relay-module-intercom",
  "relay-module-intercom_remote",
  "relay-module-lighting",

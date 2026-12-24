@@ -1,0 +1,90 @@
+"""The incident timeline (#1147) on a running server: what feeds it, who sees it, and where it goes."""
+from __future__ import annotations
+
+import io
+import json
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _harness import check, done, eq, section, wait_for  # noqa: E402
+from _live import Live, skip_without_server  # noqa: E402
+
+skip_without_server()
+
+RUN = "20261220-100000"
+BOARD = {"id": "booth", "name": "Booth", "ratio": "16/9", "cols": 12, "rows": 6, "public": True,
+         "rotation": {"mode": "one"},
+         "pages": [{"id": "p1", "name": "One", "items": [{"id": "t1", "type": "timeline", "x": 0, "y": 0, "w": 6, "h": 3,
+                                                            "props": {"minutes": "30", "problems": False}, "style": {}}]}]}
+
+with Live(config={"boards": [BOARD]}) as relay:
+    owner = relay.owner()
+    viewer = relay.user("viewer")
+    operator = relay.user("operator")
+
+    def entries(client=operator, query=""):
+        return client.get("/api/admin/timeline" + query).json()["entries"]
+
+    def said(text, client=operator, query=""):
+        return wait_for(lambda: next((e for e in entries(client, query) if text in e["summary"]), None))
+
+    section("who may see it")
+    eq("a viewer may not", viewer.get("/api/admin/timeline").status_code, 403)
+    eq("a viewer may not export it", viewer.get("/api/admin/timeline/export").status_code, 403)
+    eq("signed out may not", relay.anonymous().get("/api/admin/timeline").status_code, 401)
+    eq("an operator may", operator.get("/api/admin/timeline").status_code, 200)
+    check("the page is in an operator's sidebar", 'data-page="timeline"' in operator.get("/admin").text)
+    check("and not in a viewer's", 'data-page="timeline"' not in viewer.get("/admin").text)
+
+    section("what feeds it")
+    eq("a module is switched on", owner.post("/api/admin/modules/obs", json={"enabled": True}).status_code, 200)
+    switched = said("Switched the OBS")
+    check("the switch is there", switched is not None)
+    eq("as a module entry, by who did it", (switched["kind"], switched["source"], switched["actor"]), ("module", "obs", "Owner"))
+    check("no sign-in or account change is", not [e for e in entries() if e["source"] in ("auth", "user", "users", "account")])
+
+    button = {"name": "Booth", "panels": [], "screens": ["Booth TV"]}
+    eq("an alert button is made", owner.post("/api/admin/alerts", json={"auto_stop_s": 60, "buttons": [button]}).status_code, 200)
+    made = owner.get("/api/admin/alerts").json()["alerts"]["buttons"][0]["id"]
+    eq("and pressed", relay.viewer().post(f"/api/alerts/{made}/send", json={"from": "Drums"}).status_code, 200)
+    alert = said("Booth", query="?kind=alert")
+    check("the alert is there", alert is not None)
+
+    section("filters and export")
+    check("by kind", said("Switched the OBS", query="?kind=module&minutes=5") is not None)
+    eq("another kind", entries(query="?kind=mic"), [])
+    eq("only warnings and errors", sorted({e["level"] for e in entries(query="?problems=1")}), ["warning"])
+    check("by module, person and text", said("Switched", query="?source=obs&actor=Owner&q=studio") is not None)
+    csv = operator.get("/api/admin/timeline/export?kind=module")
+    check("csv", csv.headers["content-type"].startswith("text/csv") and "Switched the OBS" in csv.text)
+    as_json = operator.get("/api/admin/timeline/export?format=json").json()
+    check("json", any("Switched the OBS" in e["summary"] for e in as_json["entries"]))
+
+    section("the board widget")
+
+    def rows(client):
+        return client.get("/board/booth/_/data").json()["items"]["t1"]["rows"]
+
+    check("an operator sees rows", any("Switched the OBS" in r["text"] for r in rows(operator)))
+    check("a viewer is told to sign in", "Sign in" in rows(viewer)[0]["text"])
+    check("so is anyone on the public port", "Sign in" in rows(relay.viewer())[0]["text"])
+
+    section("the post-service pack")
+    run = Path(relay.home, "recordings", RUN)
+    run.mkdir(parents=True)
+    now = time.time()
+    meta = {"run_id": RUN, "started": now - 60, "ended": now + 60, "source_language": "ENGLISH", "targets": []}
+    (run / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def names(query):
+        got = owner.get(f"/api/admin/recordings/{RUN}/export.zip{query}")
+        eq(f"the zip {query}", got.status_code, 200)
+        return zipfile.ZipFile(io.BytesIO(got.content))
+
+    check("left out unless asked", f"{RUN}/timeline.csv" not in names("").namelist())
+    check("put in when asked", "Switched the OBS" in names("?timeline=1").read(f"{RUN}/timeline.csv").decode())
+
+done()

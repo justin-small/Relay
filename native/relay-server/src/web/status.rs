@@ -97,6 +97,19 @@ pub struct StreamStatus {
     recordings: Mutex<BTreeMap<String, f64>>,
     /// The sound desk's scene and mics for a panel's Status view (#569), from whichever module offers desks.
     desk: std::sync::OnceLock<Box<dyn Fn() -> Option<Value> + Send + Sync>>,
+    /// Told when a stream starts, stops or is lost (the incident timeline).
+    watch: std::sync::OnceLock<Box<Watch>>,
+}
+
+type Watch = dyn Fn(&str, &str, Change) + Send + Sync;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Started,
+    Stopped,
+    /// On air, and now it cannot be asked.
+    Lost,
+    Recovered,
 }
 
 pub struct Publish<'a> {
@@ -138,15 +151,20 @@ impl StreamStatus {
         if !entries.contains_key(source) && entries.len() >= MAX_SOURCES {
             return Err("too many stream sources");
         }
+        let said_nothing = entries.get(source).is_some_and(|e| e["on_air"].is_null());
+        let said_on = entries.get(source).is_some_and(|e| e["on_air"] == json!(true));
+        let mut change = (p.on_air.is_none() && said_on).then_some(Change::Lost);
         if let Some(on) = p.on_air {
             let mut was = self.was_on_air.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if on {
-                was.insert(source.to_owned());
+                let new = was.insert(source.to_owned());
+                change = if new { Some(Change::Started) } else { said_nothing.then_some(Change::Recovered) };
             } else {
-                was.remove(source);
+                change = was.remove(source).then_some(Change::Stopped);
             }
         }
         let label = text(&json!(p.label), LABEL_MAX);
+        let shown = if label.is_empty() { source.to_owned() } else { label.clone() };
         entries.insert(
             source.to_owned(),
             json!({
@@ -159,7 +177,16 @@ impl StreamStatus {
                 "detail": text(&json!(p.detail), DETAIL_MAX),
             }),
         );
+        drop(entries);
+        if let (Some(change), Some(watch)) = (change, self.watch.get()) {
+            watch(source, &shown, change);
+        }
         Ok(())
+    }
+
+    /// Be told (`source`, its label, what happened) when a stream changes. One watcher, which must not block.
+    pub fn set_watch(&self, watch: Box<Watch>) {
+        let _ = self.watch.set(watch);
     }
 
     pub fn clear(&self, source: &str) {

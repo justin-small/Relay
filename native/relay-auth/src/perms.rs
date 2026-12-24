@@ -65,6 +65,7 @@ const CORE: &[(&str, &str, &str, &str)] = &[
     p("tokens.own", "Create API tokens for your own scripts", "Users", "admin"),
     p("tokens.manage", "See and revoke everyone's API tokens", "Users", "owner"),
     p("audit.view", "Read the audit log of sign-ins and changes", "Users", "admin"),
+    p("timeline.view", "See and export the incident timeline: what just changed", "Timeline", "operator"),
 ];
 
 /// What an API token never does, whatever its user's role: manage accounts, passwords, devices, tokens or the OpenAI key, or

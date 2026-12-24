@@ -8,7 +8,8 @@ import { trustFor, type Session } from "./relay";
 
 // The intercom from outside the building, as the remote phone page does it (app/modules/intercom_remote/static/
 // phone.js): a socket to Relay through the tunnel, and one WebRTC connection to Cloudflare Realtime whose tracks Relay
-// chooses. The microphone is open only while Relay holds a talk lease for this phone.
+// chooses: one per channel heard, or, once this phone has offered a microphone it talks with, one without its own voice.
+// The microphone is open only while Relay holds a talk lease for this phone.
 
 export type RemoteMessage = { type: string; [key: string]: unknown };
 

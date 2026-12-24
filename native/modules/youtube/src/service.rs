@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use crate::account::{Account, Fail};
+use crate::http::Http;
 use crate::settings::{clean_settings, public};
 use crate::{now, KEY};
 
@@ -113,6 +114,9 @@ struct State {
 pub struct Service {
     host: Host,
     pub account: Arc<Account>,
+    pub(crate) http: Http,
+    /// Where the YouTube Data API is.
+    pub(crate) api: String,
     state: Mutex<State>,
     wake: Notify,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -124,16 +128,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Service {
-    pub fn new(host: Host, account: Arc<Account>, waits: Waits) -> Arc<Self> {
-        Arc::new(Self { host, account, state: Mutex::new(State::default()), wake: Notify::new(), task: Mutex::new(None), waits })
+    pub fn new(host: Host, account: Arc<Account>, http: Http, api: String, waits: Waits) -> Arc<Self> {
+        Arc::new(Self { host, account, http, api, state: Mutex::new(State::default()), wake: Notify::new(), task: Mutex::new(None), waits })
     }
 
     pub fn settings(&self) -> Value {
         clean_settings(&self.host.settings(KEY).unwrap_or_else(|| json!({})))
-    }
-
-    fn api(&self) -> &str {
-        &self.account.provider().ends.api
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -318,8 +318,8 @@ impl Service {
     /// `true`: no usable answer, so try again soon.
     async fn read(&self, at: f64) -> Result<bool, Fail> {
         let token = self.account.token().await?;
-        let url = format!("{}/liveBroadcasts?part=id,snippet,status&broadcastStatus=active&broadcastType=all&maxResults=5", self.api());
-        let (status, d) = self.account.provider().call(&url, None, &token).await?;
+        let url = format!("{}/liveBroadcasts?part=id,snippet,status&broadcastStatus=active&broadcastType=all&maxResults=5", self.api);
+        let (status, d) = self.account.call(&url, None, &token).await?;
         if status == 200 {
             let mut found = broadcasts_of(&d);
             if found.iter().any(|b| b.live) {
@@ -337,8 +337,8 @@ impl Service {
 
     async fn viewers(&self, found: &mut [Broadcast], token: &str) -> Result<(), Fail> {
         let ids: Vec<&str> = found.iter().filter(|b| b.live).map(|b| b.id.as_str()).collect();
-        let url = format!("{}/videos?part=liveStreamingDetails&id={}", self.api(), ids.join(","));
-        let (status, d) = self.account.provider().call(&url, None, token).await?;
+        let url = format!("{}/videos?part=liveStreamingDetails&id={}", self.api, ids.join(","));
+        let (status, d) = self.account.call(&url, None, token).await?;
         if status != 200 {
             return Ok(());
         }

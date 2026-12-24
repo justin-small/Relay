@@ -50,6 +50,7 @@
 #include "panel_link_format.h"
 #include "surface_format.h"
 #include "paging_format.h"
+#include "chime_format.h"
 #include "pane_tag.h"
 #include "signage_format.h"
 #include "stage_format.h"
@@ -3970,6 +3971,43 @@ void check_paging()
     CHECK(old.keep(first) && old.matches(renewed));
 }
 
+// The tones (#1137): which pages sound, and what each tone is made of.
+void check_chime()
+{
+    static paging_state s;
+    s = paging_state();
+    static paging_heard heard;
+    s.phase = paging_phase::ok;
+    s.page_count = 1;
+    strcpy(s.pages[0].id, "a");
+    CHECK(!heard.take(s) && !heard.take(s));   // the first list is silent, and so is the same one again
+    s.page_count = 2;
+    strcpy(s.pages[1].id, "b");
+    CHECK(heard.take(s));
+    static paging_state lost;
+    lost = paging_state();
+    lost.phase = paging_phase::unreachable;
+    CHECK(!heard.take(lost) && !heard.take(s));   // lost and found, nothing new
+    s.page_count = 1;
+    strcpy(s.pages[0].id, "c");
+    CHECK(heard.take(s));
+    s.page_count = 0;
+    CHECK(!heard.take(s));
+
+    CHECK(chime_for_alert(alert_level::info) == chime_kind::alert_info);
+    CHECK(chime_for_alert(alert_level::urgent) == chime_kind::alert_urgent);
+    for (chime_kind k : {chime_kind::page, chime_kind::alert_info, chime_kind::alert_attention,
+                         chime_kind::alert_urgent}) {
+        CHECK(chime_length(k) % kChimeChunk == 0 && chime_length(k) <= kChimeRate);   // under a second
+        int peak = 0;
+        for (size_t i = 0; i < chime_length(k); ++i) {
+            peak = abs(chime_sample(k, i)) > peak ? abs(chime_sample(k, i)) : peak;
+        }
+        CHECK(peak > 12000 && peak <= 13000);
+        CHECK(chime_sample(k, 0) == 0 && chime_sample(k, kChimeLead) == 0 && chime_sample(k, chime_length(k)) == 0);
+    }
+}
+
 // A signage screen as a feed (#211): the pick, the request, the offers, the message and which picture is up.
 void check_signage()
 {
@@ -4397,6 +4435,7 @@ int main()
     check_layout();
     check_stage();
     check_headset();
+    check_chime();
     check_talk();
     check_intercom();
     check_panel_constants();

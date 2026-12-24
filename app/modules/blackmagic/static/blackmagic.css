@@ -108,7 +108,7 @@
 .hw-port.sel .hw-ring { stroke:var(--primary); stroke-width:3; }
 .hw-port.pick .hw-ring { stroke:var(--info); stroke-width:3; }
 .hw.offline { opacity:.5; filter:grayscale(1); }
-.hw-tip { position:fixed; z-index:30; width:280px; background:var(--card); border:1px solid var(--border); border-radius:var(--r); box-shadow:var(--shadow-pop); padding:var(--sp-3); font-size:var(--fs-sm); pointer-events:none; }
+.hw-tip { position:fixed; z-index:30; width:280px; background:var(--surface-menu); border:1px solid var(--border); border-radius:var(--r); box-shadow:var(--shadow-pop),var(--edge-lift); padding:var(--sp-3); font-size:var(--fs-sm); pointer-events:none; }
 .hw-tip[hidden] { display:none; }
 .hw-tip dl { display:grid; grid-template-columns:max-content 1fr; gap:2px var(--sp-2); margin:var(--sp-2) 0 0; }
 .hw-tip dt { color:var(--muted); }

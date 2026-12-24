@@ -4,7 +4,7 @@
 #icLive .ic-warn{color:var(--warn);font-weight:600}
 #icLive .ic-bad{color:var(--err);font-weight:700}
 #icHealth .ic-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:8px 0 12px}
-#icHealth .ic-card{border:1px solid var(--border);border-radius:var(--r-ctl);padding:10px 12px}
+#icHealth .ic-card{display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:0;align-content:start;border:1px solid var(--border);border-radius:var(--r-ctl);padding:10px 12px}
 #icHealth .ic-card b{display:block;margin-bottom:4px}
 #icHealth .ic-card .st{font-size:var(--fs-sm);text-transform:uppercase;letter-spacing:.04em;font-weight:700}
 #icHealth .ic-card.ok .st{color:var(--ok)}

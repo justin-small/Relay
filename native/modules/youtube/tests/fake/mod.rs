@@ -54,6 +54,8 @@ struct World {
     /// closed without an answer (Relay could not reach it).
     replies: Vec<(String, VecDeque<(u16, Value)>)>,
     seen: Vec<Seen>,
+    /// A request starting with this is answered only once it is released.
+    held: Option<(String, Arc<tokio::sync::Notify>)>,
 }
 
 pub struct Google {
@@ -110,12 +112,16 @@ async fn serve(mut sock: tokio::net::TcpStream, world: Arc<Mutex<World>>) {
     let json = if kind.starts_with("application/json") { serde_json::from_slice(body).unwrap_or(Value::Null) } else { Value::Null };
     let bearer = headers.get("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("").to_owned();
     assert_eq!(headers.get("user-agent").map(String::as_str), Some("Relay"), "Cloudflare refuses a default User-Agent: Relay names itself");
-    let reply = {
+    let (reply, held) = {
         let mut w = lock(&world);
         w.seen.push(Seen { method: method.clone(), url: url.clone(), bearer, form, json });
         let key = format!("{method} {url}");
-        w.replies.iter_mut().find(|(prefix, q)| key.starts_with(prefix.as_str()) && !q.is_empty()).and_then(|(_, q)| q.pop_front())
+        let held = w.held.as_ref().filter(|(prefix, _)| key.starts_with(prefix.as_str())).map(|(_, release)| Arc::clone(release));
+        (w.replies.iter_mut().find(|(prefix, q)| key.starts_with(prefix.as_str()) && !q.is_empty()).and_then(|(_, q)| q.pop_front()), held)
     };
+    if let Some(release) = held {
+        release.notified().await;
+    }
     let Some((status, doc)) = reply else { return };
     let text = doc.to_string();
     let out = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
@@ -131,6 +137,13 @@ impl Google {
             Some((_, q)) => q.extend(replies),
             None => w.replies.push((key, replies.into())),
         }
+    }
+
+    /// Hold the answer to `METHOD path-prefix` until `notify_one` is called on what this returns.
+    pub fn hold(&self, method: &str, prefix: &str) -> Arc<tokio::sync::Notify> {
+        let release = Arc::new(tokio::sync::Notify::new());
+        lock(&self.world).held = Some((format!("{method} {prefix}"), Arc::clone(&release)));
+        release
     }
 
     pub fn seen(&self) -> Vec<Seen> {
@@ -254,6 +267,13 @@ impl Authorizer for Board {
     }
     fn who<'a>(&'a self, _r: &'a Parts) -> BoxFuture<'a, Option<String>> {
         Box::pin(async { Some("Pat Owner".to_owned()) })
+    }
+    fn caller<'a>(&'a self, _r: &'a Parts) -> BoxFuture<'a, Option<relay_core::access::Caller>> {
+        Box::pin(async move {
+            let refused = lock(&self.refuse).clone();
+            let permissions = ["youtube.view", "youtube.publish", "youtube.manage"].into_iter().filter(|p| !refused.contains(p)).map(str::to_owned).collect();
+            Some(relay_core::access::Caller { id: 1, name: "Pat Owner".to_owned(), permissions, ..Default::default() })
+        })
     }
     fn record<'a>(&'a self, action: &'a str, summary: &'a str, target: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { lock(&self.records).push((action.to_owned(), summary.to_owned(), target.to_owned())) })

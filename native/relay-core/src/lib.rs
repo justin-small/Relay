@@ -29,6 +29,7 @@ pub mod hub;
 pub mod languages;
 pub mod module;
 pub mod net;
+pub mod oauth;
 pub mod paths;
 pub mod registry;
 pub mod remote;
@@ -38,6 +39,7 @@ pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod text;
+pub mod timeline;
 pub mod timers;
 
 pub use access::{Authorizer, Permission};

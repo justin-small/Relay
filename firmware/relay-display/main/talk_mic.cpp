@@ -10,11 +10,15 @@
 #if CONFIG_IDF_TARGET_ESP32P4
 
 #include "board_i2c.h"
+#include <atomic>
+
 #include "boards/jc8012p4a1c.h"
 #include "driver/i2s_std.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "talk_format.h"
 
 namespace {
@@ -25,6 +29,13 @@ const char *TAG = "talk";
 esp_codec_dev_handle_t s_mic = nullptr;
 esp_codec_dev_handle_t s_speaker = nullptr;
 bool s_on_headset = false;   // this press listens to the headset, not the codec
+std::atomic<bool> s_busy{false};   // the microphone is open
+
+SemaphoreHandle_t play_lock()
+{
+    static const SemaphoreHandle_t lock = xSemaphoreCreateRecursiveMutex();
+    return lock;
+}
 
 // Once: the I2S channels, the codec on the board's I2C bus, and a device each way over both.
 void make()
@@ -124,8 +135,40 @@ void talk_speaker_write(const int16_t *pcm, size_t samples)
     esp_codec_dev_write(s_speaker, const_cast<int16_t *>(pcm), static_cast<int>(samples * sizeof pcm[0]));
 }
 
+void talk_play_hold()
+{
+    xSemaphoreTakeRecursive(play_lock(), portMAX_DELAY);
+}
+
+void talk_play_release()
+{
+    xSemaphoreGiveRecursive(play_lock());
+}
+
+void talk_play(const int16_t *pcm, size_t samples)
+{
+    talk_play_hold();
+    if (!headset_play(pcm, samples, kTalkRate)) {
+        talk_speaker_write(pcm, samples);
+    }
+    talk_play_release();
+}
+
+void talk_play_end()
+{
+    talk_play_hold();
+    headset_play_end();
+    talk_play_release();
+}
+
+bool talk_mic_busy()
+{
+    return s_busy;
+}
+
 bool talk_mic_open()
 {
+    s_busy = true;   // before the codec is read, so a tone stops at once
     // A connected headset with a microphone is the one spoken into.
     s_on_headset = headset_mic_open(audio_level_get(audio_level::headset_mic));
     if (s_on_headset) {
@@ -133,10 +176,12 @@ bool talk_mic_open()
     }
     ready();
     if (s_mic == nullptr) {
+        s_busy = false;
         return false;
     }
     esp_codec_dev_sample_info_t fs = format();
     if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK) {
+        s_busy = false;
         return false;
     }
     esp_codec_dev_set_in_gain(s_mic, static_cast<float>(audio_level_get(audio_level::panel_mic)));
@@ -158,9 +203,10 @@ void talk_mic_close()
 {
     if (s_on_headset) {
         headset_mic_close();
-        return;
+    } else {
+        esp_codec_dev_close(s_mic);
     }
-    esp_codec_dev_close(s_mic);
+    s_busy = false;
 }
 
 #else

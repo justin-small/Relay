@@ -89,6 +89,7 @@ const TABS: &[CrewTab] = &[
 const OUTSIDE: &[(&str, &str)] = &[
     ("GET", "/crew/api/today"),
     ("GET", "/crew/api/plan"),
+    ("GET", "/crew/api/preservice"),
     ("GET", "/crew/api/tally"),
     ("GET", "/crew/api/activity"),
     ("GET", "/crew/api/checkin"),
@@ -139,6 +140,39 @@ pub struct Ctx {
     pub seen: Arc<std::sync::Mutex<String>>,
     /// How a push reaches a push service: over the network by default, a recording one in a test.
     pub sender: Arc<std::sync::Mutex<Option<webpush::Sender>>>,
+}
+
+/// `crew.position`: the plan is read when asked, so it is today's.
+fn position_cap(host: &Host, pool: &SqlitePool) -> relay_core::caps::CrewPosition {
+    use relay_core::caps::{DirectoryCap, LinkTrack, PlanLink, PositionCheck, DIRECTORY, PLAN_LINK};
+    let tracks = |host: &Host| -> Vec<LinkTrack> { host.using::<PlanLink>(PLAN_LINK).map_or_default(|l| (l.tracks)()) };
+    let (h, p, h2, p2) = (host.clone(), pool.clone(), host.clone(), pool.clone());
+    relay_core::caps::CrewPosition {
+        members: Box::new(move |reference: String, name: String| {
+            let (tracks, pool) = (tracks(&h), p.clone());
+            Box::pin(async move {
+                checklists::members(&pool, &tracks, &reference, &name).await.unwrap_or_else(|e| {
+                    tracing::warn!("crew: could not tell who is in a position: {}", e.text);
+                    Vec::new()
+                })
+            })
+        }),
+        check: Box::new(move |check: PositionCheck| {
+            let (host, tracks, pool) = (h2.clone(), tracks(&h2), p2.clone());
+            Box::pin(async move {
+                let dir = host.using::<DirectoryCap>(DIRECTORY);
+                if let Some(d) = &dir {
+                    d.0.refresh().await;
+                }
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                let key = checkin::plan_key(&tracks, now);
+                checklists::write_check(&pool, dir.as_ref().map(|d| &*d.0), &check, (&key, &tracks), now).await.unwrap_or_else(|e| {
+                    tracing::warn!("crew: another module's checklist was not written: {}", e.text);
+                    false
+                })
+            })
+        }),
+    }
 }
 
 #[derive(Default)]
@@ -297,6 +331,8 @@ impl Module for Crew {
                     })
                 }))),
             );
+            // Another module's check for one position, and who is in it today (the RF monitor, #365).
+            host.provide(MANIFEST.id, relay_core::caps::CREW_POSITION, Arc::new(position_cap(&host, &pool)));
             // Where a call time picks a named schedule, for the Schedules page's "used by".
             let users_pool = (*pool).clone();
             host.provide(

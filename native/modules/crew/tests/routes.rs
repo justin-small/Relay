@@ -439,6 +439,42 @@ impl Rig {
 const EDITOR: &str = "crew.use,crew.checklist,crew.checklist_edit,crew.page";
 const CHECK: &str = "crew.use,crew.checklist";
 
+/// #1134: another module's check is one checklist for the position, replaced each time, with what passed ticked for the people in it.
+#[tokio::test]
+async fn another_modules_check_is_written_for_the_position_and_ticks_what_passed() {
+    use relay_core::caps::{CrewPosition, PositionCheck, CREW_POSITION};
+    let r = rig().await;
+    plan_on(&r);
+    sqlx::query("insert into person_links (user_id, provider, external_id, name, matched_by, at) values (2, 'pco', '77', 'Ben Member', 'name', '2026-01-01T00:00:00Z'), (3, 'pco', '88', 'Cy Other', 'name', '2026-01-01T00:00:00Z')")
+        .execute(&r.pool)
+        .await
+        .unwrap();
+    let cap = r.host.using::<CrewPosition>(CREW_POSITION).expect("offered while on");
+    assert_eq!((cap.members)("team:pco:12".into(), String::new()).await, [2]);
+    assert!((cap.members)("team:pco:20".into(), String::new()).await.is_empty(), "Cy declined");
+
+    let check = |pastor: bool| PositionCheck {
+        source: "rf_monitor".into(),
+        title: "RF check".into(),
+        position_ref: "team:pco:12".into(),
+        position: String::new(),
+        items: vec![(format!("Pastor: {}", if pastor { "pass" } else { "FAIL, no carrier" }), pastor), ("Choir: pass".into(), true)],
+    };
+    assert!((cap.check)(check(true)).await);
+    let (_, mine) = r.as_user(Method::GET, "/crew/api/checklists", "2", CHECK, None).await;
+    assert_eq!(mine["lists"][0]["position"], "Band", "{mine}");
+    assert!(mine["lists"][0]["items"].as_array().unwrap().iter().all(|i| i["done_ts"].is_number()), "{mine}");
+
+    assert!((cap.check)(check(false)).await);
+    let (_, mine) = r.as_user(Method::GET, "/crew/api/checklists", "2", CHECK, None).await;
+    assert_eq!(mine["lists"].as_array().unwrap().len(), 1, "replaced, not added: {mine}");
+    let items = mine["lists"][0]["items"].as_array().unwrap();
+    assert_eq!(items[0]["text"], "Pastor: FAIL, no carrier");
+    assert!(items[0]["done_ts"].is_null() && items[1]["done_ts"].is_number(), "{mine}");
+
+    assert!(!(cap.check)(PositionCheck { position_ref: String::new(), ..check(true) }).await, "no position, nothing written");
+}
+
 #[tokio::test]
 async fn a_person_ticks_the_checklists_of_the_team_they_serve_on_today() {
     let r = rig().await;
@@ -1614,4 +1650,19 @@ async fn a_refused_save_is_not_reported_as_saved() {
     r.store.refuse_next_write();
     let (code, said) = r.as_user(Method::POST, "/api/admin/crew", "1", ADMIN, Some(serde_json::json!({"name": "Sunday", "show_plan": false}))).await;
     r.store.assert_refused(&before, code, &said);
+}
+
+#[tokio::test]
+async fn the_crew_read_the_pre_service_check() {
+    let r = rig().await;
+    let uri = "/crew/api/preservice";
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await, (StatusCode::OK, json!({"check": null})), "core offers none here");
+    let check = json!({"routes": [], "ready": [], "modules": [{"name": "OBS", "health": "error"}]});
+    let offered = check.clone();
+    r.host.provide("core", relay_core::caps::PRE_SERVICE, Arc::new(relay_core::caps::PreService(Box::new(move || {
+        let offered = offered.clone();
+        Box::pin(async move { offered })
+    }))));
+    assert_eq!(r.as_user(Method::GET, uri, "2", MEMBER, None).await, (StatusCode::OK, json!({"check": check})));
+    assert_eq!(r.call(Method::GET, uri, None, [10, 0, 0, 9], None).await.0, StatusCode::UNAUTHORIZED, "signed out");
 }

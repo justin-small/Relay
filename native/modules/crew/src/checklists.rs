@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relay_core::access::Caller;
-use relay_core::caps::{Directory, LinkTrack};
+use relay_core::caps::{Directory, LinkTrack, PositionCheck};
 use relay_core::text::squeeze;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
@@ -203,6 +203,49 @@ pub async fn save(pool: &SqlitePool, data: &Value, list_id: Option<i64>) -> Resu
 pub async fn delete(pool: &SqlitePool, list_id: i64) -> Result<()> {
     sqlx::query("delete from crew_checklists where id = ?").bind(list_id).execute(pool).await?;
     Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------- another module's check
+/// The accounts of the people on today's plan in a team or position.
+pub async fn members(pool: &SqlitePool, tracks: &[LinkTrack], reference: &str, name: &str) -> Result<Vec<i64>> {
+    let links: BTreeMap<String, i64> = sqlx::query("select external_id, user_id from person_links where provider = 'pco'").fetch_all(pool).await?.iter().map(|r| (r.get("external_id"), r.get("user_id"))).collect();
+    let ids: BTreeSet<i64> = plan::active_members(tracks, None).filter(|m| plan::holds(m, reference, name)).filter_map(|m| links.get(m["person"].as_str().unwrap_or("")).copied()).collect();
+    Ok(ids.into_iter().collect())
+}
+
+/// Write the one checklist a module keeps (`check.source`) for a position, then tick what passed for the people in it today and untick what failed.
+/// `false` when no position is named.
+pub async fn write_check(pool: &SqlitePool, dir: Dir<'_>, check: &PositionCheck, day: (&str, &[LinkTrack]), now: f64) -> Result<bool> {
+    let (key, tracks) = day;
+    let name = flags(dir, &check.position_ref, &check.position).name;
+    if check.source.is_empty() || (check.position_ref.is_empty() && name.is_empty()) || check.items.is_empty() {
+        return Ok(false);
+    }
+    let cut = |s: &str, most: usize| squeeze(s).chars().take(most).collect::<String>();
+    let items: Vec<(String, bool)> = check.items.iter().take(ITEMS_MAX).map(|(text, ok)| (cut(text, ITEM_MAX), *ok)).collect();
+    let data = json!({"title": cut(&check.title, TITLE_MAX), "position": name, "position_ref": check.position_ref,
+                      "items": items.iter().map(|i| &i.0).collect::<Vec<_>>()});
+    let old: Option<i64> = sqlx::query_scalar("select id from crew_checklists where source = ? order by id limit 1").bind(&check.source).fetch_optional(pool).await?;
+    let id = save(pool, &data, old).await?;
+    sqlx::query("update crew_checklists set source = ? where id = ?").bind(&check.source).bind(id).execute(pool).await?;
+    let saved: Vec<i64> = sqlx::query_scalar("select id from crew_checklist_items where checklist_id = ? order by sort, id").bind(id).fetch_all(pool).await?;
+    let people = members(pool, tracks, &check.position_ref, &name).await?;
+    for (item, (_, ok)) in saved.iter().zip(&items) {
+        if !ok {
+            sqlx::query("delete from crew_checklist_done where plan_id = ? and item_id = ?").bind(key).bind(item).execute(pool).await?;
+            continue;
+        }
+        for user in &people {
+            sqlx::query("insert into crew_checklist_done (plan_id, item_id, user_id, done_at) values (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')) on conflict do nothing")
+                .bind(key)
+                .bind(item)
+                .bind(user)
+                .bind(now)
+                .execute(pool)
+                .await?;
+        }
+    }
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------------------------------- what a person sees

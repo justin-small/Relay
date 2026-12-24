@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relay_core::access::{Caller, Peer};
-use relay_core::caps::{CaptureCap, DirectoryCap, LinkTrack, PagesCap, PlanLink, RundownNow, TalkbackLines, CAPTURE, DIRECTORY, PAGES, PLAN_LINK, RUNDOWN_NOW, TALKBACK_LINES};
+use relay_core::caps::{CaptureCap, DirectoryCap, LinkTrack, PagesCap, PlanLink, PreService, RundownNow, TalkbackLines, CAPTURE, DIRECTORY, PAGES, PLAN_LINK, PRE_SERVICE, RUNDOWN_NOW, TALKBACK_LINES};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -115,6 +115,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/crew/api/today", gate(&h, "crew.use", get(crew_today)))
         .route("/crew/api/nosound", gate(&h, "crew.nosound", get(nosound_walk)))
         .route("/crew/api/plan", gate(&h, "crew.use", get(crew_plan)))
+        .route("/crew/api/preservice", gate(&h, "crew.use", get(preservice)))
         .route("/crew/api/activity", gate(&h, "crew.activity", get(activity)))
         .route("/crew/api/chat/channels", gate(&h, "crew.chat", get(chat_channels)))
         .route("/crew/api/chat/history", gate(&h, "crew.chat", get(chat_history)))
@@ -1270,6 +1271,16 @@ async fn activity(State(ctx): State<Ctx>, RawQuery(query): RawQuery, req: Reques
 /// Today's plan for the page, from Planning Center when that module is on and the setting allows it. Titles and times only: the people, mics and notes stay
 /// on the production team's screen. The plan's notes are the ones the operator chose to show (#815): a note tied to teams goes only to
 /// someone serving on one of them today.
+/// The pre-service check, read only. Null where core has none to show.
+async fn preservice(State(ctx): State<Ctx>, req: Request) -> Response {
+    let _c = start!(ctx, req, false);
+    let check = match ctx.host.using::<PreService>(PRE_SERVICE) {
+        Some(check) => (check.0)().await,
+        None => Value::Null,
+    };
+    Json(json!({ "check": check })).into_response()
+}
+
 async fn crew_plan(State(ctx): State<Ctx>, req: Request) -> Response {
     let c = start!(ctx, req, false);
     let person = match checklists::external_id(&c.pool, c.me.id).await {

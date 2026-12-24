@@ -118,6 +118,24 @@
     $('nkDiff').replaceChildren(el('h3', {}, 'Since "' + diff.name + '"'), ...(out.length ? out : [el('p', {}, 'Nothing has changed.')]));
   }
 
+  async function rollBack(snap) {
+    const asked = 'Roll back to "' + snap.name + '"? Module settings, module switches and routes go back to how they were then. ' +
+      'Passwords, network settings and the gear itself are not changed. What is there now is saved first.';
+    if (!(await ui.confirm(asked))) return;
+    note('nkSnapErr')('');
+    $('nkDiff').replaceChildren(el('p', {}, 'Rolling back…'));
+    try {
+      const got = await ui.api('POST', BASE + 'snapshots/' + snap.id + '/rollback');
+      const list = (items) => el('ul', {}, ...items.map((t) => el('li', {}, t)));
+      $('nkDiff').replaceChildren(el('h3', {}, 'Rolled back to "' + snap.name + '"'), got.done.length ? list(got.done) : el('p', {}, 'Everything was already as it was.'),
+        ...(got.problems.length ? [el('h4', {}, 'Look at these'), list(got.problems)] : []));
+    } catch (e) {
+      $('nkDiff').replaceChildren();
+      note('nkSnapErr')(e.message);
+    }
+    loadSnapshots();
+  }
+
   function drawSnapshots(s) {
     $('nkIgnore').value = s.ignore.join('\n');
     $('nkClients').checked = s.ignore_clients;
@@ -125,6 +143,7 @@
       ui.button('Compare with now', async () => {
         try { drawCompare(await ui.api('GET', BASE + 'snapshots/' + snap.id + '/compare')); } catch (e) { note('nkSnapErr')(e.message); }
       }),
+      manage && ui.can('modules.manage') ? ui.button('Roll back', () => rollBack(snap)) : null,
       manage ? ui.button('Delete', async () => {
         if (await ui.confirm('Delete the snapshot "' + snap.name + '"?')) drawSnapshots(await ui.api('DELETE', BASE + 'snapshots/' + snap.id));
       }, { class: 'danger' }) : null))), 3, 'No snapshots yet. Save one when everything works.');
@@ -164,6 +183,8 @@
         differences);
     });
     $('nkRoutes').replaceChildren(...(kinds.length ? kinds : [el('p', { class: 'note' }, 'No presets yet. Save one on the page that routes, then choose it here.')]));
+    $('nkReady').replaceChildren(...c.ready.map((g) => el('div', { class: 'nk-check' }, el('b', {}, g.label),
+      ...g.rows.map((r) => el('div', { class: 'ctl' }, ui.pill(r.ok ? 'ready' : 'check', r.ok ? 'on' : 'warn'), el('span', {}, r.name), el('span', { class: 'muted' }, r.detail))))));
     $('nkModules').replaceChildren(...c.modules.map((m) => el('div', { class: 'ctl' }, ui.pill(m.health, HEALTH[m.health] || 'muted'), el('span', {}, m.name))));
     $('nkChecked').textContent = 'Checked ' + new Date().toLocaleTimeString();
   }

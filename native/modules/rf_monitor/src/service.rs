@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use relay_core::caps::{AlertButtonsCap, CrewNotify, WirelessReadings, ALERT_BUTTONS, CREW_NOTIFY, WIRELESS_READINGS};
+use relay_core::caps::{AlertButtonsCap, CrewNotify, CrewPosition, PositionCheck, WirelessReadings, ALERT_BUTTONS, CREW_NOTIFY, CREW_POSITION, WIRELESS_READINGS};
+use relay_core::schedules::local_of_utc;
 use relay_core::text::same_name;
+use relay_core::timeline::{self, Level};
 use relay_core::{Health, HealthState, Host};
 use relay_rf::{analysis, imd, mics, rtltcp, sdr};
 use serde_json::{json, Value};
@@ -177,6 +179,27 @@ fn roster(s: &Value, device: &str) -> Vec<Mic> {
         .filter(|m| m["device"] == device)
         .map(|m| Mic { id: m["id"].as_str().unwrap_or("").to_owned(), hz: m["mhz"].as_f64().unwrap_or(0.0) * 1e6 })
         .collect()
+}
+
+/// The audio position chosen in the settings, `(ref, name)`; `None` when none is.
+fn audio(s: &Value) -> Option<(String, String)> {
+    let part = |k: &str| s["audio"][k].as_str().unwrap_or("").to_owned();
+    let (reference, name) = (part("ref"), part("name"));
+    (!reference.is_empty() || !name.is_empty()).then_some((reference, name))
+}
+
+/// What a mic is doing: its reading now, if any, against what the watch has seen of it.
+fn status_of(level: Option<(f32, f32)>, watched: Option<&watch::Mic>, margin: f64) -> &'static str {
+    let Some((dbfs, floor)) = level else { return "nosignal" };
+    if watched.is_some_and(|w| w.alarmed) {
+        "dropout"
+    } else if f64::from(dbfs - floor) >= margin {
+        "on"
+    } else if watched.is_some_and(watch::Mic::heard) {
+        "quiet"
+    } else {
+        "off"
+    }
 }
 
 fn round1(v: f32) -> f64 {
@@ -419,6 +442,13 @@ impl Service {
         };
         for (kind, name, text, clip_for) in said {
             self.host.record(&format!("rf_monitor.{kind}"), &text, &name).await;
+            let (what, level) = match kind {
+                "dropout" => (timeline::Kind::Mic, Level::Warning),
+                "back" => (timeline::Kind::Mic, Level::Info),
+                "sdr_lost" => (timeline::Kind::Connection, Level::Error),
+                _ => (timeline::Kind::Connection, Level::Info),
+            };
+            timeline::add(&self.host, KEY, what, level, &text);
             if matches!(kind, "dropout" | "sdr_lost" | "sdr_back") {
                 self.page(s, &text);
                 if let Some(id) = clip_for {
@@ -431,16 +461,54 @@ impl Service {
         self.scan_if_due(s);
     }
 
-    /// Tell the people chosen in the settings, through Crew's notifications.
+    /// Tell the people chosen in the settings, and whoever is in the audio position today, through Crew's notifications.
     fn page(&self, s: &Value, text: &str) {
-        let ids: Vec<i64> = s["notify"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
-        if ids.is_empty() {
+        let Some(notify) = self.host.using::<CrewNotify>(CREW_NOTIFY) else { return };
+        let mut ids: Vec<i64> = s["notify"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        let position = audio(s).and_then(|a| self.host.using::<CrewPosition>(CREW_POSITION).map(|cap| (cap, a)));
+        if ids.is_empty() && position.is_none() {
             return;
         }
-        if let Some(cap) = self.host.using::<CrewNotify>(CREW_NOTIFY) {
-            let future = (cap.0)(format!("RF monitor: {text}"), ids);
-            tokio::spawn(future);
-        }
+        let message = format!("RF monitor: {text}");
+        tokio::spawn(async move {
+            if let Some((cap, (reference, name))) = position {
+                ids.extend((cap.members)(reference, name).await);
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            if !ids.is_empty() {
+                (notify.0)(message, ids).await;
+            }
+        });
+    }
+
+    /// Put the check's pass and fail per mic on the audio position's Crew checklist. `false` when Crew is off or no position is chosen.
+    async fn checklist(&self, s: &Value, items: Vec<(String, bool)>) -> bool {
+        let Some((position_ref, position)) = audio(s) else { return false };
+        let Some(cap) = self.host.using::<CrewPosition>(CREW_POSITION) else { return false };
+        let zone = self.host.settings("timezone").and_then(|z| z.as_str().map(str::to_owned)).unwrap_or_default();
+        let (date, minute) = local_of_utc(i64::try_from(unix() / 60).unwrap_or(0), &zone);
+        let title = format!("RF check, {}/{} {:02}:{:02}", date.m, date.d, minute / 60, minute % 60);
+        (cap.check)(PositionCheck { source: KEY.to_owned(), title, position_ref, position, items }).await
+    }
+
+    /// Each roster mic for a board: its name, how far over the floor it reads, and its status.
+    pub fn meters(&self) -> Vec<(String, Option<f32>, &'static str)> {
+        let s = self.settings();
+        let levels = self.levels(&s);
+        let margin = s["margin_db"].as_f64().unwrap_or(10.0);
+        let held = lock(&self.held);
+        s["mics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                let id = m["id"].as_str().unwrap_or("");
+                let level = levels.get(id).copied();
+                let status = status_of(level, held.watch.get(id), margin);
+                (m["name"].as_str().unwrap_or("A mic").to_owned(), level.map(|(dbfs, floor)| dbfs - floor), status)
+            })
+            .collect()
     }
 
     fn press(&self, on: bool, button: &str) {
@@ -675,6 +743,8 @@ impl Service {
         let levels = self.fresh_levels(&s, began);
         let margin = s["margin_db"].as_f64().unwrap_or(10.0) as f32;
         let mut results = Vec::new();
+        // Short and without numbers, so a mic that reads the same as last time keeps its item.
+        let mut items = Vec::new();
         for m in s["mics"].as_array().into_iter().flatten() {
             let id = m["id"].as_str().unwrap_or("");
             let name = m["name"].as_str().unwrap_or("A mic");
@@ -692,12 +762,20 @@ impl Service {
                     }
                 }
             };
+            let said = match levels.get(id) {
+                _ if ok => "pass",
+                None => "FAIL, no reading",
+                Some((dbfs, floor)) if dbfs - floor < margin => "FAIL, no carrier",
+                Some(_) => "FAIL, weak",
+            };
+            items.push((format!("{name}: {said}"), ok));
             results.push(json!({"id": id, "name": name, "mhz": m["mhz"], "position": m["position"], "ok": ok, "detail": why}));
         }
         let failed: Vec<&str> = results.iter().filter(|r| r["ok"] == false).filter_map(|r| r["name"].as_str()).collect();
         // A mic that was never read says nothing about its signal, so nobody is told about it.
         let weak: Vec<String> = results.iter().filter(|r| r["ok"] == false && r["id"].as_str().is_some_and(|id| levels.contains_key(id))).filter_map(|r| r["name"].as_str().map(str::to_owned)).collect();
-        let report = json!({"at": unix(), "ok": failed.is_empty(), "mics": results});
+        let written = self.checklist(&s, items).await;
+        let report = json!({"at": unix(), "ok": failed.is_empty(), "mics": results, "checklist": written});
         lock(&self.held).preflight = Some(report.clone());
         if !weak.is_empty() {
             self.page(&s, &format!("Pre-service check: no good signal from {}.", weak.join(", ")));
@@ -853,19 +931,6 @@ impl Service {
         let button_id = self.button_id(s["button"].as_str().unwrap_or(""));
         let button_problem = self.button_problem(&s);
         let held = lock(&self.held);
-        let status_of = |id: &str| -> &'static str {
-            let Some((dbfs, floor)) = levels.get(id) else { return "nosignal" };
-            let w = held.watch.get(id);
-            if w.is_some_and(|w| w.alarmed) {
-                "dropout"
-            } else if f64::from(dbfs - floor) >= margin {
-                "on"
-            } else if w.is_some_and(watch::Mic::heard) {
-                "quiet"
-            } else {
-                "off"
-            }
-        };
         let mics: Vec<Value> = s["mics"]
             .as_array()
             .into_iter()
@@ -878,7 +943,7 @@ impl Service {
                     o.insert("dbfs".to_owned(), json!(level.map(|l| round1(l.0))));
                     o.insert("floor".to_owned(), json!(level.map(|l| round1(l.1))));
                     o.insert("over".to_owned(), json!(level.map(|l| round1(l.0 - l.1))));
-                    o.insert("status".to_owned(), json!(status_of(id)));
+                    o.insert("status".to_owned(), json!(status_of(level.copied(), held.watch.get(id), margin)));
                     o.insert("heard".to_owned(), json!(held.watch.get(id).is_some_and(watch::Mic::heard)));
                 }
                 out
@@ -904,7 +969,7 @@ impl Service {
             })
             .collect();
         let settings_view = json!({"band": s["band"], "alerts_on": s["alerts_on"], "dropout_s": s["dropout_s"], "margin_db": s["margin_db"], "unknown_db": s["unknown_db"],
-                                   "scan_min": s["scan_min"], "button": s["button"], "notify": s["notify"], "ignore_mhz": s["ignore_mhz"], "baseline": s["baseline"]});
+                                   "scan_min": s["scan_min"], "button": s["button"], "notify": s["notify"], "audio": s["audio"], "ignore_mhz": s["ignore_mhz"], "baseline": s["baseline"]});
         json!({"devices": device_rows, "mics": mics, "settings": settings_view, "events": held.events, "strangers": held.strangers.active().iter().map(|f| (f / 1e6 * 1e3).round() / 1e3).collect::<Vec<f64>>(),
                "preflight": held.preflight, "busy": self.busy.load(Ordering::Relaxed), "gains": sdr::R820T_GAINS, "network": self.host.net().problem(TRAFFIC),
                "buttons": buttons, "button_id": button_id, "button_problem": button_problem})

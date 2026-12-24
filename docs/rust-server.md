@@ -858,11 +858,11 @@ as they are read. The admin page, its two scripts, its two styles and the three 
 | Python | Rust (`modules/youtube/src/`) |
 |---|---|
 | `service.py` `clean_settings`, `public`; `schedule.py` `clean_schedule`, `clean_links`, `clean_created` | `settings.rs` |
-| `app/oauth.py` (Connect, wait, refresh, disconnect) with `service.py`'s `Google` provider | `account.rs`: the device flow (RFC 8628) with the church's own app, and relay-cloud's start / result / refresh with Relay's; the tokens in the `account` setting |
+| `app/oauth.py` (Connect, wait, refresh, disconnect) with `service.py`'s `Google` provider | `relay_core::oauth` (#1130), which knows no service: the device flow (RFC 8628) with the church's own app, and relay-cloud's start / result / refresh with Relay's; the tokens in the `account` setting. `account.rs` describes Google to it |
 | `netsock.fetch` | `http.rs`: hyper and rustls through `Host::net()` for the `youtube` class, the public roots |
 | `service.py` `Service` | `service.rs`: the check loop (every `live_s` while YouTube or another stream is on air, `idle_s` otherwise), quota, health, the stream status entry |
 | `schedule.py` `Planner` and its pure functions | `schedule.rs`: rule times, titles, which broadcast an episode gets, creating and binding broadcasts, sending links |
-| `routes.py` and `oauth.add_routes` | `routes.rs` |
+| `routes.py` and `oauth.add_routes` | `routes.rs`; the account's routes are `relay_core::oauth::routes` |
 
 **What core gained, and from whom.** `relay_core::caps::PLAN_API` (`PlanApi`, `PlanServices`): the connected Planning Center account's service types, plans, Publishing channels and
 episodes, and the call that puts a video link on an episode's times. Planning Center provides it while it is on (`planning_center/src/publishing.rs`, over new `Client::channels`,
@@ -872,9 +872,8 @@ YouTube checks).
 
 **What changed and why.**
 
-- **The audit entries of a sign-in carry no actor.** `Connected YouTube` and `YouTube stopped accepting Relay's sign-in` are written with `Host::record`, which takes no actor and no
-  detail; the name of whoever pressed Connect is still kept in the account's `connected_by`. The routes' own entries (client, schedule, links, send, disconnect) are as Python's.
-- **OAuth lives in this crate.** Facebook (when it is ported) needs the same sign-in; move `account.rs` to core then, with its provider trait.
+- **The audit entries of a finished sign-in carry no actor.** `Connected YouTube` and `YouTube stopped accepting Relay's sign-in` are written with `Host::record`, which takes no actor and no
+  detail; the name of whoever pressed Connect is in the first one's text and in the account's `connected_by`. The routes' own entries (connect start, disconnect, client, schedule, links, send) name the caller.
 - **A refused connection says the same sentence for every cause** ("Could not reach YouTube."): `RouteError` is generic, and Python's `netsock.failure` wording for a route that is down
   is not carried over.
 - **A time that does not exist** (a rule at 02:30 on the night the clocks go forward) is made at 03:00 the same day, where Python's `zoneinfo` made 03:30.
@@ -1491,11 +1490,20 @@ Differences from Python: a connection that cannot be made says "Could not reach 
 - **Devices (#361):** up to four SDRs, each a dongle on this computer (by serial) or a remote `rtl_tcp` (`Host::net().connect_tcp` through the `rf_monitor` traffic class, so it leaves by the operator's interface). One std thread per SDR owns the radio and takes commands (sweep, auto gain, clip) over a channel; the async side never touches USB.
 - **Levels (#362):** mics are grouped so one capture reads several, each read 300 kHz off the tuner centre (never within 150 kHz: that is the tuner's DC spike). A reading is dBFS (Hann coherent gain corrected) against the capture's own floor; `/history` keeps about 15 minutes per mic.
 - **Alerts (#365):** a mic must be heard first (a mic never switched on is not a dropout), then below the margin for the set time; hysteresis keeps it from chattering. A dropout presses the alert button (`AlertButtonsCap`, so alert events fire), pages the chosen accounts (`crew.notify`), writes the audit trail and keeps a clip of the raw IQ (`.cu8`, at most 20 clips or 128 MiB). An unknown carrier needs two sweeps in a row. Receiver cross-check reads `wireless_mics.readings` (`WirelessReadings`, a new core capability the Wireless mics module provides), matching mics by name.
+- **Crew and Boards (#1133, #1134):** `board.widgets.rf_monitor` draws the roster's levels, read only (names and levels, so it is safe on a public board). Crew provides `crew.position` (`CrewPosition`): the RF monitor pages the chosen audio position's people with the chosen accounts, and the pre-service check writes one checklist for it (`crew_checklists.source = 'rf_monitor'`), ticking the mics that passed. With Crew off neither happens.
 - **Band (#366):** sweeps keep the 5%–37.5% of each hop away from the tuner centre; baselines are stored at 25 kHz and compared against each sweep's own floor; `clean_frequencies` picks channels clear of every carrier and of third-order products (`imd::pick_among`); "learn spurs" runs a sweep with the antenna unplugged and ignores what it finds.
 
 Routes are under `/api/admin/rf-monitor` with `rf_monitor.view`, `.control` (sweep, pre-service check) and `.manage` (devices, roster, gain, baselines, clips). Commands: `rf_monitor.status`, `rf_monitor.preflight`. Tested in `native/modules/rf_monitor/tests/service.rs` against a fake radio, and on a real RTL2838 by `native/relay-rf/tests/hardware.rs`.
 
 **Not done:** the pre-service result is not written into a Crew checklist (core has no checklist capability; it pages instead), there is no read-only Crew-board meter, the page polls once a second rather than streaming, and Windows and Linux are untested (Windows needs the WinUSB driver, e.g. through Zadig).
+
+## Rolling back to a network snapshot
+
+`POST /api/admin/network/snapshots/{id}/rollback` needs `network.manage` and `modules.manage`. It puts back module
+settings, module on/off switches and routes, after saving a "Before rolling back to <name>" snapshot. Settings are
+merged three ways (`relay_show::netsnap::merge`), so what a public view hides (passwords, keys) is kept. It does not
+restore the computer's network interfaces or anything on the gear itself. A snapshot saved before rollback existed is
+refused with 409.
 
 ## The helper hub (#762)
 

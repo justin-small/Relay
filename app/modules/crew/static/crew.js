@@ -180,6 +180,27 @@
     try { const d = await getJson('/crew/api/checklists'); if (d) { day.lists = d.lists; drawDay(); } } catch (e) { /* offline */ }
   }
 
+  // The booth's pre-service check, read only: what is not ready, or that all of it is.
+  async function loadPre() {
+    let data;
+    try { data = await getJson('/crew/api/preservice'); } catch (e) { return; }
+    const check = data && data.check;
+    if (!check) return;
+    const bad = [], list = $('crPreList');
+    check.routes.forEach(function (r) { if (r.state !== 'ok') bad.push([r.label || 'Routes', r.state === 'differs' ? 'Differs' : 'Unknown']); });
+    check.ready.forEach(function (g) { g.rows.forEach(function (r) { if (!r.ok) bad.push([g.label + ': ' + r.name, r.detail]); }); });
+    check.modules.forEach(function (m) { bad.push([m.name, 'Has a problem']); });
+    const looked = check.routes.length + check.ready.length + check.modules.length;
+    $('crPre').hidden = !looked;
+    $('crPreNote').textContent = 'Pre-service check · ' + (bad.length ? bad.length + ' to look at' : 'all ready');
+    list.textContent = '';
+    bad.forEach(function (b) { const li = el('li'); li.append(el('span', '', b[0]), el('span', 'cr-end warn', b[1])); list.append(li); });
+    if (!bad.length) list.append(line('', 'Nothing to fix'));
+  }
+  window.addEventListener('online', loadPre);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) loadPre(); });
+  loadPre();
+
   // Check in (#231): arrival is automatic on the church network; elsewhere a tap sends this phone's position, which
   // Relay only compares with the church's and then drops.
   const inNote = $('crInNote');

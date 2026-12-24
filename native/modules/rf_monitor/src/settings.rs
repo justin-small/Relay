@@ -25,6 +25,7 @@ pub fn defaults() -> Value {
         "scan_min": 0,
         "button": "RF",
         "notify": [],
+        "audio": {"ref": "", "name": ""},
         "ignore_mhz": [],
         "baseline": "",
     })
@@ -137,6 +138,8 @@ pub fn clean(raw: &Value) -> Value {
         "scan_min": within(&raw["scan_min"], 0, 240, 0),
         "button": if raw["button"].is_string() { text(&raw["button"], 40) } else { "RF".to_owned() },
         "notify": notify,
+        // The Crew team or position that looks after audio: a Planning Center ref, or a name that matches none.
+        "audio": {"ref": text(&raw["audio"]["ref"], 120), "name": text(&raw["audio"]["name"], 80)},
         "ignore_mhz": numbers(&raw["ignore_mhz"], MOST_IGNORED, |f| (LOW_MHZ..=HIGH_MHZ).contains(&f)),
         "baseline": if good_id(&baseline) { baseline } else { String::new() },
     })

@@ -49,7 +49,7 @@ The CrowPanel is feature-frozen: it is still built, checked and released, and on
 
 | `--board` | Board | Chip | Panel | State |
 |---|---|---|---|---|
-| `guition-jc8012p4a1c` | Guition JC8012P4A1C | ESP32-P4, Wi-Fi from an ESP32-C6 | 10.1" 800 x 1280, MIPI-DSI (JD9365), GSL3680 touch | It boots on a bench; most of the checklist below is open. Not released |
+| `guition-jc8012p4a1c` | Guition JC8012P4A1C | ESP32-P4, Wi-Fi from an ESP32-C6 | 10.1" 800 x 1280, MIPI-DSI (JD9365), GSL3680 touch | It boots on a bench; most of the checklist below is open. Released as `relay-display-guition-jc8012p4a1c.bin` and `relay-display-app-guition-jc8012p4a1c.bin` |
 | `crowpanel-adv7` (the default) | Elecrow CrowPanel Advance 7.0" (DIS02170A) | ESP32-S3 | 7.0" 800 x 480, RGB, GT911 touch | Released, frozen. Everything below this section is about it unless it says otherwise |
 
 **What a board is**, and so what a new one adds:

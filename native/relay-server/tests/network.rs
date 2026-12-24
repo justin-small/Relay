@@ -758,3 +758,54 @@ async fn racks_lists_snapshots_and_checks_work_over_http() {
     let done = s.audited().await;
     assert!(["network.rack", "network.rack_gear", "network.snapshot", "network.alerts"].iter().all(|a| done.iter().any(|d| d == a)), "{done:?}");
 }
+
+#[tokio::test]
+async fn a_snapshot_is_rolled_back_to_without_touching_secrets() {
+    let feed = json!({"channels": [{"within": "hub:", "items": [
+        {"key": "hub:vin0", "kind": "video", "direction": "source", "gear_name": "Camera 1"},
+        {"key": "hub:vin1", "kind": "video", "direction": "source", "gear_name": "Camera 2"},
+        {"key": "hub:vout0", "kind": "video", "direction": "destination", "gear_name": "Wall"},
+    ]}]});
+    let s = site_with("rollback", Arc::new(Mutex::new(feed)), true).await;
+    s.sync.sync_gear().await;
+    let admin = s.cookie("pat", "admin").await;
+    let operator = s.cookie("op1", "operator").await;
+    let channels = relay_audio::Channels::new(s.auth.pool().clone());
+    let routing = relay_audio::routing::Routing::new(Arc::clone(&channels), s.auth.pool().clone());
+    let all = channels.listing("").await.unwrap();
+    let of = |name: &str| json!(all.iter().find(|c| c.shown == name).unwrap().reference());
+    let (one, two, wall) = (of("Camera 1"), of("Camera 2"), of("Wall"));
+    let takes = || async { routing.listing("", None).await.unwrap().iter().flat_map(|v| v["wanted"].as_array().cloned().unwrap()).map(|w| w["ref"].clone()).collect::<Vec<_>>() };
+
+    routing.replace(&wall, &[(one.clone(), Value::Null)], false).await.unwrap();
+    s.host.save_settings("fakegear", &json!({"mode": "a", "token": "first-token"})).unwrap();
+    let (status, saved) = s.post("/api/admin/network/snapshots", &admin, json!({"name": "Sunday"})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let back = format!("/api/admin/network/snapshots/{}/rollback", saved["snapshots"][0]["id"]);
+
+    routing.replace(&wall, &[(two, Value::Null)], false).await.unwrap();
+    s.host.save_settings("fakegear", &json!({"mode": "b", "token": "second-token"})).unwrap();
+    assert_eq!(s.post(&back, "", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.post(&back, &operator, json!({})).await.0, StatusCode::FORBIDDEN);
+    let (status, done) = s.post(&back, &admin, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(takes().await, [one], "{done}");
+    assert_eq!(s.host.settings("fakegear").unwrap(), json!({"mode": "a", "token": "second-token"}), "{done}");
+
+    // What was there is kept, and a snapshot saved before rollback existed is refused rather than guessed at.
+    let list = s.get("/api/admin/network/snapshots", &admin).await;
+    assert_eq!(list["snapshots"][0]["name"], "Before rolling back to Sunday", "{list}");
+    sqlx::query("update network_snapshots set body = '{}'").execute(s.auth.pool()).await.unwrap();
+    assert_eq!(s.post(&back, &admin, json!({})).await.0, StatusCode::CONFLICT);
+
+    // The pre-service check shows what is offered as ready, to the crew without preset lists or health detail.
+    relay_server::netops_routes::offer(&s.sync);
+    s.host.provide("fakegear", "ready.fakegear", Arc::new(relay_core::caps::Readiness {
+        label: "Wireless mics",
+        check: Box::new(|| vec![json!({"name": "Pastor", "ok": false, "detail": "Battery 8%"})]),
+    }));
+    let checks = s.get("/api/admin/network/checks", &admin).await;
+    assert_eq!(checks["ready"][0]["rows"][0]["detail"], "Battery 8%", "{checks}");
+    let crew = (s.host.using::<relay_core::caps::PreService>(relay_core::caps::PRE_SERVICE).unwrap().0)().await;
+    assert_eq!(crew["ready"], checks["ready"], "{crew}");
+}

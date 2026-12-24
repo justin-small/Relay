@@ -132,7 +132,7 @@ with Live() as relay:
             "credentials.manage": "owner", "modules.view": "viewer", "modules.manage": "admin", "connections.view": "admin", "connections.manage": "admin", "helpers.view": "admin", "helpers.manage": "admin", "users.view": "admin",
             "network.view": "viewer", "network.manage": "admin",
             "automation.view": "viewer", "automation.manage": "admin",
-            "users.manage": "admin", "tokens.own": "admin", "tokens.manage": "owner", "audit.view": "admin",
+            "users.manage": "admin", "tokens.own": "admin", "tokens.manage": "owner", "audit.view": "admin", "timeline.view": "operator",
             "planning_center.view": "viewer", "planning_center.chart": "viewer", "planning_center.control": "operator", "planning_center.manage": "admin",
             "propresenter.view": "viewer", "propresenter.control": "operator", "propresenter.manage": "admin",
             "remote_access.view": "viewer", "remote_access.manage": "admin",
@@ -153,6 +153,7 @@ with Live() as relay:
             "youtube.view": "viewer", "youtube.publish": "operator", "youtube.manage": "admin",
             "unifi.view": "viewer", "unifi.manage": "admin",
             "ups.view": "viewer", "ups.manage": "admin",
+            "furman.view": "viewer", "furman.control": "operator", "furman.manage": "admin",
             "network_discovery.view": "operator", "network_discovery.manage": "admin",
             "tally_arbiter.view": "viewer", "tally_arbiter.manage": "admin",
             "wireless_mics.view": "viewer", "wireless_mics.manage": "admin",
@@ -184,7 +185,7 @@ with Live() as relay:
             if role == "member":
                 check("member: /admin sends it to its home page", r.status_code == 303 and r.headers["location"] == "/home", r.status_code)
             else:
-                check(f"{role}: the admin page opens", r.status_code == 200 and '<h1 class="brand">' in r.text, r.status_code)
+                check(f"{role}: the admin page opens", r.status_code == 200 and '<h1 class="brand"' in r.text, r.status_code)
 
     with section("pages and config fields, by role"):
         eq("/admin/flash signed out: the sign-in form", 'action="/admin/login"' in relay.anonymous().get("/admin/flash").text, True)

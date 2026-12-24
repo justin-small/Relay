@@ -89,7 +89,7 @@ The helper reconnects after 1 s, doubling to 30 s. Calls run concurrently.
 
 ## Capabilities
 
-### `propresenter` (version 2)
+### `propresenter` (version 3)
 
 Relay uses it for songs, and, when a ProPresenter computer's **Reach it** setting names a helper, for everything else
 the ProPresenter module does: each request goes through `api` and the live status stream through `listen` and `next`, so
@@ -100,6 +100,7 @@ helper is asked.
 | --- | --- | --- |
 | `status` | none | `{api_configured, api_reachable, version?}`: shown under the computer on ProPresenter's settings page |
 | `open_files` | `{files: [{name, data_b64}]}` | `{opened: n}`: writes each `.pro` to a scratch folder and opens it with ProPresenter, which imports it (macOS `open -a ProPresenter`, Windows `start`) |
+| `ccli_log` | none | `{entries: [{title, ccli, at}]}`, newest first, at most 5000: ProPresenter's own CCLI log, read and never changed (macOS `~/Library/Application Support/RenewedVision/ProPresenter/CCLIData.json`; Windows `%LOCALAPPDATA%\RenewedVision\ProPresenter\Logs\CCLIData.txt`, so far only seen empty, so read as the macOS format) |
 | `quit` | none | `{closed: true}`: Windows only. Closes ProPresenter and clicks **OK** on its quit popup with the real mouse (`src/quit_propresenter.ps1`); Relay's Songs page asks first |
 | `api` | `{method, path, body?}` | `{status, content_type, body_b64}`: a call to ProPresenter's own API on this computer. The answer (at most 8 MB) is carried as bytes, since it may be a picture |
 | `listen` | `{paths}` | `{status, stream?}`: opens ProPresenter's status stream. One per computer; opening another closes it |

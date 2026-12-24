@@ -111,7 +111,7 @@ with Live() as relay:
         eq("the form: too short", (r.status_code, MSG["bad_password"] in r.text), (400, True))
         r = nb.post("/admin/password", data={"current": "temporary one", "new": "my new password", "confirm": "my new password"})
         eq("the form: a good change redirects to /admin", (r.status_code, r.headers["location"]), (303, "/admin"))
-        check("…and now the admin page opens", '<h1 class="brand">' in nb.get("/admin").text)
+        check("…and now the admin page opens", '<h1 class="brand"' in nb.get("/admin").text)
         eq("…and the API", nb.get("/api/admin/status").status_code, 200)
         check("…and /me says nothing is pending", nb.get("/api/admin/me").json()["user"]["must_change_password"] is False)  # compared, not printed: CodeQL treats it as a password
         eq("their other browser was signed out by the change", nb2.get("/api/admin/me").status_code, 401)
