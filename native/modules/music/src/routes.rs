@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use relay_core::gate::gate;
 use serde_json::{json, Value};
 
 use crate::players::{Players, Refused, NO_HELPER};
@@ -39,7 +40,12 @@ async fn state(State(players): St) -> Response {
 }
 
 async fn playlists(State(players): St) -> Response {
-    players.run("playlists", json!({})).await.map_or_else(refused, |out| Json(out).into_response())
+    match players.run("playlists", json!({})).await {
+        Ok(out) => Json(out).into_response(),
+        // A read with no music computer connected answers, with nothing to list.
+        Err(Refused::NoHelper) => Json(json!({"playlists": [], "note": NO_HELPER})).into_response(),
+        Err(why) => refused(why),
+    }
 }
 
 /// Send `op` on to the helper with only the fields it takes, and note who did it.
@@ -67,10 +73,12 @@ async fn run(players: Arc<Players>, parts: Parts, body: Bytes, op: &str) -> Resp
 }
 
 pub(crate) fn router(players: Arc<Players>) -> Router {
-    let mut router = Router::new().route("/api/admin/music", get(state)).route("/api/admin/music/playlists", get(playlists));
+    let host = players.host.clone();
+    let view = |route| gate(&host, "music.view", route);
+    let mut router = Router::new().route("/api/admin/music", view(get(state))).route("/api/admin/music/playlists", view(get(playlists)));
     for op in ["play", "pause", "next", "previous", "volume", "open"] {
         let act = move |State(players): St, parts: Parts, body: Bytes| run(players, parts, body, op);
-        router = router.route(&format!("/api/admin/music/{op}"), post(act));
+        router = router.route(&format!("/api/admin/music/{op}"), gate(&host, "music.control", post(act)));
     }
     router.with_state(players)
 }
