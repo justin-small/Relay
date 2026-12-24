@@ -24,6 +24,15 @@ pub struct Config {
     pub reaper: ReaperConfig,
     #[serde(default)]
     pub ableton: AbletonConfig,
+    #[serde(default)]
+    pub music: MusicConfig,
+}
+
+/// Whether Relay may control Spotify and Apple Music here; turned on by `relay-helper music on`, on this computer only.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicConfig {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// What the `ableton` capability may open and where Live's control script listens. Set on this computer only; the

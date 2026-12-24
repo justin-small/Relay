@@ -45,6 +45,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(relay_module_talkback::Talkback::new()),
         Arc::new(relay_module_stage_timer::StageTimer::new()),
         Arc::new(relay_module_dmx::Dmx::new()),
+        Arc::new(relay_module_music::Music::new()),
         // Last: its tools are what the others offer.
         Arc::new(relay_module_mcp::CommandCenter::new()),
     ]
