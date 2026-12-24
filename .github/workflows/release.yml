@@ -39,9 +39,10 @@ name: Release
 # A tag with a hyphen (v1.2.0-rc.1) is published as a pre-release, which releases/latest skips: installs
 # update from releases/latest/download/latest.json, so they are never offered one.
 # Pull requests that touch this file, desktop/ or the packaging scripts run every step except the publish (and the updater signing,
-# which needs the secret), so a broken build shows up before a tag does. The Intel Mac installer waits for a tag
-# to keep pull requests quick: macos-15-intel is the slowest runner (7 to 15 minutes) and the Apple silicon
-# build already proves the Mac build. A guide-only change runs guide.yml alone.
+# which needs the secret), so a broken build shows up before a tag does. A pull request builds nothing on macOS: the
+# account runs only a few macOS jobs at once and they waited an hour or more for a runner. A broken Mac build shows up
+# at the tag, so push a pre-release tag first. The Intel Mac installer is built on a tag only. A guide-only change runs
+# guide.yml alone.
 # Push a pre-release tag (v1.2.0-rc.1) first to build all four before the real one.
 
 on:
@@ -161,12 +162,14 @@ jobs:
       fail-fast: false
       matrix:
         # Windows on ARM and a Linux arm64 desktop come later (#184).
-        # The Intel Mac (the second argument) is built on a tag only; see the top of this file.
+        # The Apple silicon Mac (the second argument) is left out of pull requests, and the Intel Mac (the third) is
+        # built on a tag only; see the top of this file.
         include: >-
-          ${{ fromJSON(format('[{0}{1}]',
+          ${{ fromJSON(format('[{0}{1}{2}]',
             '{"name": "windows-x64", "os": "windows-latest", "bundles": "nsis"},
-             {"name": "macos-arm64", "os": "macos-15", "bundles": "app,dmg", "arch": "aarch64"},
              {"name": "linux-x64", "os": "ubuntu-24.04", "bundles": "appimage,deb"}',
+            github.event_name != 'pull_request' && ',
+             {"name": "macos-arm64", "os": "macos-15", "bundles": "app,dmg", "arch": "aarch64"}' || '',
             github.ref_type == 'tag' && ',
              {"name": "macos-x64", "os": "macos-15-intel", "bundles": "app,dmg", "arch": "x64"}' || '')) }}
     steps:
@@ -368,7 +371,7 @@ jobs:
 
   # The Relay Helper (native/relay-helper, #497, #636; built from the native/ workspace, #652, with the release-helper profile): the small program an operator installs on the show computer that
   # runs ProPresenter. A macOS package (Apple silicon and Intel, both built on the Apple silicon runner: the helper is
-  # pure Rust, so one runner is enough and a pull request proves both) and a Windows installer. Both register the
+  # pure Rust, so one runner is enough; a pull request skips it, as above) and a Windows installer. Both register the
   # helper to start at login (`relay-helper install`). Unsigned until a signing certificate exists, like the desktop
   # installers (.github/release-notes.md says how to get past the warning).
   helper:
@@ -378,9 +381,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc}
-          - {name: macos, os: macos-15, target: aarch64-apple-darwin}
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+            '{"name": "windows-x64", "os": "windows-latest", "target": "x86_64-pc-windows-msvc"}',
+            github.event_name != 'pull_request' && ',
+             {"name": "macos", "os": "macos-15", "target": "aarch64-apple-darwin"}' || '')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

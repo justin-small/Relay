@@ -5,6 +5,8 @@ name: Tests
 # enforces that each integration is a module that can be switched on and off (#157, docs/modules.md).
 # Every tests/test_*.py file is picked up by itself (tests/run_all.py), so a new test file needs no change here.
 # run_all.py runs the files several at a time and reports every failing file, not only the first.
+# A pull request skips the macOS jobs: the account runs only a few at once, and they waited an hour or more for a
+# runner. They run on main, once a day, by hand and before a release, so a macOS-only break shows up there.
 
 on:
   pull_request:
@@ -112,7 +114,7 @@ jobs:
       fail-fast: false
       matrix:
         # macos-15, not macos-latest: jobs for the latter were often never given a runner ("capacity constraints").
-        os: [macos-15, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["macos-15","windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,6 +186,7 @@ jobs:
   # on Linux the Tauri crates need the WebKitGTK development packages just to compile.
   rust:
     name: Tests (desktop shell)
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -214,7 +217,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-15","windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
