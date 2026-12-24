@@ -368,6 +368,7 @@ fn config_round_trips_and_is_private() {
         propresenter: ProPresenterConfig { api_host: "127.0.0.1".into(), api_port: 50402 },
         reaper: relay_helper::config::ReaperConfig { projects: "/records".into(), ..Default::default() },
         ableton: relay_helper::config::AbletonConfig { enabled: true, sets: "/sets".into(), program: String::new(), port: 39201 },
+        music: relay_helper::config::MusicConfig { enabled: true },
     };
     cfg.save(&path).unwrap();
     assert_eq!(Config::load(&path).unwrap(), cfg);

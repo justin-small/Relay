@@ -162,6 +162,31 @@ volume 0 to 1, a marker name of at most 60 characters with no control characters
 named, never pathed: a name with a separator, a leading dot or a link out of the folder is refused. The script's own
 checks come back as a sentence (`Live: no such scene.`); anything else it raises is only "Live could not do that.".
 
+### `music` (version 1)
+
+Spotify and Apple Music, on a Mac only, once the computer is told it plays the music (a running helper picks it up):
+
+```
+relay-helper music on
+relay-helper music off
+```
+
+The helper drives the two apps with fixed AppleScript (no account, web API or keys). The first time, macOS asks on that
+computer whether the helper may control each app (System Settings, Privacy & Security, Automation).
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `status` | none | `{players: [{player, state, volume, track, artist, album, error?}]}`; `state` is `playing`, `paused`, `stopped`, `closed` or `unavailable`. Never opens an app |
+| `play` | `{player}` | `{done}`: starts or resumes, opening the app if needed. `player` is `spotify` or `music` |
+| `pause`, `next`, `previous` | `{player}` | `{done}`: `false` when the app is closed |
+| `volume` | `{player, level}` | `{done}`: the app's own volume, 0 to 100 (Spotify may read back one lower) |
+| `playlists` | none | `{playlists: [name]}`: Apple Music's own playlists (opens Music) |
+| `open` | `{player, playlist}` | `{done}`: an Apple Music playlist by name, or a Spotify link or URI of a playlist, album, track or artist |
+
+On a touch panel, **Spotify** and **Apple Music** are pages of the Buttons view while the module is on: the song playing
+(lit while it plays), Play or Pause, Previous, Next and the volume in steps of 10. As for any page of buttons, the
+panel shows one once an operator sets it to, and presses only while that panel is allowed to.
+
 ### Adding a capability
 
 Any module may use a helper (ProPresenter and REAPER do): it asks the hub for a capability (`call`), or lists the helpers

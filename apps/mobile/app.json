@@ -96,7 +96,8 @@
       ],
       "expo-web-browser",
       "expo-font",
-      "expo-widgets"
+      "expo-widgets",
+      "./plugins/with-watch"
     ],
     "web": {
       "favicon": "./assets/favicon.png"

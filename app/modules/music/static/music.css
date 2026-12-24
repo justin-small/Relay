@@ -1,0 +1,7 @@
+/* The Spotify and Apple Music admin page's layout. Controls come from components.css. */
+#page-music #muPlayers{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;align-items:start}
+#page-music #muPlayers[hidden]{display:none}
+#page-music .pcard h4{margin:0 0 8px;font-size:var(--fs-md);font-weight:600}
+#page-music .mutrack{font-weight:600}
+#page-music .mubtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+#page-music .mubtns input,#page-music .mubtns select{width:auto;flex:1 1 140px;min-width:0}

@@ -25,7 +25,24 @@ Not in the app yet:
 - **Push.** The background check runs only when the phone allows (at most about every 15 minutes) and only in reach of
   Relay. Reaching a closed app at once needs APNs and FCM
   ([Relay#503](https://github.com/justin-small/Relay/issues/503)).
-- The watch apps.
+
+## Watch apps
+
+Apple Watch (`watch/ios`) and Wear OS (`watch/wear`): pages with Got it, tally with a complication (and a tile on Wear
+OS), and Talk. The watch holds no sign-in and no microphone: `src/state/watchLink.ts` tells it what to show and does
+what it asks, so Talk opens the phone's microphone and the phone has to be on the intercom. `plugins/with-watch.js`
+adds both to the generated projects at `expo prebuild`. The Wear OS app is `./gradlew :wear:assembleDebug` in
+`android/`.
+
+As with the phone's own "on air", nothing wakes a closed app: tally and pages reach the watch while the phone app is
+in front or on the intercom. After 10 seconds without word the watch reads "No tally" instead of "ON AIR". With no camera
+chosen the watch shows no tally. The watch buzzes as its camera goes live; with the wrist down an Apple Watch needs
+notifications allowed and the Tally complication on the face, which is what lets the phone wake it. A store
+release needs signing for the two new iOS targets (`com.relay.crew.watchkitapp` and `.tally`, app group
+`group.com.relay.crew.watch`).
+
+The Wear OS screens, tile and complication have been tried on an emulator with seeded state. Not yet tried: a Wear OS
+watch paired with a phone, the Apple Watch complication, and any real watch.
 
 Not yet tried on a physical phone: Talk with the screen locked (iOS background audio; on Android the foreground service
 in `modules/relay-talk`), headset and push-to-talk buttons (Android, off until switched on in the profile), and the

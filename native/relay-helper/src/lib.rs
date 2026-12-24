@@ -6,6 +6,7 @@ mod child;
 pub mod client;
 pub mod config;
 mod listen;
+pub mod music;
 pub mod propresenter;
 pub mod protocol;
 pub mod reaper;
