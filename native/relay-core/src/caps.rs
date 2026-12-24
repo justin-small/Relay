@@ -920,6 +920,26 @@ pub trait AlertButtons: Send + Sync + 'static {
     }
 }
 
+/// `Arc<SerialConnectionsCap>`: the serial connections the operator saved on System > Connections, so a module can open
+/// its own `relay_links::serial::Link` to one. Read it again before using a handle: the operator may have changed it.
+pub const SERIAL_CONNECTIONS: &str = "core.serial_connections";
+
+/// One saved serial connection. `link` is what `relay_links::serial::Settings::clean` reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedSerial {
+    pub id: i64,
+    pub name: String,
+    pub traffic: String,
+    pub link: Value,
+}
+
+pub struct SerialConnectionsCap(pub Arc<dyn SerialConnections>);
+
+pub trait SerialConnections: Send + Sync + 'static {
+    /// By name; `None` when they cannot be read just now.
+    fn list(&self) -> crate::future::BoxFuture<'_, Option<Vec<SavedSerial>>>;
+}
+
 /// `Arc<HubCap>`: the caption hub, so a module can be handed every committed line (`hub.add_line_sink`). Provided by the server while it runs captions.
 pub const HUB: &str = "core.hub";
 

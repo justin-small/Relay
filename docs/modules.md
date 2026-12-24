@@ -1190,7 +1190,7 @@ sets up the connection once on **System > Connections**.
 | `relay_links::serial` | Serial over TCP or UDP (e.g. Waveshare RS232/485/422 to PoE ETH) or a local serial port, with bounded unread buffers (`BUFFER_MAX`), reconnect backoff, status reporting, and framing by terminator (CR, LF, NUL, CRLF). |
 | `relay_links::modbus` | Modbus TCP or RTU over a serial port / serial-over-TCP link: coils, discrete inputs, holding and input registers; unit id, timeout, retries. |
 | `relay_links::mqtt` | MQTT 3.1.1, QoS 0 and 1, wildcards, retained messages, last will, username/password, TLS (system trust or pasted cert), automatic reconnect and re-subscribe. |
-| `relay-server` connections service | The operator's saved connections and Test, handing modules started handles. |
+| `relay-server` connections service | The operator's saved connections and Test. A module reads the saved serial ones through `Host::using("core.serial_connections")` (`relay_core::caps::SerialConnectionsCap`) and opens its own `serial::Link` (Furman does). |
 
 - **Pass your own traffic class** (declared in `Module::traffic()`) so the connection's sockets leave through the port
   the operator routed your module to. Without it the connection uses `relay_links::DEFAULT_TRAFFIC` (`"connections"`),

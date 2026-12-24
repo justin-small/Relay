@@ -37,6 +37,7 @@ relay-module-blackmagic = { path = "../modules/blackmagic" }
 relay-module-lighting = { path = "../modules/lighting" }
 relay-module-unifi = { path = "../modules/unifi" }
 relay-module-ups = { path = "../modules/ups" }
+relay-module-furman = { path = "../modules/furman" }
 relay-module-network_discovery = { path = "../modules/network_discovery" }
 relay-module-youtube = { path = "../modules/youtube" }
 relay-module-alert_events = { path = "../modules/alert_events" }
