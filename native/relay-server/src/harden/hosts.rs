@@ -16,7 +16,8 @@ use std::sync::RwLock;
 pub fn host_of(authority: &str) -> String {
     let a = authority.trim();
     let name = if let Some(rest) = a.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
+        // A second bracket is no address: read it as nothing, which no list allows.
+        rest.split(']').next().filter(|n| !n.starts_with('[')).unwrap_or("")
     } else if a.matches(':').count() > 1 {
         // A bare IPv6 address with no brackets and no port.
         a
@@ -85,6 +86,7 @@ mod tests {
         assert_eq!(host_of("relay.local."), "relay.local");
         assert_eq!(host_of("192.168.1.5"), "192.168.1.5");
         assert_eq!(host_of("fe80::1"), "fe80::1");
+        assert_eq!(host_of("[["), "");
     }
 
     #[test]

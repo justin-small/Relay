@@ -285,7 +285,8 @@
 
   function shown(node) {
     const panel = node.closest('[role=tabpanel]');
-    return !(panel && panel.hidden) && root.document.visibilityState === 'visible';
+    const page = node.closest('.page'); // the admin's own pages are hidden without being tab panels
+    return !(panel && panel.hidden) && !(page && page.hidden) && root.document.visibilityState === 'visible';
   }
 
   function picker(select, picks, saved, noneLabel) {

@@ -225,8 +225,9 @@ try:
         # To a route that reads its body: one that is refused unread is never counted.
         reply = ask(ADMIN, "/api/admin/me/password", secure=True, method="POST", body=chunks, chunked=True,
                     headers={"Content-Type": "application/json", "Cookie": f"relay_admin={cookie}"})
-        # The server closes while the client is still sending; Windows then resets the connection and the answer is lost with it.
-        check("chunked: the body is cut as it arrives", status(reply) == 413 or (os.name == "nt" and status(reply) == 0), status(reply))
+        # The server closes while the client is still sending, so the connection can be reset and the answer lost with it.
+        # The log below still shows it was refused for its size.
+        check("chunked: the body is cut as it arrives", status(reply) in (413, 0), status(reply))
         check("both are in the refused-request log",
               wait_for(lambda: count(cookie, "too_large") >= 2, timeout=10),  # allow-timeout: the count follows the refusal
               count(cookie, "too_large"))

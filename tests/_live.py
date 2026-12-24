@@ -227,6 +227,10 @@ class Live:
             conn.request("GET", "/healthz")
             ok = conn.getresponse().status == 200
             conn.close()
-            return ok and Path(self.home, "certs", "admin.crt").exists()
+            if not (ok and Path(self.home, "certs", "admin.crt").exists()):
+                return False
+            # The panel's port opens on its own: a slow runner answers on the viewer port before it.
+            socket.create_connection(("127.0.0.1", self.admin_port), timeout=5).close()
+            return True
         except (OSError, http.client.HTTPException):
             return False

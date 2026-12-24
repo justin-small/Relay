@@ -22,7 +22,7 @@ class Node_ {
   get nodeType() { return 1; }
   appendChild(n) { this.childNodes.push(n); return n; }
   addEventListener(type, fn) { (this.listeners ||= {})[type] = fn; }
-  closest(sel) { return this.panel && sel === "[role=tabpanel]" ? this.panel : null; }
+  closest(sel) { return (sel === "[role=tabpanel]" ? this.panel : sel === ".page" ? this.page : null) || null; }
   get textContent() { return this._text + this.childNodes.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.childNodes = []; }
   get classList() {
@@ -229,6 +229,14 @@ describe("note and shown", () => {
     assert.equal(ui.shown(n), false);
     n.panel.hidden = false; win.document.visibilityState = "hidden";
     assert.equal(ui.shown(n), false);
+  });
+  it("is false while the node's page is not the one open", () => {
+    const { ui, win } = load();
+    win.document.visibilityState = "visible";
+    const n = new Node_("div"); n.page = { hidden: true };
+    assert.equal(ui.shown(n), false);
+    n.page.hidden = false;
+    assert.equal(ui.shown(n), true);
   });
 });
 

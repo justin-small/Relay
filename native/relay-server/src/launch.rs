@@ -113,6 +113,9 @@ impl Running {
                 if stopped.is_err() {
                     tracing::warn!("something did not stop in time; going on anyway");
                 }
+                if tokio::time::timeout(STOP_GRACE, a.app.close_database()).await.is_err() {
+                    tracing::warn!("the database was still in use; going on anyway");
+                }
             }
             Kind::Standby(task) => task.abort(),
         }

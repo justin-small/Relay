@@ -39,6 +39,14 @@ impl World {
     }
 }
 
+/// A zone where it is now about noon. The plan below has its service ten minutes from now, and the follower takes only
+/// today's plan: in UTC these tests failed late in the evening, when that was tomorrow.
+fn midday_zone() -> String {
+    let hour = (now() / 3600.0).rem_euclid(24.0).floor() as i64;
+    // `Etc/GMT-3` is three hours ahead of UTC: the sign is the reverse of the offset.
+    format!("Etc/GMT{:+}", hour - 12)
+}
+
 impl Services for World {
     fn call(&self, op: Op) -> BoxFuture<'_, Result<Value, PcError>> {
         Box::pin(async move {
@@ -61,7 +69,7 @@ impl Services for World {
             }
             let at = now();
             Ok(match name {
-                "zone" => json!("UTC"),
+                "zone" => json!(midday_zone()),
                 "types" => json!([{"id": "7", "name": "Sunday"}]),
                 "plans" => json!([{"id": "700", "title": "Today", "times": [
                     {"id": "reh", "type": "rehearsal", "starts_at": at + 60.0, "ends_at": at + 120.0},

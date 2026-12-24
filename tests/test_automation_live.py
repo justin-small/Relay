@@ -74,7 +74,13 @@ with Live() as relay:
         put(owner, [{"name": "Fewer lines", "enabled": True, "trigger": {"kind": "alert.raised", "value": ""},
                      "actions": [{"action": "captions.history_lines", "value": "7"}]}])
         eq("the alert is raised", owner.post(f"/api/alerts/{button}/send", json={}).status_code, 200)
-        lines = lambda: json.loads(relay.config_path.read_text(encoding="utf-8")).get("history_lines")
+
+        def lines():
+            try:
+                return json.loads(relay.config_path.read_text(encoding="utf-8")).get("history_lines")
+            except PermissionError:     # Windows refuses the read while the server is replacing the file
+                return None
+
         check("the rule ran", wait_for(lambda: lines() == 7), lines())
 
 done()
