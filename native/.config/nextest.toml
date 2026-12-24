@@ -13,6 +13,11 @@ failure-output = "immediate-final"
 filter = 'test(heap_stays_flat_over_a_long_run_with_reconfigurations)'
 slow-timeout = { period = "30s", terminate-after = 3 }
 
+# An hour of simulated audio for three outputs: about 12 s on a slower computer, and it passes.
+[[profile.default.overrides]]
+filter = 'test(an_hour_against_fast_and_slow_output_clocks)'
+slow-timeout = { period = "20s", terminate-after = 3 }
+
 # It starts the whole program and waits for its next look at the network (every 5 s).
 [[profile.default.overrides]]
 filter = 'test(a_host_name_saved_while_running_is_answered_without_a_restart)'

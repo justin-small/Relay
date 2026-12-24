@@ -4,7 +4,7 @@
 //! What is passed on is raw TCP, TLS included: both computers present the same certificate, so a browser notices nothing.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,11 +47,17 @@ async fn pass(spare: Arc<Spare>, listener: TcpListener, to: u16) {
             continue;
         };
         let Ok(place) = Arc::clone(&room).try_acquire_owned() else { continue };
-        let at = spare.targets().first().map(SocketAddr::ip);
+        let at = spare.pages();
         open.spawn(async move {
             let _place = place;
-            let Some(at) = at else { return };
-            let Ok(Ok(mut far)) = tokio::time::timeout(CONNECT, TcpStream::connect((at, to))).await else { return };
+            let mut found = None;
+            for ip in at {
+                if let Ok(Ok(sock)) = tokio::time::timeout(CONNECT, TcpStream::connect((ip, to))).await {
+                    found = Some(sock);
+                    break;
+                }
+            }
+            let Some(mut far) = found else { return };
             for sock in [&near, &far] {
                 let _ = sock.set_nodelay(true);
                 crate::serve::keep_alive(sock);
@@ -202,6 +208,6 @@ impl Spare {
 
     /// Where the active one is reached, for the desktop app's own window.
     pub fn active_at(&self) -> Option<IpAddr> {
-        self.targets().first().map(SocketAddr::ip)
+        self.pages().first().copied()
     }
 }

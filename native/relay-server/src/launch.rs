@@ -16,6 +16,8 @@ use crate::{announce, modules};
 
 /// How long the modules get to stop before the caller goes on anyway.
 const STOP_GRACE: Duration = Duration::from_secs(10);
+/// How long what still reads or writes the database gets after that.
+const DB_GRACE: Duration = Duration::from_secs(3);
 
 pub struct Launch {
     pub config_path: PathBuf,
@@ -46,6 +48,7 @@ struct Active {
     app: Arc<App>,
     registry: Arc<Registry>,
     shutdown: Shutdown,
+    db: Option<Arc<sqlx::SqlitePool>>,
     watch: tokio::task::JoinHandle<()>,
     beside: tokio::task::JoinHandle<()>,
 }
@@ -61,6 +64,17 @@ impl Running {
 
     pub fn is_standby(&self) -> bool {
         matches!(self.kind, Kind::Standby(_))
+    }
+
+    /// On a standby whose main computer does not answer: a sentence that says so.
+    pub fn alone(&self) -> Option<String> {
+        self.spare.alone().filter(|_| self.is_standby())
+    }
+
+    /// End the pairing from the spare's side; the sentence says how it went. [`Running::role_changed`] resolves if it did.
+    pub fn leave_pair(&self) -> impl std::future::Future<Output = Result<&'static str, &'static str>> + Send + 'static {
+        let spare = Arc::clone(&self.spare);
+        async move { spare.leave().await.map(crate::spare::pair::left) }
     }
 
     /// False once the watch over the network has ended without [`Running::stop`]: it only does so when it has failed.
@@ -112,6 +126,13 @@ impl Running {
                 .await;
                 if stopped.is_err() {
                     tracing::warn!("something did not stop in time; going on anyway");
+                }
+                // What still holds the pool would keep the file open into the next run in this process, and Windows moves no open
+                // file: a computer that became the spare could then never put the other one's database in place.
+                if let Some(db) = a.db {
+                    if tokio::time::timeout(DB_GRACE, db.close()).await.is_err() {
+                        tracing::warn!("the database was still in use when Relay stopped");
+                    }
                 }
             }
             Kind::Standby(task) => task.abort(),
@@ -226,5 +247,6 @@ async fn start_active(launch: Launch, sealed: Arc<relay_config::Settings>, spare
     let watch = tokio::spawn(Arc::clone(&app).run());
     let seen = Arc::clone(&app);
     let beside = tokio::spawn(Arc::clone(spare).serve_beside(move || seen.seen()));
-    Ok((Active { app, registry, shutdown, watch, beside }, host))
+    let db = host.using::<sqlx::SqlitePool>(relay_core::screens::DB);
+    Ok((Active { app, registry, shutdown, db, watch, beside }, host))
 }

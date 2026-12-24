@@ -103,6 +103,12 @@ async def await_for(pred, timeout: float = 5.0, interval: float = 0.01):
         await asyncio.sleep(interval)
 
 
+def no_display() -> dict[str, str]:
+    """The environment for a headless browser. It needs no display, and on WSL it waits for ever on a display server that
+    has crashed, drawing nothing."""
+    return {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+
+
 _temps: list[str] = []
 
 

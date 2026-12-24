@@ -366,6 +366,7 @@ fn config_round_trips_and_is_private() {
         name: "n".into(),
         tls_pin: "AB".repeat(32),
         tls_key: "CD".repeat(32),
+        others: vec!["10.0.0.5:443".into()],
         propresenter: ProPresenterConfig { api_host: "127.0.0.1".into(), api_port: 50402 },
         reaper: relay_helper::config::ReaperConfig { projects: "/records".into(), ..Default::default() },
         ableton: relay_helper::config::AbletonConfig { enabled: true, sets: "/sets".into(), program: String::new(), port: 39201 },
@@ -503,6 +504,74 @@ async fn the_key_relay_tells_is_kept_and_trusted_behind_another_certificate() {
     let none = Config { tls_key: String::new(), ..other };
     assert!(client::session(&none, &Registry::new()).await.is_err());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Relay names its spare; the helper keeps that without dropping the connection, and dials it when the first address is dead.
+#[tokio::test]
+async fn the_spare_relay_names_is_dialled_when_the_first_address_is_dead() {
+    let (listener, url, fp) = tls_relay().await;
+    let spare = url.trim_start_matches("wss://").to_owned();
+    let (named, hellos) = (spare.clone(), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+    let counted = Arc::clone(&hellos);
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = listener.accept().await else { return };
+            let (named, counted) = (named.clone(), Arc::clone(&counted));
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else { return };
+                let _ = next_text(&mut ws).await;
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let told = ToHelper::Addresses { addresses: vec![named, "relay.example:443".into(), "0.0.0.0:443".into(), "10.0.0.5:0".into()] };
+                let _ = ws.send(Message::text(serde_json::to_string(&told).unwrap())).await;
+                while ws.next().await.is_some_and(|m| m.is_ok()) {}
+            });
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("relay-helper-others-{}", uuid_like()));
+    let path = dir.join("helper.json");
+    let first = Config { relay_url: url, token: "t".into(), helper_id: "h".into(), tls_pin: fp, ..Config::default() };
+    first.save(&path).unwrap();
+    let at = path.clone();
+    let helper = tokio::spawn(async move { client::serve(&at, true, Duration::from_millis(20), |_| Registry::new()).await });
+    let kept = async {
+        while Config::load(&path).unwrap_or_default().others.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: between two looks at a file, whose writing nothing announces
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), kept).await.expect("the address is kept");
+    tokio::time::sleep(Duration::from_millis(300)).await; // allow-sleep: shows that no second connection arrives
+    assert_eq!(hellos.load(std::sync::atomic::Ordering::SeqCst), 1, "a connection that works is not dropped for it");
+    helper.abort();
+    assert_eq!(Config::load(&path).unwrap(), Config { others: vec![spare.clone()], ..first.clone() }, "only what can be dialled is kept");
+
+    // The first address is dead: nothing listens on it any more.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let moved = Config { relay_url: format!("wss://{gone}"), others: vec!["127.0.0.1:1".into(), spare], ..first };
+    let config = moved.clone();
+    let session = tokio::spawn(async move { client::session(&config, &Registry::new()).await });
+    let arrived = async {
+        while hellos.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: between two looks at a counter
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), arrived).await.expect("the spare is dialled");
+    session.abort();
+    // Another Relay's certificate there gets no token, and without a pin nothing vouches for it.
+    let stranger = Config { tls_pin: "00".repeat(32), ..moved.clone() };
+    assert!(client::session(&stranger, &Registry::new()).await.is_err());
+    let unpinned = Config { tls_pin: String::new(), ..moved };
+    assert!(client::session(&unpinned, &Registry::new()).await.is_err());
+    assert_eq!(hellos.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn only_addresses_that_can_be_dialled_are_kept() {
+    let clean = |all: &[&str]| client::clean_addresses(&all.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(clean(&["10.0.0.6:443", "10.0.0.5:443", "10.0.0.6:443"]), ["10.0.0.5:443", "10.0.0.6:443"]);
+    assert!(clean(&["", "10.0.0.5", "wss://10.0.0.5:443", "relay.local:443", "0.0.0.0:443", "10.0.0.5:0", "10.0.0.5:443/x"]).is_empty());
+    let many: Vec<String> = (1..=60).map(|n| format!("10.0.0.{n}:443")).collect();
+    assert_eq!(client::clean_addresses(&many).len(), 8);
 }
 
 #[test]

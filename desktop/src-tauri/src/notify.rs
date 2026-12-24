@@ -1,5 +1,5 @@
-//! When to raise a native notification (#786): the server went down, or captions stopped on their own, while nobody
-//! could see the window. Anything the operator asked for (Stop, Restart, Quit) says nothing.
+//! When to raise a native notification (#786): the server went down, captions stopped on their own, or the main computer
+//! of a spare is gone, while nobody could see the window. Anything the operator asked for (Stop, Restart, Quit) says nothing.
 
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,8 @@ pub struct Watcher {
     /// This outage has been seen to, by a notification or by the operator looking at the window.
     told: bool,
     dropped: bool,
+    /// The main computer of this spare was gone at the last look.
+    alone: bool,
 }
 
 impl Watcher {
@@ -31,6 +33,11 @@ impl Watcher {
                 self.live_since.get_or_insert(now);
                 let news = snap.dropped && !self.dropped;
                 self.dropped = snap.dropped;
+                let gone = snap.standby && !snap.message.is_empty();
+                if gone && !std::mem::replace(&mut self.alone, gone) {
+                    return hidden.then(|| Note { title: "The main Relay does not answer", body: snap.message.clone() });
+                }
+                self.alone = gone;
                 news.then(|| Note { title: "Captions have stopped", body: "Relay is still running. Open it to see why.".into() })
             }
             Status::Error => {
@@ -59,7 +66,21 @@ mod tests {
     use super::*;
 
     fn snap(status: Status, dropped: bool) -> Snapshot {
-        Snapshot { status, info: None, message: "why".into(), log_tail: String::new(), dropped }
+        Snapshot { status, info: None, message: "why".into(), standby: false, log_tail: String::new(), dropped }
+    }
+
+    #[test]
+    fn a_spare_whose_main_computer_is_gone_says_so_once_each_time() {
+        let (mut w, now) = (Watcher::default(), Instant::now());
+        let mut see = |message: &str| {
+            let snap = Snapshot { message: message.into(), standby: true, ..snap(Status::Running, false) };
+            w.see(&snap, true, now).map(|n| (n.title, n.body))
+        };
+        assert_eq!(see(""), None);
+        assert_eq!(see("Main is gone."), Some(("The main Relay does not answer", "Main is gone.".into())));
+        assert_eq!(see("Main is gone, and so is the network."), None);
+        assert_eq!(see(""), None);
+        assert!(see("Main is gone.").is_some());
     }
 
     struct Run(Watcher, Instant);

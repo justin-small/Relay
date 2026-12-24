@@ -33,6 +33,9 @@ pub struct Beat {
     /// Where this side is reached, and the port of its end of the link.
     #[serde(default)]
     pub addresses: Vec<String>,
+    /// The address its end of the link keeps to; empty when that is open on all of them.
+    #[serde(default)]
+    pub link: Vec<String>,
     #[serde(default)]
     pub port: u16,
     /// The names it goes by, which the shared certificate has to carry.
@@ -58,6 +61,9 @@ pub struct Beat {
     /// The pairing is over: the one told this goes back to a new install.
     #[serde(default)]
     pub removed: bool,
+    /// The spare left the pair: the one told this goes on alone and keeps everything.
+    #[serde(default)]
+    pub left: bool,
 }
 
 fn cut(text: &mut String, max: usize) {
@@ -72,8 +78,10 @@ impl Beat {
         cut(&mut self.name, 60);
         cut(&mut self.version, 40);
         cut(&mut self.permit, 1000);
-        self.addresses.retain(|a| a.parse::<std::net::Ipv4Addr>().is_ok());
-        self.addresses.truncate(MAX_ADDRESSES);
+        for list in [&mut self.addresses, &mut self.link] {
+            list.retain(|a| a.parse::<std::net::Ipv4Addr>().is_ok());
+            list.truncate(MAX_ADDRESSES);
+        }
         self.dns.retain(|d| !d.is_empty() && d.len() <= 253 && d.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')));
         self.dns.truncate(MAX_ADDRESSES);
         self.nics.truncate(MAX_LIST);
@@ -95,6 +103,8 @@ pub struct Peer {
     pub said: Said,
     pub name: String,
     pub addresses: Vec<String>,
+    #[serde(default)]
+    pub link: Vec<String>,
     pub port: u16,
     pub dns: Vec<String>,
     pub nics: Vec<Nic>,
@@ -131,6 +141,9 @@ pub struct Saved {
     /// The other one ended the pairing: at the next start this computer becomes a new install.
     #[serde(default)]
     pub forget: bool,
+    /// It becomes one because it left the pair itself.
+    #[serde(default)]
+    pub left: bool,
     /// When a takeover last failed to start.
     #[serde(default)]
     pub failed_at: u64,
@@ -158,6 +171,7 @@ impl Saved {
             copied: 0,
             removed: false,
             forget: false,
+            left: false,
             failed_at: 0,
             before: None,
             was_active: false,

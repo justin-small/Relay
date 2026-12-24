@@ -316,7 +316,7 @@ pub async fn unifi(ports: Ports) -> Result<Vec<Device>, String> {
         })])
 }
 
-/// The desks keep their makers' ports: the mixer settings have no port field.
+/// The desks keep their makers' ports, so none has to be typed. The two with high ports take another when theirs is refused.
 pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
     let mut out = Vec::new();
     // Channel 1 as the desk holds it: an SQ answers for its values, an Avantis only takes them.
@@ -329,13 +329,13 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
     } else {
         ("Allen & Heath Avantis", "Avantis", mixers::avantis_desk(Arc::clone(&strips), Arc::clone(&names)).await)
     };
-    let link = Link::tcp(51325, wire.port).await?;
+    let link = Link::tcp_near(51325, wire.port).await?;
     let wire = Arc::new(wire);
     let see = Arc::clone(&wire);
     // Only an Avantis holds names here; Relay asks for them when it connects.
     let renames = [Action::field("rename", "Rename channel 1", "name")];
     out.push(Device::new("allen_heath", name, "Audio mixers")
-        .setup(&[("Model", model), ("Host", "127.0.0.1")])
+        .setup(&[("Model", model), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
         .link(link)
         .state(move || {
             let mut got = mixers::lock(&see.got);
@@ -362,10 +362,10 @@ pub async fn mixers(sq: bool) -> Result<Vec<Device>, String> {
         }));
 
     let cl = Arc::new(mixers::yamaha_cl().await);
-    let link = Link::tcp(49280, cl.wire.port).await?;
+    let link = Link::tcp_near(49280, cl.wire.port).await?;
     let (see, act) = (Arc::clone(&cl), Arc::clone(&cl));
     out.push(Device::new("yamaha", "Yamaha CL5", "Audio mixers")
-        .setup(&[("Model", "Yamaha CL5"), ("Host", "127.0.0.1")])
+        .setup(&[("Model", "Yamaha CL5"), ("Host", "127.0.0.1"), ("Port", &link.port.to_string())])
         .link(link)
         .state(move || {
             let mut s = mixers::lock(&see.state);

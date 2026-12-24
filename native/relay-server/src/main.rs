@@ -2,7 +2,7 @@
 //! port rules, starts the modules that are on, and waits for Ctrl-C or SIGTERM.
 //!
 //!   relay-server [--app-dir DIR]
-//!   relay-server --reset-owner USERNAME | --restore-backup FILE [--passphrase] [--to DATABASE] | --fingerprint
+//!   relay-server --reset-owner USERNAME | --restore-backup FILE [--passphrase] [--to DATABASE] | --fingerprint | --leave-pair
 //!
 //! `--app-dir` (or `RELAY_APP_DIR`, default `app` beside the program or in the current folder) is the folder with `static/`,
 //! `templates/` and `modules/`. The second form runs one command and exits.

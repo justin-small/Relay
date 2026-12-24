@@ -40,6 +40,19 @@ router or an added address, the link light of the port towards the other compute
 **A known gap.** If the two cannot reach each other but both reach the witness (a fault inside a switch, a firewall rule, client
 isolation), both are active until they meet. The one with the lower term then steps down and its data is set aside.
 
+## Which network the link uses (`port.rs`)
+
+The link is a traffic class of its own, `spare`, on the Network page. With a port chosen, each computer answers the link only at
+that port's address and on loopback, and says that address in its beat. The other one dials it first, then every other address
+it knows. Outgoing beats are not bound to the port.
+
+A link that depended on one port would widen the known gap: a fault on that port alone looks to each computer like the other one
+stopping, while both still reach the witness. So:
+
+- After 2 s of silence (`QUIET`, before anything is decided) the link opens on every port. It goes back to the chosen port 60 s
+  after the other one is heard again. If the port fails again within 60 s of that, the wait doubles, up to an hour.
+- The class has no "do not run it" policy. The server refuses `strict` for it and ignores one written into `config.json` by hand.
+
 ## How everything keeps its address
 
 - **The shared address** (`address.rs`). It belongs to neither computer. The active one adds it to the port that is on the same
@@ -53,7 +66,9 @@ isolation), both are active until they meet. The one with the lower term then st
   works too. TLS is passed through unopened. UDP is not passed on.
 - **One panel key and certificate.** Both hold the same private key, and the certificate names both computers and the shared address.
   Pinned clients (phones, panels) go on unchanged. The certificate is made again once at pairing, so browsers ask once.
-- **Helpers** learn the panel's public key from `welcome` and trust it from then on.
+- **Helpers** learn the panel's public key from `welcome` and trust it from then on. An `addresses` frame tells them the shared
+  address and both computers' own, which they try when the one they were paired with does not answer (`docs/helper.md`). Only a
+  helper paired with a pin uses them; one on `ws://`, or without a pin, needs the shared address.
 - Sessions, API tokens, pairings and panel records are in the copied database, so nobody signs in again.
 
 ## Pairing (`pair.rs`, `codes.rs`, `link.rs`)
@@ -70,6 +85,20 @@ The link is HTTPS on a port of its own (8447, or any free one), pinned to the sh
 **Either computer, if stolen with its keys, opens the secrets of both.** Modules keep sealed values inside `relay.db`, so sealing
 each again for the other computer was not possible.
 
+## Ending the pairing
+
+| Where | What happens |
+|---|---|
+| **Spare server** page of the active one | The spare is told as soon as it is reached (`removed`). It moves its copy to `backups/was-spare-<time>` and starts as a new install |
+| The spare: `--leave-pair`, or **Stop being a spare...** in the desktop app's menu | The spare says `left`, then does the same. The active one drops the pairing and keeps everything |
+
+`Spare::leave` waits up to 6 s for the active one to hear it. If it does not, the active one goes on listing the spare until it is
+removed there too. Leaving is refused on a computer that was in charge last or whose own data has not been replaced by a copy, since
+that may be the only copy of the newest changes. `--leave-pair` is also refused while Relay runs on that computer, which it sees by
+the link's port: a running Relay would write its own state over it.
+
+A spare that leaves must never say `removed`: whoever hears that wipes itself.
+
 ## The copy (`files.rs`, `copy.rs`)
 
 - Every 5 s the standby asks for the list of files (path, size, SHA-256) and fetches what differs. Each goes to a working folder,
@@ -79,16 +108,27 @@ each again for the other computer was not possible.
 - Not copied: `recordings`, `mixreports`, `spllog`, `logs`, `backups`, `stt`, `ndi`, `lockouts.json`, key files and `spare.json`. Everything else is, so a new
   file costs disk space, not a missing file in a service.
 - `config.json` is fitted on arrival: listen addresses stay this computer's own, network ports are matched by network and then by name, and
-  sound devices by the pairs the operator gave.
+  sound devices by the pairs the operator gave. A chosen network port with no match is named as a problem of the spare. When a
+  matching port appears, the settings are fetched and fitted again.
 - Data a computer wrote itself is moved to `backups/before-spare-<time>` before a copy replaces it. The newest three are kept.
 - An older Relay never goes on with a newer one's data. Update the spare first, then the main one.
+
+## Who is told that something is wrong
+
+- **The Spare server page and the pre-service check** show whether the spare answers, whether its copy is whole, and its problems.
+- **Network alerts** have a kind `spare`, off until chosen like the others: the spare does not answer, is still copying, or would not
+  take over everything. It is one problem however its cause changes, so its time goes on counting (`netwatch.rs`).
+- **The desktop app on the spare** says in its menu, and in a notification while its window is hidden, that the main computer does
+  not answer, and why this one has not taken over: no whole copy, or no witness (`Spare::alone`). It waits 13 s, or 93 s while the
+  main one restarts, so that a normal takeover comes first.
 
 ## What it cannot do
 
 - Open connections end, and each client connects again. Captions stop for the takeover and then start again if they were running.
 - The room's sound must reach both computers (Dante, NDI, a split). The page names devices the spare does not have.
 - Clients that go through the standby share its address, so sign-in lock-outs and rate limits count them together. Use the shared address.
-- A serial port on the computer has another name on another computer, and is not matched. Use a network serial server for gear both must reach.
+- A serial cable goes to one computer. The spare names each saved connection whose serial port it does not have (`serial.rs`); there is
+  no list that maps one name to another. Use a network serial server for gear both must reach.
 - Take a switch between the two computers, not one cable: with a direct cable, one computer's failure also takes the other's link light.
 
 ## Ruled out

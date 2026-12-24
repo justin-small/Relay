@@ -162,7 +162,7 @@ async fn outputs_follow_start_and_stop_only_when_asked() {
     r.fake.lock().stream["outputActive"] = json!(true);
     r.host.announce(STREAM_STARTED, "");
     assert!(until(6.0, || r.fake.lock().record["outputActive"] == json!(true)).await, "Start begins the recording");
-    assert!(r.board.audit.lock().unwrap().iter().any(|a| a.0 == "obs.start"));
+    assert!(until(6.0, || r.board.audit.lock().unwrap().iter().any(|a| a.0 == "obs.start")).await, "recorded once OBS has answered");
     r.host.announce(STREAM_STOPPED, "");
     assert!(until(6.0, || r.fake.lock().record["outputActive"] == json!(false)).await, "Stop ends the recording it began");
     assert_eq!(r.fake.lock().stream["outputActive"], json!(true), "and leaves a stream nobody asked it to touch");
@@ -404,6 +404,8 @@ async fn a_touch_panel_sees_each_computers_scenes_and_switches_one() {
     let r = rig(<&str>::default()).await;
     r.configure(json!({}), <&str>::default());
     r.start().await;
+    // The scenes are read a moment before the connection counts as made, and a press needs the connection.
+    assert!(until(6.0, || r.machine().is_connected()).await);
     let pages = r.host.using::<PanelPages>(&format!("{PANEL_PAGES}obs")).expect("offered while on");
     let page = page_ref("obs", "m1");
     assert_eq!((pages.list)(), [(page.clone(), "OBS: Stream PC".to_owned())]);

@@ -701,9 +701,9 @@ fn a_policy_is_strict_or_fallback_and_nothing_else() {
 }
 
 #[test]
-fn core_knows_its_five_classes() {
+fn core_knows_its_six_classes() {
     let classes = netroute::core_classes();
-    assert_eq!(classes.keys().copied().collect::<Vec<_>>(), vec!["connections", "crew", "discovery", "translation", "viewers"]);
+    assert_eq!(classes.keys().copied().collect::<Vec<_>>(), vec!["connections", "crew", "discovery", "spare", "translation", "viewers"]);
 }
 
 #[test]

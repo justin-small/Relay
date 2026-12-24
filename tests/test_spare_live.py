@@ -8,12 +8,13 @@ import contextlib
 import json
 import socket
 import ssl
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness import check, done, eq, section, wait_for  # noqa: E402
-from _live import Live, skip_without_server  # noqa: E402
+from _live import BINARY, Live, skip_without_server  # noqa: E402
 
 skip_without_server()
 
@@ -75,6 +76,12 @@ def in_copy(relay, name):
             return db.execute("select count(*) from users where username = ?", (name,)).fetchone()[0] == 1
     except sqlite3.Error:
         return False
+
+
+def leave_pair(relay):
+    """What `relay-server --leave-pair` answers on that computer: its exit code and what it prints."""
+    ran = subprocess.run([str(BINARY), "--leave-pair"], env=relay.env, capture_output=True, text=True, timeout=30)
+    return ran.returncode, ran.stdout + ran.stderr
 
 
 def crash(relay):
@@ -166,7 +173,9 @@ with main, spare:
     with section("Relay is quit on the main one"):
         check("the spare is ready again", wait_for(lambda: peer(back).get("ready"), timeout=30, interval=POLL))  # allow-timeout: a whole copy
         main._end(main.server)
-        check("the spare takes over", wait_for(lambda: me(visitor) == "Spare", timeout=30, interval=POLL))  # allow-timeout: the goodbye, then a start
+        # The last one to close it takes its log away. Windows ends the program at once, so there is no stop to look at.
+        check("its database was closed", sys.platform == "win32" or not Path(main.home, "relay.db-wal").exists())
+        check("the spare takes over",wait_for(lambda: me(visitor) == "Spare", timeout=30, interval=POLL))  # allow-timeout: the goodbye, then a start
         main._run_server("start a third time")
 
     with section("the pairing is ended"):
@@ -175,5 +184,23 @@ with main, spare:
         check("the other one is a new install", wait_for(lambda: new_install(main), timeout=30, interval=POLL))  # allow-timeout: it is told, moves the copy away and restarts
         check("which keeps nothing of the pair", wait_for(lambda: not saved(main) and not saved(spare), interval=POLL))
         eq("the one in charge goes on alone", (me(visitor), peer(visitor)), ("Spare", {}))
+
+    with section("the spare leaves by itself"):
+        code = visitor.post(SPARE + "/code", json={}).json()["code"]
+        joined = main.anonymous().post("/admin/spare", data={"main": f"127.0.0.1:{spare.admin_port}", "pairing": code})
+        eq("the two are paired again", joined.status_code, 200)
+        check("with a whole copy", wait_for(lambda: peer(visitor).get("ready"), timeout=30, interval=POLL))  # allow-timeout: a restart and a whole copy
+        said = leave_pair(main)
+        check("not while Relay runs there", said[0] != 0 and "Stop it first" in said[1], str(said))
+        eq("which changes nothing", (role(main), role(spare)), ("standby", "active"))
+        main._end(main.server)
+        said = leave_pair(main)
+        check("it leaves once Relay is stopped", said[0] == 0 and "no longer a spare" in said[1], str(said))
+        check("and the one in charge heard it", "did not answer" not in said[1], str(said))
+        check("which drops the pairing", wait_for(lambda: not saved(spare) and not peer(visitor), interval=POLL))
+        eq("and keeps everything", (me(visitor), {"owner", "late", "after"} <= users(visitor)), ("Spare", True))
+        main._run_server("start as a new install")
+        check("the one that left is a new install", wait_for(lambda: new_install(main), timeout=20, interval=POLL))  # allow-timeout: it moves its copy away first
+        check("and its copy is set aside", any(p.name == "relay.db" for p in Path(main.home, "backups").glob("was-spare-*/*")))
 
 done()

@@ -182,6 +182,7 @@ pub fn core_classes() -> BTreeMap<&'static str, (&'static str, Policy)> {
         ("discovery", ("Relay's announcement to caption panels (mDNS)", Policy::Fallback)),
         ("translation", ("Translation service (OpenAI, over the internet)", Policy::Fallback)),
         ("connections", ("Serial, Modbus and MQTT connections", Policy::Fallback)),
+        ("spare", ("The link to the spare server", Policy::Fallback)),
     ])
 }
 
@@ -204,11 +205,21 @@ impl Class {
             Policy::Fallback
         }
     }
+
+    /// What an operator may choose for a missing port. The link to the spare always goes on over another port: without it each
+    /// computer would take the other for gone, and both could be in charge.
+    pub fn policies(&self) -> &'static [&'static str] {
+        if self.id == "spare" {
+            &["fallback"]
+        } else {
+            &["strict", "fallback"]
+        }
+    }
 }
 
 /// Every traffic class: core's, then each module's (on or off).
 pub fn classes(registry: &relay_core::Registry) -> Vec<Class> {
-    let core = ["viewers", "crew", "discovery", "translation", "connections"];
+    let core = ["viewers", "crew", "discovery", "translation", "connections", "spare"];
     let known = core_classes();
     let mut out: Vec<Class> = core
         .iter()

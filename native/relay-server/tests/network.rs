@@ -400,6 +400,11 @@ async fn routes_are_checked_before_they_are_saved() {
     assert_eq!(s.post("/api/admin/network/classes/fakegear", &admin, json!({"port_id": 4})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(s.post("/api/admin/network/classes/fakegear", &admin, json!({"port_id": "mac:00:00:00:00:00:00"})).await.1, json!({"error": "Choose one of the network ports listed on this page."}));
     assert_eq!(s.post("/api/admin/network/classes/fakegear", &admin, json!({"policy": "maybe"})).await.1, json!({"error": "Choose strict or use the default network."}));
+    // The spare must not depend on one port, so its link has no strict choice.
+    assert_eq!(class["policies"], json!(["strict", "fallback"]));
+    assert_eq!(named(&seen["classes"], "id", "spare")["policies"], json!(["fallback"]));
+    assert_eq!(s.post("/api/admin/network/classes/spare", &admin, json!({"policy": "strict"})).await.0, StatusCode::CONFLICT);
+    assert_eq!(s.post("/api/admin/network/classes/spare", &admin, json!({"policy": "fallback"})).await.0, StatusCode::OK);
     // A test request sends nothing anywhere but asks the OS which way it would go.
     let (status, probe) = s.post("/api/admin/network/classes/fakegear/test", &admin, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{probe}");
@@ -617,6 +622,34 @@ async fn a_device_its_module_cannot_reach_is_alerted_once_there_is_a_button() {
     relay_server::netops_routes::forget_alerted(&s.sync).await;
     relay_server::netops_routes::watch(&s.sync).await;
     assert_eq!(pressed.lock().unwrap().1, 2);
+}
+
+#[tokio::test]
+async fn a_spare_that_does_not_answer_is_alerted() {
+    use relay_server::spare::{rules::Role, state, Spare, SPARE};
+    let s = site("spare-alert").await;
+    let admin = s.cookie("pat", "admin").await;
+    let pressed = Arc::new(Mutex::new((false, 0)));
+    s.host.provide("core", relay_core::caps::ALERT_BUTTONS, Arc::new(relay_core::caps::AlertButtonsCap(Arc::new(OneButton(Arc::clone(&pressed))))));
+    let saved = s.post("/api/admin/network/alerts", &admin, json!({"kinds": ["spare"], "after_s": 10, "button": "Network"})).await;
+    assert_eq!(saved.1["settings"]["kinds"], json!(["spare"]), "{saved:?}");
+    relay_server::netops_routes::watch(&s.sync).await;
+    assert_eq!(s.get("/api/admin/network/alerts", &admin).await["open"], json!([]), "a Relay with no spare misses none");
+
+    let folder = s.dir.0.join("pair");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut me = state::standby("a".repeat(32));
+    me.role = Role::Active;
+    let peer = state::Peer { said: state::standby("b".repeat(32)), name: "Booth".into(), addresses: Vec::new(), link: Vec::new(), port: 0, dns: Vec::new(), nics: Vec::new() };
+    state::store(&folder, Some(&state::Saved::new(me, String::new(), 0, false, peer))).unwrap();
+    let spare = Spare::open(Arc::new(relay_config::Settings::new(&folder.join("config.json"))), "1.0.0", "Main").unwrap();
+    s.host.provide("core", SPARE, spare);
+    relay_server::netops_routes::watch(&s.sync).await;
+    sqlx::query("update network_problems set since = 0").execute(s.auth.pool()).await.unwrap();
+    relay_server::netops_routes::watch(&s.sync).await;
+    let open = &s.get("/api/admin/network/alerts", &admin).await["open"][0];
+    assert_eq!((&open["title"], &open["detail"], &open["alerted"]), (&json!("The spare, Booth, is not ready"), &json!("Does not answer"), &json!(true)));
+    assert_eq!(pressed.lock().unwrap().1, 1);
 }
 
 /// One alert button named "Network", as the real board keeps it: whether it is on, and which alert is its newest.

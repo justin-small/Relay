@@ -52,7 +52,7 @@ async fn beat(State(spare): St, req: Request) -> Response {
     let from = req.extensions().get::<link::From>().map(|f| f.0);
     let Ok(body) = axum::body::to_bytes(req.into_body(), MAX_BEAT).await else { return StatusCode::PAYLOAD_TOO_LARGE.into_response() };
     let Ok(said) = serde_json::from_slice::<Beat>(&body) else { return detail(422, "That is not a beat.") };
-    spare.hear(said, from).await;
+    spare.hear(said, from, false).await;
     match spare.beat() {
         Some(mine) => Json(mine).into_response(),
         None => detail(410, "This Relay is not paired any more."),

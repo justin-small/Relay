@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use relay_core::caps::{AlertButtons, AlertButtonsCap, ScheduleOpenCap, ALERT_BUTTONS, SCHEDULE_OPEN};
 use relay_core::future::BoxFuture;
 use relay_core::testkit::Store;
-use relay_core::{Authorizer, HealthState, Host, Module, Shutdown};
+use relay_core::{Authorizer, HealthState, Host, Module, Shutdown, UdpOptions};
 use relay_module_dmx::monitor::{Watch, LOSS_HOLD, SOURCE_TIMEOUT};
 use relay_module_dmx::packet::{art_poll, artnet, parse_poll_reply, parse_sacn, sacn, Frame, Sender, ARTNET_PORT, SACN_PORT, SLOTS};
 use relay_module_dmx::Dmx;
@@ -199,7 +199,9 @@ async fn a_look_is_captured_sent_back_and_released() {
     // A receiver on loopback hears what Relay sends. Restart so that it, not Relay's listener, holds the port's unicast traffic.
     let service = Arc::clone(&rig.module.ctx().unwrap().service);
     service.stop().await;
-    let node = UdpSocket::bind(("127.0.0.1", SACN_PORT)).await.unwrap();
+    // It shares the port: Linux refuses Relay's listener a port that another socket holds alone.
+    let shared = UdpOptions { port: SACN_PORT, host: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), reuse: true, ..UdpOptions::default() };
+    let node = rig.module.ctx().unwrap().host.net().udp("dmx", &shared).unwrap();
     service.start();
     let (code, s) = rig.call(Method::POST, &format!("{A}/recall"), json!({"what": "house", "confirm": true})).await;
     assert_eq!((code, s["sending"]["name"].clone()), (StatusCode::OK, json!("House lights")), "{s}");

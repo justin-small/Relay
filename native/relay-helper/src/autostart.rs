@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(any(target_os = "macos", windows))]
 use crate::child::hidden;
 
 pub const LABEL: &str = "org.relay.helper";
