@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::cloud;
 use crate::media::Media;
+use crate::mixbus::phone_id;
 
 /// Seconds to wait after each failure in a row, then every 30 s.
 const BACKOFF_S: [u64; 6] = [1, 2, 4, 8, 16, 30];
@@ -227,10 +228,21 @@ impl Bridge {
                 lock(&self.heard).insert(*channel);
             }
             *phones += 1;
-            let session = Some(self.media.session()).filter(|s| !s.is_empty()).unwrap_or_else(|| lock(&self.session).clone());
-            out.push(json!({"location": "remote", "trackName": track_name(*channel), "sessionId": session}));
+            out.push(self.remote_track(&track_name(*channel)));
         }
         Ok(out)
+    }
+
+    /// The track a talking phone pulls in place of the channels': `channels` without its own microphone. `None` when too many phones already have
+    /// one. The channels must be held already ([`Bridge::pull_tracks`]).
+    pub async fn pull_own(&self, conn: u64, device: i64, channels: &[i64]) -> Result<Option<Value>, CloudFailure> {
+        let name = phone_id(conn);
+        Ok(self.media.listen_phone(conn, device, channels, &name).await?.then(|| self.remote_track(&name)))
+    }
+
+    fn remote_track(&self, name: &str) -> Value {
+        let session = Some(self.media.session()).filter(|s| !s.is_empty()).unwrap_or_else(|| lock(&self.session).clone());
+        json!({"location": "remote", "trackName": name, "sessionId": session})
     }
 
     /// A phone stopped listening to `channels`; a mix nobody hears any more stops.
