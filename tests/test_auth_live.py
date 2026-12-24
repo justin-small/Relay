@@ -161,6 +161,7 @@ with Live() as relay:
             "open_sound_meter.view": "viewer", "open_sound_meter.manage": "admin",
             "song_key.view": "viewer", "song_key.control": "operator", "song_key.manage": "admin",
             "dmx.view": "viewer", "dmx.control": "operator", "dmx.manage": "admin",
+            "music.view": "viewer", "music.control": "operator",
             "cameras.view": "viewer", "cameras.control": "operator", "cameras.manage": "admin",
             "dante.view": "viewer", "dante.control": "operator", "dante.manage": "admin",
             "signalmap.view": "viewer", "signalmap.manage": "admin",

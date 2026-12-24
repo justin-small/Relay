@@ -75,6 +75,14 @@ lighting.level lighting.control POST /api/admin/lighting/level
 lighting.press lighting.control POST /api/admin/lighting/press
 lighting.release lighting.control POST /api/admin/lighting/release
 lighting.status lighting.view GET /api/admin/lighting
+music.next music.control POST /api/admin/music/next
+music.open music.control POST /api/admin/music/open
+music.pause music.control POST /api/admin/music/pause
+music.play music.control POST /api/admin/music/play
+music.playlists music.view GET /api/admin/music/playlists
+music.previous music.control POST /api/admin/music/previous
+music.status music.view GET /api/admin/music
+music.volume music.control POST /api/admin/music/volume
 ndi.route ndi.manage PUT /api/admin/ndi/router/outputs/{output}/source
 ndi.route_audio ndi.manage PUT /api/admin/ndi/router/outputs/{output}/audio
 ndi.salvo ndi.manage POST /api/admin/ndi/router/salvos/{salvo}/take
