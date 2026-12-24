@@ -313,5 +313,9 @@ pub fn registry_for(config: &Config, opener: Arc<dyn crate::propresenter::Opener
     if config.ableton.enabled {
         r.register(Arc::new(crate::ableton::Ableton::new(config.ableton.clone(), Arc::new(crate::ableton::SystemLive))));
     }
+    // Offered only on the computer the operator said plays the music.
+    if config.music.enabled && cfg!(target_os = "macos") {
+        r.register(Arc::new(crate::music::Music::new(Arc::new(crate::music::Osascript))));
+    }
     r
 }

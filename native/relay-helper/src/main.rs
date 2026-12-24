@@ -9,6 +9,7 @@ fn usage() -> ! {
          relay-helper port <ProPresenter network port>              tell the helper where ProPresenter's API listens\n  \
          relay-helper reaper --projects <folder> [--template <file.RPP>] [--program <REAPER>]\n                                                                    where Relay may make REAPER projects\n  \
          relay-helper ableton [--sets <folder>] [--program <Live>] [--port <n>] | --off\n                                                                    let Relay open, quit and control Ableton Live here\n  \
+         relay-helper music on | off                                let Relay control Spotify and Apple Music here (macOS)\n  \
          relay-helper run                                           stay connected (leave this running)\n  \
          relay-helper status                                        show the settings\n  \
          relay-helper install                                       start at login (macOS and Windows), and start now\n  \
@@ -116,6 +117,15 @@ async fn main() {
                 Err("Use --sets <folder>, --program <Live>, --port <number>, or --off.".to_string())
             }
         }
+        Some("music") if args.len() == 2 && matches!(args[1].as_str(), "on" | "off") => {
+            if cfg!(target_os = "macos") {
+                let mut cfg = cfg;
+                cfg.music.enabled = args[1] == "on";
+                cfg.save(&path).map(|()| println!("Saved. A running helper picks it up in a few seconds."))
+            } else {
+                Err("Music control works only on a Mac for now.".to_string())
+            }
+        }
         Some("run") => {
             let background = args.get(1).map(String::as_str) == Some("--background");
             if background {
@@ -125,7 +135,7 @@ async fn main() {
         }
         Some("status") => {
             println!(
-                "version: {}\nrunning: {}\nsettings: {}\nrelay: {}\ncertificate pin: {}\npaired: {}\nProPresenter API port: {}\nREAPER project folder: {}\nAbleton Live: {}",
+                "version: {}\nrunning: {}\nsettings: {}\nrelay: {}\ncertificate pin: {}\npaired: {}\nProPresenter API port: {}\nREAPER project folder: {}\nAbleton Live: {}\nSpotify and Apple Music: {}",
                 client::VERSION,
                 matches!(config::lock(&path), Ok(None)),
                 path.display(),
@@ -138,7 +148,8 @@ async fn main() {
                     (false, _) => "off",
                     (true, true) => "on, no Sets folder",
                     (true, false) => &cfg.ableton.sets,
-                }
+                },
+                if cfg.music.enabled { "on" } else { "off" }
             );
             Ok(())
         }

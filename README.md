@@ -204,6 +204,11 @@ With the Relay Helper on the Live computer and Relay's script chosen in Live, Re
 song marker (bridge, chorus) it is in, and can play, stop, jump to a marker, fire a scene, mix, and open or quit Live.
 Setup is in [docs/helper.md](docs/helper.md#ableton-version-1).
 
+### Spotify and Apple Music
+
+With the Relay Helper on the Mac that plays the music, Relay shows what Spotify and Apple Music are playing and can
+play, pause, skip, set the volume and start a playlist. Setup is in [docs/helper.md](docs/helper.md#music-version-1).
+
 The modules below are switched on the same way, from the **Modules** page.
 
 ### Audio Mixers
