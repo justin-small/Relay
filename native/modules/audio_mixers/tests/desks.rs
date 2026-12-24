@@ -237,6 +237,8 @@ async fn the_watchdog_notifies_once_per_difference() {
     f.fx.set("/main/st/mix/on", Arg::Int(1));
     x.driver.osc("/main/st/mix/on", &[]);
     wait_for("main is unmuted", || x.mirror.strip("main1").unwrap().muted == Some(false)).await;
+    // `five` waits for the first name only. A baseline saved before this one is read would not miss its change.
+    wait_for("input 5 is named", || x.mirror.strip("in5").is_some_and(|i| i.name.as_deref() == Some("Old"))).await;
     let b = s.save_baseline("x").expect("a baseline");
     assert_eq!(b["scene"], json!(5), "baseline saved");
     assert!(s.differences(&x).is_empty(), "nothing differs");

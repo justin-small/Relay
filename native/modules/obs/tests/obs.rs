@@ -154,7 +154,8 @@ async fn outputs_follow_start_and_stop_only_when_asked() {
     r.fake.lock().stream["outputActive"] = json!(true);
     r.host.announce(STREAM_STARTED, "");
     assert!(until(6.0, || r.fake.lock().record["outputActive"] == json!(true)).await, "Start begins the recording");
-    assert!(r.board.audit.lock().unwrap().iter().any(|a| a.0 == "obs.start"));
+    // The note is written after OBS has answered, so it can come after the recording is seen to run.
+    assert!(until(6.0, || r.board.audit.lock().unwrap().iter().any(|a| a.0 == "obs.start")).await);
     r.host.announce(STREAM_STOPPED, "");
     assert!(until(6.0, || r.fake.lock().record["outputActive"] == json!(false)).await, "Stop ends the recording it began");
     assert_eq!(r.fake.lock().stream["outputActive"], json!(true), "and leaves a stream nobody asked it to touch");
@@ -401,6 +402,8 @@ async fn a_touch_panel_sees_each_computers_scenes_and_switches_one() {
     assert_eq!((pages.list)(), [(page.clone(), "OBS: Stream PC".to_owned())]);
     assert!((pages.read)(page_ref("obs", "nobody")).await.is_none());
     let lit = |b: &[serde_json::Value]| b.iter().filter(|x| x["on"] == json!(true)).map(|x| x["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    // The scenes are listed before the computer counts as connected, and a press before then is "unreachable".
+    assert!(until(6.0, || r.machine().is_connected()).await);
     let mut buttons = Vec::new();
     for _ in 0..80 {
         buttons = (pages.read)(page.clone()).await.expect("its page");

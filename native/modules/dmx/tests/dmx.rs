@@ -205,6 +205,8 @@ async fn a_look_is_captured_sent_back_and_released() {
     assert_eq!((code, s["sending"]["name"].clone()), (StatusCode::OK, json!("House lights")), "{s}");
     let f = next(&node, |_| true).await;
     assert_eq!((f.universe, f.levels[0], f.priority, f.name.as_str(), f.terminated), (7, 200, 150, "Relay", false));
+    // Linux will not let the listener share the port with `node`, so its health says that instead of "sending".
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(rig.module.health().state, HealthState::Warn);
     // A change of look never ends a stream both looks send: the console must not get the lights back in between.
     assert_eq!(rig.call(Method::POST, &format!("{A}/recall"), json!({"what": "blackout", "confirm": true})).await.0, StatusCode::OK);
@@ -216,6 +218,9 @@ async fn a_look_is_captured_sent_back_and_released() {
     service.check(Instant::now() + LOSS_HOLD);
     assert!(rig.buttons.0.lock().unwrap().is_empty(), "nothing heard since the restart, so nothing has stopped");
     drop(node);
+    // Again, for a listener that could not open while `node` held the port.
+    service.stop().await;
+    service.start();
     until(&rig, &console, SACN_PORT, &packet, |u| u["state"] == "ok").await;
     service.check(Instant::now() + LOSS_HOLD);
     service.check(Instant::now() + LOSS_HOLD);
