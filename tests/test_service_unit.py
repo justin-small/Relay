@@ -33,8 +33,8 @@ check("the system is read-only and home is hidden", one("ProtectSystem") == "str
 check("only the state folder is writable", keys.get("ReadWritePaths") == ["/var/lib/relay"], keys.get("ReadWritePaths"))
 check("state folder comes from RELAY_HOME", "RELAY_HOME=/var/lib/relay" in keys.get("Environment", []))
 check("a private /tmp", one("PrivateTmp") == "true")
-check("ports 80 and 443 without root: only that capability, bounded and ambient",
-      one("CapabilityBoundingSet") == "CAP_NET_BIND_SERVICE" and one("AmbientCapabilities") == "CAP_NET_BIND_SERVICE")
+check("ports 80 and 443 and a spare's shared address without root: only those capabilities, bounded and ambient",
+      one("CapabilityBoundingSet") == one("AmbientCapabilities") == "CAP_NET_BIND_SERVICE CAP_NET_ADMIN")
 check("restarts on failure", one("Restart") == "on-failure")
 check("starts at boot", "WantedBy=multi-user.target" in unit)
 check("the setup code is on for a machine with no browser", "RELAY_SETUP_CODE=1" in keys.get("Environment", []))

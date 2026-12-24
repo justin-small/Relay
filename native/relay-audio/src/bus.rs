@@ -33,6 +33,8 @@ pub const PROVIDER: &str = "audiobus";
 pub const DEST_PREFIX: &str = "dest:";
 /// The channel-end provider of the sound cards: each channel of each card is a source channel (`audio.py` `_report_input_channels`).
 pub const DEVICE_PROVIDER: &str = "portaudio";
+/// What a lane or an output of a sound card is saved as.
+pub const SOUND_CARD: &str = relay_bus::DEVICE_SOURCE;
 pub const LANE_RATE: u32 = 48_000;
 pub const DBFS_FLOOR: f64 = -120.0;
 /// A change that does not go through the bus shows within this long, at the latest.
@@ -163,6 +165,11 @@ fn state_name(s: StreamState) -> &'static str {
         StreamState::Waiting => "waiting",
         StreamState::Closed => "closed",
     }
+}
+
+/// Every name a saved setting may know one of this computer's sound cards by. Blocks.
+pub fn sound_cards() -> Vec<String> {
+    cpal_devices().into_iter().flat_map(|d| [d.name, d.id]).filter(|n| !n.is_empty()).collect()
 }
 
 /// The listing of one direction: `value` is what a setting saves, `label` what the operator reads. Cards that share a name are

@@ -181,7 +181,10 @@ impl relay_core::caps::PageService for ModulePages {
     }
 
     fn local_name(&self) -> Option<String> {
-        Some(format!("{}.local", crate::announce::host_label(&self.install_name)))
+        // The saved name is the one that is announced, on this computer or on the spare that took over (#1194).
+        let saved = relay_core::Config::load(&self.config_path).ok().and_then(|c| c.get(crate::announce::NAME_KEY));
+        let name = crate::announce::name_in(&serde_json::json!({ crate::announce::NAME_KEY: saved }), &self.install_name);
+        Some(format!("{}.local", crate::announce::host_label(&name)))
     }
 }
 

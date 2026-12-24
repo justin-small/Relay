@@ -1,5 +1,5 @@
 # Fuzz targets for relay-server (cargo-fuzz, local only: needs nightly). Run from native/relay-server:
-#   cargo +nightly fuzz run paths        (or route_key); Ctrl-C to stop; a crash is saved under fuzz/artifacts/
+#   cargo +nightly fuzz run paths        (or route_key, spare ...); Ctrl-C to stop; a crash is saved under fuzz/artifacts/
 # Its own workspace, so the stable build, CI and cargo-deny never see libfuzzer.
 [package]
 name = "relay-server-fuzz"
@@ -55,6 +55,13 @@ bench = false
 [[bin]]
 name = "mdns"
 path = "fuzz_targets/mdns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spare"
+path = "fuzz_targets/spare.rs"
 test = false
 doc = false
 bench = false

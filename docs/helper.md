@@ -50,8 +50,10 @@ relay-helper pair wss://192.168.1.20 ABC-123 "FOH Mac" --pin 3F:9A:...
 ```
 
 The pin is saved in the settings (`tls_pin`); from then on the helper accepts that certificate and no other, before it
-sends anything, even if the name differs. Pairing again without `--pin` clears it. A Relay that gets a new certificate
-(a new address, or near its expiry; Relay says so on its admin page) must be paired again with the new fingerprint.
+sends anything, even if the name differs. Pairing again without `--pin` clears it. Once connected, Relay tells the helper the
+SHA-256 of its public key, which the helper saves (`tls_key`) and trusts from then on. A new certificate, and a spare
+Relay's (`docs/spare-server.md`), keep that key, so they need no new pairing. A helper that has not connected since it learned
+to do this must be paired again when the certificate changes.
 With no pin, `wss://` uses the public root certificates, which suits a Relay behind a proxy with a real certificate.
 
 ### Sleep and flaky networks
@@ -80,7 +82,7 @@ The helper opens `ws(s)://<relay>/ws/helper` and sends JSON text frames (at most
 | Relay to helper | Meaning |
 | --- | --- |
 | `paired {helper_id, token}` | Keep the token |
-| `welcome {relay_version}` | Hello accepted |
+| `welcome {relay_version, key_pin?}` | Hello accepted. `key_pin` is the SHA-256 of the operator panel's public key, in hex |
 | `call {id, cap, op, args}` | Run an operation; answer with the same `id` |
 | `ping` | Heartbeat |
 | `refused {reason}` | Bad token or removed helper: the helper stops until paired again |

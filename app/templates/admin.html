@@ -51,7 +51,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     {% elif m.pages|length == 1 %}{% set p = m.pages[0] %}<a href="#{{ p.id }}" data-page="{{ p.id }}" data-mod="{{ m.id }}" data-tip="{{ p.title }}"><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{{ p.icon|safe }}</svg><span class="nl">{{ p.title }}</span></a>
     {% else %}<div class="has" data-mod="{{ m.id }}"><button type="button" class="nb" data-tip="{{ m.name }}" aria-expanded="false"><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{{ m.icon|safe }}</svg><span class="nl">{{ m.name }}</span>{{ chev }}</button><div class="subm"><div><ul>{% for p in m.pages %}{{ sub(p.id, p.title) }}{% endfor %}</ul></div></div></div>
     {% endif %}{% endfor %}
-    {% if 'modules.view' in perms or 'users.view' in perms or 'credentials.manage' in perms or 'network.view' in perms or 'settings.manage' in perms or 'audit.view' in perms or 'helpers.view' in perms or 'connections.view' in perms or (hardening and 'settings.view' in perms) %}
+    {% if 'modules.view' in perms or 'users.view' in perms or 'credentials.manage' in perms or 'network.view' in perms or 'settings.manage' in perms or 'audit.view' in perms or 'helpers.view' in perms or 'connections.view' in perms or 'spare.manage' in perms or (hardening and 'settings.view' in perms) %}
     <div class="grp">Settings</div>
     {% set sys = [
       ["modules", "Modules"] if 'modules.view' in perms else none,
@@ -63,6 +63,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       ["connections", "Connections"] if 'connections.view' in perms else none,
       ["appearance", "Appearance & tuning"] if 'settings.manage' in perms else none,
       ["helpers", "Helpers"] if 'helpers.view' in perms else none,
+      ["spare", "Spare server"] if 'spare.manage' in perms else none,
       ["security", "Security"] if hardening and 'settings.view' in perms else none,
       ["audit", "Audit log"] if 'audit.view' in perms else none
     ] | reject('none') | list %}
@@ -1372,6 +1373,49 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     </section>
   </div>
 {% endif %}
+{% if 'spare.manage' in perms %}
+  <div class="page" id="page-spare" data-page="spare" hidden>
+    <h2 class="title">Spare server</h2>
+    <p class="sub">A spare is a second computer that copies everything from this one and takes over by itself if this one stops.</p>
+    <div class="note" id="spareMsg" role="status" hidden></div>
+    <section id="sparePair" hidden>
+      <h3>Pair a spare</h3>
+      <p class="sub">Install Relay on the other computer and open its first page. Under <b>Is this the spare computer?</b>, type this
+        Relay's address and the code from here.</p>
+      <div class="ctl" id="spareCodeActs"></div>
+      <p id="spareCodeBox" hidden><b class="mono" id="spareCode"></b> <span class="muted" id="spareCodeNote"></span></p>
+    </section>
+    <section id="spareNow" hidden>
+      <h3>The spare</h3>
+      <dl id="spareFacts"></dl>
+      <div class="ctl" id="spareActs"></div>
+    </section>
+    <section id="spareProblems" hidden></section>
+    <section>
+      <h3>What the two share</h3>
+      <div class="field">
+        <label for="spareAddress">Shared address</label>
+        <input id="spareAddress" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="192.168.1.10">
+        <span class="muted">Whichever computer is in charge answers at this address, so browsers, printed codes and gear need no change.
+          Use a free address on your network that the router does not hand out. If devices already use this computer's address, make
+          that the shared one and give the computer another.</span>
+      </div>
+      <div class="field">
+        <label for="spareWitnesses">Extra addresses to check</label>
+        <input id="spareWitnesses" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="192.168.1.1, 192.168.1.5:80">
+        <span class="muted">Before it takes over, the spare checks that it is on the network by asking the router. Add up to four other
+          devices that are always on, separated by commas.</span>
+      </div>
+      <div class="field">
+        <span class="muted">Sound devices with different names</span>
+        <div id="spareDevices"></div>
+        <span class="muted">If the sound device has another name on the other computer, give both names. The sound must reach both
+          computers.</span>
+      </div>
+      <div class="ctl" id="spareSetActs"></div>
+    </section>
+  </div>
+{% endif %}
 {% if 'connections.view' in perms %}
   <div class="page" id="page-connections" data-page="connections" hidden data-manage="{{ 'yes' if 'connections.manage' in perms else 'no' }}">
     <h2 class="title">Connections</h2>
@@ -1615,6 +1659,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if hardening %}<script src="{{ static('security.js') }}"></script>
 {% endif -%}
 <script src="{{ static('helpers.js') }}"></script>
+<script src="{{ static('spare.js') }}"></script>
 <script src="{{ static('connections.js') }}"></script>
 <script src="{{ static('oauth.js') }}"></script>
 {% for script in module_scripts %}<script src="{{ static('modules/' ~ script) }}"></script>

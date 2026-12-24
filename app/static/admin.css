@@ -855,3 +855,8 @@ table.audit .mono,table.audit th:last-child{display:none}
 .sbin .grp{padding-inline:var(--sp-3)}
 html:not(.cl) .sbin .sbhead,html:not(.cl) .sbin .qc .go,html:not(.cl) .sbin .user{padding-inline:var(--sp-3)}
 html:not(.cl) .sbin .search{padding-inline:calc(var(--sp-3) - 1px)}
+
+/* The Spare server page (#1136). */
+#spareFacts { display:grid; grid-template-columns:max-content 1fr; gap:var(--sp-1) var(--sp-3); margin:0 0 var(--sp-3); }
+#spareFacts dt { color:var(--dim); }
+#spareFacts dd { margin:0; }

@@ -40,7 +40,7 @@ struct Admin {
 impl Admin {
     /// One request over TLS, pinned the way the helper pins: the status and the whole reply.
     async fn raw(&self, method: &str, path: &str, body: &Value) -> (u16, Vec<u8>) {
-        let Ok(Some(tokio_tungstenite::Connector::Rustls(config))) = relay_helper::tls::pinned_connector(&self.pin) else { panic!("no connector") };
+        let Ok(Some(tokio_tungstenite::Connector::Rustls(config))) = relay_helper::tls::pinned_connector(&self.pin, "") else { panic!("no connector") };
         let tcp = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
         let mut tls = TlsConnector::from(config).connect("localhost".try_into().unwrap(), tcp).await.unwrap();
         let body = if body.is_null() { String::new() } else { body.to_string() };

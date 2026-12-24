@@ -60,6 +60,7 @@ const CORE: &[(&str, &str, &str, &str)] = &[
     p("connections.manage", "Add, change, test and remove serial, Modbus and MQTT connections", "Connections", "admin"),
     p("helpers.view", "See the helper programs paired with Relay", "Helpers", "admin"),
     p("helpers.manage", "Make pairing codes for, rename and remove helper programs", "Helpers", "admin"),
+    p("spare.manage", "Pair, switch to and remove the spare Relay", "Settings", "owner"),
     p("users.view", "See users and trusted devices", "Users", "admin"),
     p("users.manage", "Create and change users, reset passwords, trust devices", "Users", "admin"),
     p("tokens.own", "Create API tokens for your own scripts", "Users", "admin"),
@@ -70,8 +71,8 @@ const CORE: &[(&str, &str, &str, &str)] = &[
 
 /// What an API token never does, whatever its user's role: manage accounts, passwords, devices, tokens or the OpenAI key, or
 /// read the audit log. A leaked token can use Relay but cannot take over an account or mint more tokens.
-pub const TOKEN_BARRED: [&str; 8] = [
-    "connections.manage", "helpers.manage", "users.view", "users.manage", "credentials.manage", "tokens.own", "tokens.manage",
+pub const TOKEN_BARRED: [&str; 9] = [
+    "connections.manage", "helpers.manage", "spare.manage", "users.view", "users.manage", "credentials.manage", "tokens.own", "tokens.manage",
     "audit.view",
 ];
 
@@ -135,7 +136,7 @@ pub fn role_permissions(role: &str) -> BTreeSet<String> {
 pub const BUILDING_ROLES: [&str; 3] = ["viewer", "operator", "admin"];
 
 /// Areas that belong to the whole church: no building role ever grants one of these.
-const CHURCH_ONLY: [&str; 9] = ["users", "network", "settings", "modules", "credentials", "tokens", "audit", "connections", "helpers"];
+const CHURCH_ONLY: [&str; 10] = ["users", "network", "settings", "modules", "credentials", "tokens", "audit", "connections", "helpers", "spare"];
 
 /// The permissions a role held in one building grants there.
 pub fn building_role_permissions(role: &str) -> BTreeSet<String> {
