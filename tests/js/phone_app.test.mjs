@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const phone = (globalThis.phone = { alerts: [], sent: [], answers: {}, sockets: [], talk: [] });
+const phone = (globalThis.phone = { alerts: [], watch: [], sent: [], answers: {}, sockets: [], talk: [] });
 
 const stubs = {
   zustand: `export const create = (make) => {
@@ -58,6 +58,9 @@ const stubs = {
   "data/remoteTalk": `export function startRemoteTalk() {} export async function forgetRemoteTalk() {} export async function rekeepRemoteTalk() {}`,
   "data/talkKeeper": `export const TAP_MS = 350; export async function keepTalking() {} export async function stopKeeping() {}`,
   "hooks": `export function clearDrafts() {}`,
+  "modules/relay-watch": `export default { async send(json, urgent) { globalThis.phone.watch.push({ ...JSON.parse(json), urgent }); },
+    addListener() { return { remove() {} }; } };`,
+  "data/onAir": `export async function showOnAir() {} export async function endOnAir() {}`,
 };
 
 registerHooks({
@@ -79,6 +82,8 @@ registerHooks({
 
 const { useCrewStore } = await import("../../apps/mobile/src/state/crewStore.ts");
 const { useTalkStore } = await import("../../apps/mobile/src/state/talkStore.ts");
+const { useTallyStore } = await import("../../apps/mobile/src/state/tallyStore.ts");
+const { HELD_MS, RENEW_MS, tellWatch, watchCommand, watchState } = await import("../../apps/mobile/src/state/watchLink.ts");
 const { RelayError } = await import("stub:data/relay");
 
 const SESSION = { origin: "https://relay.test" };
@@ -170,4 +175,48 @@ test("a line that goes silent is closed and tried again (MOB-08)", async (t) => 
   assert.equal(socket.closed, true);
   assert.equal(useTalkStore.getState().status, "retrying");
   useTalkStore.getState().leave();
+});
+
+const command = (body, now) => watchCommand(JSON.stringify(body), now);
+
+test("a Talk button held on the watch is let go when the watch goes silent", async () => {
+  const { socket } = await joined(true);
+  useCrewStore.setState({ session: SESSION });
+  command({ type: "talk", down: true }, 1000);
+  await settle();
+  assert.equal(requests(socket).length, 1);
+  tellWatch(1000 + HELD_MS);
+  assert.equal(useTalkStore.getState().pressed, true);
+  tellWatch(1001 + HELD_MS);
+  assert.equal(useTalkStore.getState().pressed, false);
+  assert.ok(socket.sent.some((m) => m.type === "talk.release"));
+  useTalkStore.getState().leave();
+});
+
+test("the watch confirms only a page it was sent, and sees none behind the app lock", async () => {
+  useCrewStore.setState({ session: SESSION, prefs: { pages: true }, notices: [{ token: "t", message: "Come", sender: null, sent_ts: 1 }] });
+  assert.equal(watchState(0).pages[0].token, "t");
+  useCrewStore.setState({ prefs: { pages: true, lock: true } });
+  assert.deepEqual(watchState(0).pages, []);
+  phone.sent.length = 0;
+  command({ type: "confirm", token: "other" }, 0);
+  watchCommand("not json", 0);
+  await settle();
+  assert.deepEqual(phone.sent, []);
+  command({ type: "confirm", token: "t" }, 0);
+  await settle();
+  assert.equal(phone.sent[0].path, "/crew/notification/t");
+});
+
+test("the watch is told again while its camera is live", () => {
+  useCrewStore.setState({ session: SESSION });
+  useTallyStore.setState({ cameras: [{ n: 2, program: true }], mine: 2, stale: false });
+  phone.watch.length = 0;
+  tellWatch(10_000);
+  tellWatch(10_500);
+  tellWatch(10_000 + RENEW_MS);
+  assert.deepEqual(phone.watch.map((s) => [s.onAir, s.urgent]), [[true, true], [true, false]]);
+  useTallyStore.setState({ stale: true });
+  tellWatch(20_000);
+  assert.equal(phone.watch.at(-1).onAir, false);
 });

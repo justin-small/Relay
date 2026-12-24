@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["RelayWatchModule"] },
+  "android": { "modules": ["com.relay.watch.RelayWatchModule"] }
+}

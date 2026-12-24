@@ -46,6 +46,8 @@ type TalkState = {
   choose: (id: number, patch: Partial<Pick<IntercomChannel, "talk_selected" | "listen_selected" | "volume">>) => void;
   press: (latched: boolean) => Promise<void>;
   release: () => void;
+  /** A headset, push-to-talk or watch button: hold to talk, short press to latch. */
+  button: (down: boolean) => void;
   /** Forgets this phone's intercom sign-in, with the account. */
   forget: () => Promise<void>;
   /** Saves the sign-ins again so a locked phone can read them. */
@@ -312,7 +314,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
   }
 
   let buttonAt = 0;
-  /** A headset or push-to-talk button: hold to talk, or a short press to latch and another to stop. */
+  /** A headset, push-to-talk or watch button: hold to talk, or a short press to latch and another to stop. */
   function button(down: boolean) {
     if (down) {
       buttonAt = Date.now();
@@ -564,6 +566,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
     },
 
     release,
+    button,
 
     forget: async () => {
       stop(null);
