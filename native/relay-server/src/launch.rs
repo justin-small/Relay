@@ -16,8 +16,6 @@ use crate::{announce, modules};
 
 /// How long the modules get to stop before the caller goes on anyway.
 const STOP_GRACE: Duration = Duration::from_secs(10);
-/// How long what still reads or writes the database gets after that.
-const DB_GRACE: Duration = Duration::from_secs(3);
 
 pub struct Launch {
     pub config_path: PathBuf,
@@ -48,7 +46,6 @@ struct Active {
     app: Arc<App>,
     registry: Arc<Registry>,
     shutdown: Shutdown,
-    db: Option<Arc<sqlx::SqlitePool>>,
     watch: tokio::task::JoinHandle<()>,
     beside: tokio::task::JoinHandle<()>,
 }
@@ -127,12 +124,8 @@ impl Running {
                 if stopped.is_err() {
                     tracing::warn!("something did not stop in time; going on anyway");
                 }
-                // What still holds the pool would keep the file open into the next run in this process, and Windows moves no open
-                // file: a computer that became the spare could then never put the other one's database in place.
-                if let Some(db) = a.db {
-                    if tokio::time::timeout(DB_GRACE, db.close()).await.is_err() {
-                        tracing::warn!("the database was still in use when Relay stopped");
-                    }
+                if tokio::time::timeout(STOP_GRACE, a.app.close_database()).await.is_err() {
+                    tracing::warn!("the database was still in use; going on anyway");
                 }
             }
             Kind::Standby(task) => task.abort(),
@@ -247,6 +240,5 @@ async fn start_active(launch: Launch, sealed: Arc<relay_config::Settings>, spare
     let watch = tokio::spawn(Arc::clone(&app).run());
     let seen = Arc::clone(&app);
     let beside = tokio::spawn(Arc::clone(spare).serve_beside(move || seen.seen()));
-    let db = host.using::<sqlx::SqlitePool>(relay_core::screens::DB);
-    Ok((Active { app, registry, shutdown, db, watch, beside }, host))
+    Ok((Active { app, registry, shutdown, watch, beside }, host))
 }

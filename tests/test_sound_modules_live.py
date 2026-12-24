@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness import check, done, eq, section, wait_for  # noqa: E402
-from _live import Live, free_port, skip_without_server  # noqa: E402
+from _live import Live, skip_without_server  # noqa: E402
 
 skip_without_server()
 
@@ -54,6 +54,13 @@ def port_free(port: int) -> bool:
         return True
 
 
+def free_udp_port() -> int:
+    # Asked of UDP: a port TCP has free can be taken or reserved for UDP, as Windows does with whole ranges.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 def run_server() -> None:
     asyncio.set_event_loop(loop)
 
@@ -69,7 +76,7 @@ def run_server() -> None:
 threading.Thread(target=run_server, daemon=True).start()
 ready.wait(5)
 ANALYSER = f"ws://127.0.0.1:{port_box[0]}/rta"
-UDP_PORT = free_port()
+UDP_PORT = free_udp_port()
 
 with Live(config={"modules": {"open_sound_meter": {"enabled": True}, "prodmesh_rta": {"enabled": True}}}) as relay:
     admin = relay.owner()

@@ -270,7 +270,8 @@ async fn a_real_browser_page_reaches_the_sink_at_the_asked_size() {
         notify: Arc::new(|| {}),
     });
     o.sync().await;
-    let end = Instant::now() + Duration::from_secs(20);
+    // Chromium has taken over 20 s to start on a CI runner that is running the other browser tests beside this one.
+    let end = Instant::now() + Duration::from_secs(45);
     while log.sent.load(Ordering::SeqCst) < 30 {
         assert!(Instant::now() < end, "only {} frames reached the sink; state {}", log.sent.load(Ordering::SeqCst), state(&o, "screen:source"));
         tokio::time::sleep(Duration::from_millis(50)).await; // allow-sleep: polls a counter a task bumps

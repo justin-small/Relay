@@ -89,6 +89,12 @@ def crash(relay):
     relay.server.wait(timeout=5)
 
 
+def seen(client):
+    """What the pair says and what each one logged last, for a wait that ran out."""
+    logs = [f"--- {name}\n" + relay.log.read_text(encoding="utf-8", errors="replace")[-4000:] for name, relay in (("main", main), ("spare", spare))]
+    return "\n".join([json.dumps(ask(client, SPARE)), *logs])
+
+
 # Something that is neither of the two, which both ask whether they are still on the network.
 witness = socket.create_server(("127.0.0.1", 0), backlog=128)
 settings = {"spare": {"witnesses": [f"127.0.0.1:{witness.getsockname()[1]}"]}, "modules": {"crew": {"enabled": True}}}
@@ -171,11 +177,12 @@ with main, spare:
         eq("one of the two is in charge", (role(main), role(spare)), ("active", "standby"))
 
     with section("Relay is quit on the main one"):
-        check("the spare is ready again", wait_for(lambda: peer(back).get("ready"), timeout=30, interval=POLL))  # allow-timeout: a whole copy
+        again = wait_for(lambda: peer(back).get("ready"), timeout=30, interval=POLL)  # allow-timeout: a whole copy
+        check("the spare is ready again", again, "" if again else seen(back))
         main._end(main.server)
         # The last one to close it takes its log away. Windows ends the program at once, so there is no stop to look at.
         check("its database was closed", sys.platform == "win32" or not Path(main.home, "relay.db-wal").exists())
-        check("the spare takes over",wait_for(lambda: me(visitor) == "Spare", timeout=30, interval=POLL))  # allow-timeout: the goodbye, then a start
+        check("the spare takes over", wait_for(lambda: me(visitor) == "Spare", timeout=30, interval=POLL))  # allow-timeout: the goodbye, then a start
         main._run_server("start a third time")
 
     with section("the pairing is ended"):

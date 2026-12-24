@@ -117,6 +117,8 @@ pub struct App {
     host: Host,
     /// This computer's part in a pair of two (#1136).
     spare: Option<Arc<Spare>>,
+    /// The account database, for [`App::close_database`].
+    database: Option<sqlx::SqlitePool>,
 }
 
 /// `relay.db`: `RELAY_DATABASE` when set, else beside config.json (`app/db.py` `path`).
@@ -248,8 +250,10 @@ impl App {
         let mut command_router = None;
         // Accounts (#655): the sign-in forms and the account, token, device and audit routes. When the database cannot be used
         // (an older file than this server reads, a disk problem) the server says why and serves without them.
+        let mut database = None;
         match relay_auth::Auth::open(&database_path(), relay_auth::Cost::standard()).await {
             Ok(auth) => {
+                database = Some(auth.pool().clone());
                 let auth_pool = auth.pool().clone();
                 // Every sign-in of a user ended (password changed, account turned off, sign out everywhere): tell the modules that hold a stream for them.
                 let signed_out = host.clone();
@@ -690,6 +694,7 @@ impl App {
             network_seen: Mutex::default(),
             serving,
             tick: opts.tick,
+            database,
             shutdown,
             captions: engine_here,
             campus: campus_here,
@@ -699,6 +704,14 @@ impl App {
         app.announce(&net, None);
         app.publish(&net);
         Ok(app)
+    }
+
+    /// Close the database. What a module still holds of it does not keep the file open: the next run of this process may
+    /// stand by and replace it, which Windows refuses while it is open.
+    pub(crate) async fn close_database(&self) {
+        if let Some(pool) = &self.database {
+            pool.close().await;
+        }
     }
 
     /// A service is running or its schedule is open: not the moment to replace a certificate that still works.

@@ -234,7 +234,8 @@ fn put_away(from: &Path, aside: Option<&Path>, rel: &str) -> std::io::Result<()>
         }
         None => std::fs::remove_file(from),
     };
-    done.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    // With the file's name, which the system's own words leave out.
+    done.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(std::io::Error::new(e.kind(), format!("{rel}: {e}"))) })
 }
 
 /// A rename where it can be one: `RELAY_DATABASE` may put the database on another disk.

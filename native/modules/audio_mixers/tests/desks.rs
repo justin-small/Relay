@@ -293,6 +293,8 @@ async fn the_watchdog_notifies_once_per_difference() {
     f.fx.set("/main/st/mix/on", Arg::Int(1));
     x.driver.osc("/main/st/mix/on", &[]);
     wait_for("main is unmuted", || x.mirror.strip("main1").unwrap().muted == Some(false)).await;
+    // `five` waits for the first name only. A baseline saved before this one is read would not miss its change.
+    wait_for("input 5 is named", || x.mirror.strip("in5").is_some_and(|i| i.name.as_deref() == Some("Old"))).await;
     let b = s.save_baseline("x").expect("a baseline");
     assert_eq!(b["scene"], json!(5), "baseline saved");
     assert!(s.differences(&x).is_empty(), "nothing differs");
@@ -529,9 +531,16 @@ async fn a_udp_desk_keeps_telling_relay_only_while_relay_keeps_asking() {
     // A dozen asks, 100 ms apart, are twice as long as a desk remembers one.
     wait_for("both have been asked a dozen times", || fx.times_heard("/xremote") >= 12 && fw.times_heard("/*S") >= 12).await;
     assert!(fx.subscribed().is_some() && fw.subscribed().is_some(), "renewed, so not forgotten");
-    fx.say("/ch/01/mix/on", &[Arg::Int(0)]).await;
-    fw.say("/ch/1/mute", &[Arg::Int(1)]).await;
-    wait_for("a change the desks push arrives", || muted(&x, true) && muted(&w, true)).await;
+    // A datagram may be lost (a loaded Windows runner drops them): the desks say it again until it is heard.
+    let heard = || muted(&x, true) && muted(&w, true);
+    for _ in 0..25 {
+        fx.say("/ch/01/mix/on", &[Arg::Int(0)]).await;
+        fw.say("/ch/1/mute", &[Arg::Int(1)]).await;
+        if tokio::time::timeout(std::time::Duration::from_millis(200), wait_for("a first hearing", heard)).await.is_ok() {
+            break;
+        }
+    }
+    wait_for("a change the desks push arrives", heard).await;
     // Relay stops asking: the desks forget it and have nobody to tell.
     r.module.stop().await;
     wait_for("both forget Relay", || fx.subscribed().is_none() && fw.subscribed().is_none()).await;
