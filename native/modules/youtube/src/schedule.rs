@@ -388,11 +388,9 @@ impl Planner {
     pub async fn api(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Problem> {
         let token = self.service.account.token().await?;
         let headers = vec![("User-Agent".to_owned(), "Relay".to_owned()), ("Authorization".to_owned(), format!("Bearer {token}"))];
-        let url = format!("{}/{path}", self.service.account.provider().ends.api);
+        let url = format!("{}/{path}", self.service.api);
         let (status, raw) = self
             .service
-            .account
-            .provider()
             .http
             .request(method, &url, &headers, body.map_or(Body::None, Body::Json))
             .await

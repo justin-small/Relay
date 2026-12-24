@@ -81,10 +81,10 @@ async fn connecting_with_the_churchs_own_app_goes_through_the_device_flow() {
 async fn an_account_with_no_channel_and_an_error_reading_it_are_fixed_sentences() {
     let (r, g) = connected().await;
     let tokens = Tokens { access_token: "t".into(), ..Tokens::default() };
-    let provider = r.service().account.provider();
+    let account = &r.service().account;
     g.script("GET", &format!("{API}/channels"), vec![(200, json!({"items": []})), (403, json!({}))]);
-    assert_eq!(provider.identity(&tokens).await.unwrap_err().message(), "That Google account has no YouTube channel. Sign in with the church's channel.");
-    assert_eq!(provider.identity(&tokens).await.unwrap_err().message(), "YouTube did not say which channel this is. Try again.");
+    assert_eq!(account.identity(&tokens).await.unwrap_err().message(), "That Google account has no YouTube channel. Sign in with the church's channel.");
+    assert_eq!(account.identity(&tokens).await.unwrap_err().message(), "YouTube did not say which channel this is. Try again.");
 }
 
 #[tokio::test]

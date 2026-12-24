@@ -29,6 +29,7 @@ pub mod hub;
 pub mod languages;
 pub mod module;
 pub mod net;
+pub mod oauth;
 pub mod paths;
 pub mod registry;
 pub mod remote;

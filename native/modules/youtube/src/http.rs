@@ -1,4 +1,5 @@
-//! The one small HTTPS client every call to Google and relay-cloud goes through (`netsock.fetch` on the `youtube` traffic class in Python). Every
+//! The one small HTTPS client the YouTube Data API calls with a JSON body go through (`netsock.fetch` on the `youtube` traffic class in Python; sign-in and
+//! plain reads are `relay_core::oauth`, on the same class). Every
 //! connection leaves through the network port the operator chose for that class (`Host::net()`), and is checked against the public roots.
 //!
 //! A reply that did not come is [`Unreachable`]; its cause goes to the log, never to a page.
