@@ -5,7 +5,7 @@
 
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -24,7 +24,7 @@ pub const AUTH_VERSIONS: [&str; 7] =
 const SCHEMA: &str = include_str!("../schema.sql");
 
 /// Every core migration, in the order they run. A new file in `app/migrations` is added here (`tests/auth.rs` checks).
-pub const MIGRATIONS: [(&str, &str); 21] = [
+pub const MIGRATIONS: [(&str, &str); 22] = [
     ("0001_users", include_str!("../../../app/migrations/0001_users.sql")),
     ("0002_api_tokens", include_str!("../../../app/migrations/0002_api_tokens.sql")),
     ("0003_audit_log", include_str!("../../../app/migrations/0003_audit_log.sql")),
@@ -46,6 +46,7 @@ pub const MIGRATIONS: [(&str, &str); 21] = [
     ("0019_api_token_scopes", include_str!("../../../app/migrations/0019_api_token_scopes.sql")),
     ("0020_organization", include_str!("../../../app/migrations/0020_organization.sql")),
     ("0021_building_roles", include_str!("../../../app/migrations/0021_building_roles.sql")),
+    ("0022_timeline", include_str!("../../../app/migrations/0022_timeline.sql")),
 ];
 
 async fn record(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, version: &str) -> Result<(), sqlx::Error> {
@@ -66,6 +67,16 @@ pub fn later(seconds: i64) -> String {
 }
 
 type Hook = Arc<dyn Fn(i64) + Send + Sync>;
+type Recorded = Arc<OnceLock<Box<dyn Fn(&Written<'_>) + Send + Sync>>>;
+
+/// An audit entry that was just written, without its detail or the address it came from.
+pub struct Written<'a> {
+    pub action: &'a str,
+    pub summary: &'a str,
+    pub target: &'a str,
+    /// The person's name, or their username; `""` when nobody is behind it.
+    pub actor: &'a str,
+}
 
 /// Accounts, sessions, tokens, devices and the audit log, on one database.
 #[derive(Clone)]
@@ -73,6 +84,7 @@ pub struct Auth {
     pub(crate) pool: SqlitePool,
     pub(crate) cost: Cost,
     hooks: Arc<Mutex<Vec<Hook>>>,
+    pub(crate) recorded: Recorded,
 }
 
 impl Auth {
@@ -95,7 +107,7 @@ impl Auth {
             .connect_with(options)
             .await
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let auth = Auth { pool, cost, hooks: Arc::default() };
+        let auth = Auth { pool, cost, hooks: Arc::default(), recorded: Arc::default() };
         auth.prepare().await?;
         Ok(auth)
     }
@@ -143,6 +155,11 @@ impl Auth {
     /// deleted, "sign out everywhere"). A module holds one; core never names a module.
     pub fn on_signed_out(&self, hook: impl Fn(i64) + Send + Sync + 'static) {
         self.hooks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Arc::new(hook));
+    }
+
+    /// Call `hook` after each audit entry is written (the incident timeline). One hook, which must not block.
+    pub fn on_recorded(&self, hook: impl Fn(&Written<'_>) + Send + Sync + 'static) {
+        let _ = self.recorded.set(Box::new(hook));
     }
 
     pub(crate) fn signed_out(&self, user_id: i64) {

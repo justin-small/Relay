@@ -255,6 +255,19 @@ impl App {
                 let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
+                // The incident timeline (#1147): offered before anything that reports to it, and fed the operator actions of the audit log.
+                let timeline = crate::timeline::Store::start(auth_pool.clone(), &host, shutdown.clone());
+                host.provide("core", crate::timeline::STORE, Arc::clone(&timeline));
+                let told = host.clone();
+                accounts.auth.on_recorded(move |written| crate::timeline::from_audit(&told, written));
+                let cued = host.clone();
+                host.listen("core", relay_core::caps::CUE_HEARD, Arc::new(move |arg: &str| {
+                    let cue: serde_json::Value = serde_json::from_str(arg).unwrap_or_default();
+                    if let Some(name) = cue["name"].as_str() {
+                        relay_core::timeline::add(&cued, "cues", relay_core::timeline::Kind::Cue, relay_core::timeline::Level::Info, &format!("Cue heard: {name}"));
+                    }
+                }));
+                routes = routes.merge(crate::timeline::routes(timeline, Arc::clone(&accounts)));
                 // The command registry (#324): what can be done to Relay, sent to these same routes when one is run.
                 command_router = Some(crate::commands::provide_dispatch(&host, Arc::clone(&accounts)));
                 routes = routes.merge(crate::commands::routes(host.clone(), Arc::clone(&accounts)));
@@ -504,6 +517,8 @@ impl App {
                 let engine = crate::automation::Engine::start(host.clone(), Arc::clone(&settings_store), scheduler_here, demo, shutdown.clone());
                 crate::automation::watch_modules(host.clone(), Arc::clone(&registry), shutdown.clone());
                 if let Some(show) = &show_api {
+                    let told = host.clone();
+                    show.alerts.add_listener("timeline", Box::new(move |d| crate::timeline::from_alert(&told, d)));
                     let heard = Arc::downgrade(&engine);
                     show.alerts.add_listener("automation", Box::new(move |d| {
                         // `alert.sent` raises a button's alert; any later `alert.*` with a state ends it.

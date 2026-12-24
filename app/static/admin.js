@@ -519,6 +519,11 @@
 
       const dl = document.createElement('td');
       dl.appendChild(recLink(r.run_id, '', 'All (.zip)'));
+      if (window.relayUI.can('timeline.view')) {
+        const pack = recLink(r.run_id, '', 'With timeline (.zip)');
+        pack.href += '?timeline=1';
+        dl.appendChild(pack);
+      }
       const src = document.createElement('a');
       src.href = '#';
       src.textContent = 'Files…';

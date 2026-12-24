@@ -22,7 +22,7 @@ use relay_audio::AudioBus;
 use relay_captions::capture::{Consumers, Pump, INPUT_LOST_SENTENCE, LOST_AFTER_S, NOT_PATCHED_SENTENCE, TARGET_RATE};
 use relay_captions::clock;
 use relay_captions::engine::{Captions, Capture, NotSaved, Outside, Parts, Settings, TargetError};
-use relay_captions::exporting::{build_exports, zip_bytes, Row};
+use relay_captions::exporting::{build_exports, zip_bytes_with, Row};
 use relay_captions::aimodels::{Catalogue, Get};
 use relay_captions::net::{Https, WebSockets};
 use relay_captions::offline::Offline;
@@ -579,6 +579,8 @@ pub fn start(s: Start) -> Api {
             let offered = desks.using::<relay_core::caps::PanelDesks>(relay_core::caps::PANEL_DESKS)?;
             Some((offered.0)()["status"].clone()).filter(|s| !s.is_null())
         }));
+        let told = host.clone();
+        api.streams.status.set_watch(Box::new(move |source, label, change| crate::timeline::from_stream(&told, source, label, change)));
         host.provide("core", relay_core::caps::HUB, Arc::new(relay_core::caps::HubCap(hub)));
         host.provide("core", relay_core::caps::STREAMS, Arc::new(relay_core::caps::StreamsCap(Arc::new(crate::modcaps::StreamBoardForModules(Arc::clone(&api.streams.status))))));
     }
@@ -938,6 +940,18 @@ async fn admin_recording(State(api): State<Api>, Path(run_id): Path<String>, con
     Json(json!({"run": meta, "files": files})).into_response()
 }
 
+/// How long before a run starts and after it ends still belongs to its service.
+const AROUND_RUN_S: f64 = 15.0 * 60.0;
+
+/// The timeline around one run, as CSV; `None` on a server that keeps none.
+async fn timeline_of(api: &Api, meta: &Value) -> Option<String> {
+    let store = api.host.as_ref()?.using::<crate::timeline::Store>(crate::timeline::STORE)?;
+    let started = meta["started"].as_f64()?;
+    let ended = meta["ended"].as_f64().filter(|t| *t > started).unwrap_or_else(clock::wall);
+    let stamp = |at: f64| relay_auth::later((at - clock::wall()) as i64);
+    store.csv_between(stamp(started - AROUND_RUN_S), stamp(ended + AROUND_RUN_S)).await.ok()
+}
+
 async fn admin_recording_zip(State(api): State<Api>, Path(run_id): Path<String>, conn: Ext, req: Request) -> Response {
     let building = building_of(req.uri().query());
     if let Err(r) = guard_in(&api, conn, req.headers(), "recordings.view", &building).await {
@@ -951,9 +965,18 @@ async fn admin_recording_zip(State(api): State<Api>, Path(run_id): Path<String>,
         Ok(found) => found,
         Err(r) => return r,
     };
+    // `?timeline=1` adds what changed around the run (#1147), for someone who may see the timeline.
+    let mut extra = None;
+    if req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "timeline=1")) {
+        if let Err(r) = guard(&api, conn, req.headers(), "timeline.view").await {
+            return r;
+        }
+        extra = timeline_of(&api, &meta).await;
+    }
     let body =tokio::task::spawn_blocking(move || {
         let raw = std::fs::read_to_string(dir.join("lines.jsonl")).unwrap_or_default();
-        zip_bytes(&meta, &rows_of(&dir), &raw, clock::relay_zone, clock::wall())
+        let extra: Vec<(&str, &str)> = extra.iter().map(|text: &String| ("timeline.csv", text.as_str())).collect();
+        zip_bytes_with(&meta, &rows_of(&dir), &raw, clock::relay_zone, clock::wall(), &extra)
     })
     .await
     .unwrap_or_default();

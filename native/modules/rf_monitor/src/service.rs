@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use relay_core::caps::{AlertButtonsCap, CrewNotify, CrewPosition, PositionCheck, WirelessReadings, ALERT_BUTTONS, CREW_NOTIFY, CREW_POSITION, WIRELESS_READINGS};
 use relay_core::schedules::local_of_utc;
 use relay_core::text::same_name;
+use relay_core::timeline::{self, Level};
 use relay_core::{Health, HealthState, Host};
 use relay_rf::{analysis, imd, mics, rtltcp, sdr};
 use serde_json::{json, Value};
@@ -441,6 +442,13 @@ impl Service {
         };
         for (kind, name, text, clip_for) in said {
             self.host.record(&format!("rf_monitor.{kind}"), &text, &name).await;
+            let (what, level) = match kind {
+                "dropout" => (timeline::Kind::Mic, Level::Warning),
+                "back" => (timeline::Kind::Mic, Level::Info),
+                "sdr_lost" => (timeline::Kind::Connection, Level::Error),
+                _ => (timeline::Kind::Connection, Level::Info),
+            };
+            timeline::add(&self.host, KEY, what, level, &text);
             if matches!(kind, "dropout" | "sdr_lost" | "sdr_back") {
                 self.page(s, &text);
                 if let Some(id) = clip_for {
