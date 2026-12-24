@@ -67,7 +67,8 @@ async fn apply(pool: &SqlitePool, namespace: &str, list: &[(&'static str, &'stat
     sqlx::query("create table if not exists schema_migrations (namespace text not null, version text not null, applied_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), primary key (namespace, version))")
         .execute(pool)
         .await?;
-    let mut tx = pool.begin().await?;
+    // The write lock at the start: a transaction that reads and then writes is refused with "database is locked" at once.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let done: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = ?").bind(namespace).fetch_all(&mut *tx).await?;
     for (version, sql) in list {
         if done.iter().any(|d| d == version) {

@@ -63,6 +63,10 @@ dante.subscribe dante.control POST /api/admin/dante/routing/subscribe
 dante.undo dante.control POST /api/admin/dante/routing/undo
 dante.unsubscribe dante.control POST /api/admin/dante/routing/subscribe
 dmx.status dmx.view GET /api/admin/dmx
+furman.all_off furman.control POST /api/admin/furman/control
+furman.sequence_off furman.control POST /api/admin/furman/control
+furman.sequence_on furman.control POST /api/admin/furman/control
+furman.status furman.view GET /api/admin/furman
 intercom.health intercom.view GET /api/admin/intercom/health
 intercom.mute_all intercom.live POST /api/admin/intercom/live/mute-all
 intercom.mute_channel intercom.live POST /api/admin/intercom/live/channels/{channel}/mute

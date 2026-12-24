@@ -28,3 +28,9 @@ slow-timeout = { period = "10s", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = 'package(relay-module-talkback) & (test(/^(the_roster_is_bounded|a_print_needs_a_name)/) | test(/^(the_same_person_is_matched|a_returning_voice|voice_matching_is_off|a_name_is_saved)/))'
 slow-timeout = { period = "20s", terminate-after = 3 }
+
+# A hosted Windows runner takes over 10 s on tests that take a second or two elsewhere. Last, so the longer limits above win.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'all()'
+slow-timeout = { period = "30s", terminate-after = 2 }

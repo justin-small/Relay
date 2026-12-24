@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use relay_core::caps::{AlertButtons, AlertButtonsCap, ScheduleOpenCap, ALERT_BUTTONS, SCHEDULE_OPEN};
 use relay_core::future::BoxFuture;
 use relay_core::testkit::Store;
-use relay_core::{Authorizer, HealthState, Host, Module, Shutdown};
+use relay_core::{Authorizer, Host, Module, Shutdown};
 use relay_module_dmx::monitor::{Watch, LOSS_HOLD, SOURCE_TIMEOUT};
 use relay_module_dmx::packet::{art_poll, artnet, parse_poll_reply, parse_sacn, sacn, Frame, Sender, ARTNET_PORT, SACN_PORT, SLOTS};
 use relay_module_dmx::Dmx;
@@ -207,7 +207,7 @@ async fn a_look_is_captured_sent_back_and_released() {
     assert_eq!((f.universe, f.levels[0], f.priority, f.name.as_str(), f.terminated), (7, 200, 150, "Relay", false));
     // Linux will not let the listener share the port with `node`, so its health says that instead of "sending".
     #[cfg(not(target_os = "linux"))]
-    assert_eq!(rig.module.health().state, HealthState::Warn);
+    assert_eq!(rig.module.health().state, relay_core::HealthState::Warn);
     // A change of look never ends a stream both looks send: the console must not get the lights back in between.
     assert_eq!(rig.call(Method::POST, &format!("{A}/recall"), json!({"what": "blackout", "confirm": true})).await.0, StatusCode::OK);
     let first = next(&node, |f| f.levels[0] == 0 || f.terminated).await;
