@@ -858,11 +858,11 @@ as they are read. The admin page, its two scripts, its two styles and the three 
 | Python | Rust (`modules/youtube/src/`) |
 |---|---|
 | `service.py` `clean_settings`, `public`; `schedule.py` `clean_schedule`, `clean_links`, `clean_created` | `settings.rs` |
-| `app/oauth.py` (Connect, wait, refresh, disconnect) with `service.py`'s `Google` provider | `account.rs`: the device flow (RFC 8628) with the church's own app, and relay-cloud's start / result / refresh with Relay's; the tokens in the `account` setting |
+| `app/oauth.py` (Connect, wait, refresh, disconnect) with `service.py`'s `Google` provider | `relay_core::oauth` (#1130), which knows no service: the device flow (RFC 8628) with the church's own app, and relay-cloud's start / result / refresh with Relay's; the tokens in the `account` setting. `account.rs` describes Google to it |
 | `netsock.fetch` | `http.rs`: hyper and rustls through `Host::net()` for the `youtube` class, the public roots |
 | `service.py` `Service` | `service.rs`: the check loop (every `live_s` while YouTube or another stream is on air, `idle_s` otherwise), quota, health, the stream status entry |
 | `schedule.py` `Planner` and its pure functions | `schedule.rs`: rule times, titles, which broadcast an episode gets, creating and binding broadcasts, sending links |
-| `routes.py` and `oauth.add_routes` | `routes.rs` |
+| `routes.py` and `oauth.add_routes` | `routes.rs`; the account's routes are `relay_core::oauth::routes` |
 
 **What core gained, and from whom.** `relay_core::caps::PLAN_API` (`PlanApi`, `PlanServices`): the connected Planning Center account's service types, plans, Publishing channels and
 episodes, and the call that puts a video link on an episode's times. Planning Center provides it while it is on (`planning_center/src/publishing.rs`, over new `Client::channels`,
@@ -872,9 +872,8 @@ YouTube checks).
 
 **What changed and why.**
 
-- **The audit entries of a sign-in carry no actor.** `Connected YouTube` and `YouTube stopped accepting Relay's sign-in` are written with `Host::record`, which takes no actor and no
-  detail; the name of whoever pressed Connect is still kept in the account's `connected_by`. The routes' own entries (client, schedule, links, send, disconnect) are as Python's.
-- **OAuth lives in this crate.** Facebook (when it is ported) needs the same sign-in; move `account.rs` to core then, with its provider trait.
+- **The audit entries of a finished sign-in carry no actor.** `Connected YouTube` and `YouTube stopped accepting Relay's sign-in` are written with `Host::record`, which takes no actor and no
+  detail; the name of whoever pressed Connect is in the first one's text and in the account's `connected_by`. The routes' own entries (connect start, disconnect, client, schedule, links, send) name the caller.
 - **A refused connection says the same sentence for every cause** ("Could not reach YouTube."): `RouteError` is generic, and Python's `netsock.failure` wording for a route that is down
   is not carried over.
 - **A time that does not exist** (a rule at 02:30 on the night the clocks go forward) is made at 03:00 the same day, where Python's `zoneinfo` made 03:30.

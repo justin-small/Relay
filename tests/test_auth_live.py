@@ -153,6 +153,7 @@ with Live() as relay:
             "youtube.view": "viewer", "youtube.publish": "operator", "youtube.manage": "admin",
             "unifi.view": "viewer", "unifi.manage": "admin",
             "ups.view": "viewer", "ups.manage": "admin",
+            "furman.view": "viewer", "furman.control": "operator", "furman.manage": "admin",
             "network_discovery.view": "operator", "network_discovery.manage": "admin",
             "tally_arbiter.view": "viewer", "tally_arbiter.manage": "admin",
             "wireless_mics.view": "viewer", "wireless_mics.manage": "admin",

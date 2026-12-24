@@ -954,25 +954,31 @@ numbers, the OBS module also publishes into core's tally (`core.tally`, `TallyBo
 
 ## Signing in to another service
 
-A module whose service needs a signed-in account (YouTube) uses OAuth device authorization (RFC 8628, #304)
-instead of asking the operator to paste a token. The operator presses **Connect**, the page shows a short code and an
-address (`google.com/device`), and they sign in there on any phone or computer. It needs no
-callback URL, which Relay on a church's own computer does not have. There is no Facebook sign-in yet (#998).
+A module whose service needs a signed-in account (YouTube) uses `relay_core::oauth` (#304, #1130) instead of asking the
+operator to paste a token. It knows no service and does the whole life of a sign-in: start, finish, keep, refresh,
+revoke and "needs signing in again". Relay on a church's own computer has no callback URL, so **Connect** opens a
+sign-in that returns to Relay's cloud (which does the `state` and PKCE checks), or, with the church's own app, shows a
+short code for OAuth device authorization (RFC 8628). There is no Facebook sign-in yet (#998), and relay-cloud holds the
+app secrets, so a new service also needs its relay-cloud route.
 
-- **Keep it sealed.** The account is one JSON value in the module's own settings (`"account"`). Put it in `defaults` as
-  `""` and in `secret_settings`, and drop it in `public()`. A refreshed access token stays in memory; `config.json` is
-  written only on connect, disconnect and a rotated refresh token.
-- **Health & Stop.** Surface a `"warn"` health status when the operator must sign in again, and cancel any pending
-  device-code poll in `stop()`.
-- **The page.** `RelayOAuth.mount(container, '/api/admin/youtube/account', {manage: 'youtube.manage'})` (core's
-  `app/static/oauth.js`) draws the Connect card from the panel's own pieces. Connect, Cancel and Disconnect need
-  the module's `manage` permission (Admin and up); the card shows only the account's name, its scopes and who
-  connected it, never a token.
-- **Audit.** Connecting (with who did it), disconnecting and the service refusing Relay's sign-in are recorded as
-  `<id>.connect`, `<id>.disconnect` and `<id>.signed_out`, with the account's name, never a token.
-- All calls go out through `Host::net()` on the provider's traffic class (the module's own), over `https://` only.
+- **Describe the service.** Give `oauth::Account::new` a `Provider` (the module's id, the service's name, its traffic
+  class, the device, token, revoke, broker and identity URLs, and a function that reads the account's name), plus how to
+  get the church's own client and the scopes. Least scope: ask to write only when a feature needs it.
+- **Keep it sealed.** The account is one JSON value in the module's own settings (`oauth::SETTING`, `"account"`), under
+  the settings key named after the module. Put it in `defaults` as `""` and in `secret_settings`, and drop it in
+  `public()`. A refreshed access token stays in memory; `config.json` is written only on connect, disconnect and a
+  rotated refresh token.
+- **Routes.** Merge `oauth::routes(account, "/api/admin/<id>/account", "<id>.view", "<id>.manage")` into the module's
+  router. Give `<id>.manage` `min_role: "admin"`, so only Admins and Owners connect or disconnect. A page that puts the
+  account in its own reply uses `status_for`, which leaves a waiting sign-in's link and code out for everyone else.
+- **Health & Stop.** Surface `account.health()` in the module's health, and call `account.close()` in `stop()`.
+- **The page.** `RelayOAuth.mount(container, '/api/admin/<id>/account', {manage: '<id>.manage'})` (core's
+  `app/static/oauth.js`) draws the Connect card. It shows only the account's name, its scopes and who connected it.
+- **Audit.** Connect (with who pressed it), disconnect and the service refusing Relay's sign-in are recorded as
+  `<id>.connect_start`, `<id>.connect`, `<id>.disconnect` and `<id>.signed_out`, never with a token.
+- All calls go out through `Host::net()` on the module's traffic class, over `https://` only.
 - Disconnect asks the service to revoke Relay's access; if it does not confirm, the card tells the operator to remove
-  it from the account's own security page.
+  it from the account's own security page. Say how in `docs/guide/src/58-connected-accounts.md`.
 
 The client IDs Relay signs in with, and how to make them, are in
 [reference/oauth-apps.md](reference/oauth-apps.md).
@@ -1202,7 +1208,7 @@ sets up the connection once on **System > Connections**.
 | `relay_links::serial` | Serial over TCP or UDP (e.g. Waveshare RS232/485/422 to PoE ETH) or a local serial port, with bounded unread buffers (`BUFFER_MAX`), reconnect backoff, status reporting, and framing by terminator (CR, LF, NUL, CRLF). |
 | `relay_links::modbus` | Modbus TCP or RTU over a serial port / serial-over-TCP link: coils, discrete inputs, holding and input registers; unit id, timeout, retries. |
 | `relay_links::mqtt` | MQTT 3.1.1, QoS 0 and 1, wildcards, retained messages, last will, username/password, TLS (system trust or pasted cert), automatic reconnect and re-subscribe. |
-| `relay-server` connections service | The operator's saved connections and Test, handing modules started handles. |
+| `relay-server` connections service | The operator's saved connections and Test. A module reads the saved serial ones through `Host::using("core.serial_connections")` (`relay_core::caps::SerialConnectionsCap`) and opens its own `serial::Link` (Furman does). |
 
 - **Pass your own traffic class** (declared in `Module::traffic()`) so the connection's sockets leave through the port
   the operator routed your module to. Without it the connection uses `relay_links::DEFAULT_TRAFFIC` (`"connections"`),

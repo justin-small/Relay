@@ -1,0 +1,29 @@
+[package]
+name = "relay-module-furman"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Furman Contractor Series SmartSequencers (#1142): finds the chain over a saved serial connection, sequences and switches its outlets, reads voltage, current and power, and raises an alert on faults or a lost link."
+
+[lib]
+name = "relay_module_furman"
+path = "src/lib.rs"
+
+[dependencies]
+relay-core = { path = "../../relay-core" }
+relay-links = { path = "../../relay-links" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+quickcheck = "1"
+
+[lints]
+workspace = true
+
+[dev-dependencies.relay-core]
+path = "../../relay-core"
+features = ["testkit"]

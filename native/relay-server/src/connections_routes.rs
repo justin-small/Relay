@@ -1,6 +1,7 @@
 //! Connections (#767): `app/connections.py` and `/api/admin/connections*`. The serial, Modbus and MQTT connections an operator
-//! sets up once; the transports are `relay_links`. An MQTT password is sealed at rest and never sent to a browser. No module
-//! opens a saved connection yet (in Python either), so a connection has no live handle and its `state` is null.
+//! sets up once; the transports are `relay_links`. An MQTT password is sealed at rest and never sent to a browser. A module
+//! reads the saved serial ones ([`SavedLinks`]) and opens its own link, so a connection here has no live handle and its
+//! `state` is null.
 
 
 use std::sync::Arc;
@@ -11,6 +12,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use relay_core::caps::{SavedSerial, SerialConnections};
+use relay_core::future::BoxFuture;
 use relay_core::{text, Net, Registry as Modules};
 use relay_links::{modbus, mqtt, serial, DEFAULT_TRAFFIC};
 use serde_json::{json, Map, Value};
@@ -150,6 +153,22 @@ pub async fn check_tables(pool: &SqlitePool) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|e| format!("relay.db has no connections table yet ({e})"))
+}
+
+/// What modules are told of the saved serial connections (`core.serial_connections`).
+pub struct SavedLinks(pub SqlitePool);
+
+impl SerialConnections for SavedLinks {
+    fn list(&self) -> BoxFuture<'_, Option<Vec<SavedSerial>>> {
+        Box::pin(async move {
+            let rows = sqlx::query("select id, name, traffic, settings from connections where kind = 'serial' order by lower(name)").fetch_all(&self.0).await;
+            let rows = rows.map_err(|e| tracing::warn!("connections: the database could not be used: {e}")).ok()?;
+            Some(rows.iter().map(|r| {
+                let settings: Value = serde_json::from_str(&r.get::<String, _>("settings")).unwrap_or(Value::Null);
+                SavedSerial { id: r.get("id"), name: r.get("name"), traffic: r.get("traffic"), link: settings["link"].clone() }
+            }).collect())
+        })
+    }
 }
 
 pub struct Connections {
