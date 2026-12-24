@@ -23,6 +23,9 @@ pub enum ToHelper {
     /// Sent after `Hello` is accepted.
     Welcome {
         relay_version: String,
+        /// SHA-256 of the public key behind Relay's own certificate, as hex. A replaced certificate, and a spare Relay, keep the key.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        key_pin: String,
     },
     /// Answer to `Pair`: keep the token, connect with it from now on.
     Paired {

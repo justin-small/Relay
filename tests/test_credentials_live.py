@@ -149,7 +149,7 @@ with Live() as relay:
         t = bearer(secret)
         r = t.get("/api/admin/me")
         eq("a token acts as its user", (r.status_code, r.json()["user"]["username"]), (200, "admin"))
-        barred = {"connections.manage", "helpers.manage", "users.view", "users.manage", "credentials.manage", "tokens.own",
+        barred = {"connections.manage", "helpers.manage", "spare.manage", "users.view", "users.manage", "credentials.manage", "tokens.own",
                   "tokens.manage", "audit.view"}
         eq("…with its role's permissions less the barred ones", r.json()["permissions"],
            sorted(p for p in admin.get("/api/admin/me").json()["permissions"] if p not in barred))

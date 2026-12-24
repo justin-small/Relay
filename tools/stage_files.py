@@ -14,7 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PARTS = ("templates", "static")
 BESIDE = ("config.example.json", "blocklist.txt")
-NOTICES = ("native/relay-bus/THIRD-PARTY-NOTICES.md", "native/relay-ndi/THIRD-PARTY-NOTICES.md")
+NOTICES = ("native/relay-bus/THIRD-PARTY-NOTICES.md", "native/relay-ndi/THIRD-PARTY-NOTICES.md",
+           "native/modules/audio_mixers/THIRD-PARTY-NOTICES.md")
 SKIP = shutil.ignore_patterns("__pycache__", "*.py", "*.pyc", ".DS_Store")
 
 

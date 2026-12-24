@@ -129,7 +129,7 @@ with Live() as relay:
             "overlays.view": "viewer", "overlays.manage": "operator", "boards.view": "member", "boards.manage": "admin", "recordings.view": "operator",
             "recordings.manage": "admin", "schedules.view": "viewer", "schedules.manage": "admin", "screens.view": "viewer", "screens.manage": "admin",
             "blocklist.manage": "admin", "settings.view": "viewer", "settings.manage": "admin",
-            "credentials.manage": "owner", "modules.view": "viewer", "modules.manage": "admin", "connections.view": "admin", "connections.manage": "admin", "helpers.view": "admin", "helpers.manage": "admin", "users.view": "admin",
+            "credentials.manage": "owner", "modules.view": "viewer", "modules.manage": "admin", "connections.view": "admin", "connections.manage": "admin", "helpers.view": "admin", "helpers.manage": "admin", "spare.manage": "owner", "users.view": "admin",
             "network.view": "viewer", "network.manage": "admin",
             "automation.view": "viewer", "automation.manage": "admin",
             "users.manage": "admin", "tokens.own": "admin", "tokens.manage": "owner", "audit.view": "admin", "timeline.view": "operator",

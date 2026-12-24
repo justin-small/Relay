@@ -18,6 +18,10 @@ pub struct Config {
     /// SHA-256 fingerprint of the certificate a `wss://` Relay must present; empty means the public roots decide.
     #[serde(default)]
     pub tls_pin: String,
+    /// SHA-256 of that certificate's public key, learned from Relay over a connection the pin vouched for. A certificate with the
+    /// same key is trusted too: Relay's next one, or the one its spare presents.
+    #[serde(default)]
+    pub tls_key: String,
     #[serde(default)]
     pub propresenter: ProPresenterConfig,
     #[serde(default)]

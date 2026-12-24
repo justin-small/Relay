@@ -9,6 +9,7 @@
 //! **WING** (UDP 2223). `/*S` every few seconds subscribes to changes. A parameter's answer is `,sff`: its text, its 0..1 value and its real value (dB for a
 //! fader), or just one of them; a value Relay sends as a float is the real value. `/mute` is 1 when muted. Scenes: `/$ctl/lib/$actionidx <n>` then
 //! `/$ctl/lib/$action GO`; `/$ctl/lib/$actidx` is the current one and `/$ctl/lib` answers with `$scenes list [a, b, ...]`.
+//! Its meters are not on OSC: see [`crate::wing_meters`].
 
 use crate::models::{db_to_pos, pos_to_db, OFF_DB};
 use crate::osc::Arg;

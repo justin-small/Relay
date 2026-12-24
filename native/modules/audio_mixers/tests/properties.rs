@@ -7,6 +7,7 @@ use relay_module_audio_mixers::board::strip_list;
 use relay_module_audio_mixers::models::{clamp_db, clean_name, db_to_pos, has_strip, model, parse_strip, pos_to_db, round_to, MODELS, OFF_DB};
 use relay_module_audio_mixers::osc::{self, Arg};
 use relay_module_audio_mixers::settings::clean_settings;
+use relay_module_audio_mixers::wing_meters::Meters;
 use relay_module_audio_mixers::{behringer as bh, showfile, yamaha};
 use serde_json::json;
 
@@ -129,6 +130,17 @@ quickcheck! {
         let _ = ah::ahnet_scene_name(&data);
         let _ = showfile::read(&data);
         true
+    }
+
+    /// A WING's meter packet of any content is read whole or not at all, and every level is one the words can say.
+    fn wing_meters_are_read_whole_or_not_at_all(body: Vec<u8>, repeat: u8) -> bool {
+        let meters = Meters::new(model("wing").unwrap());
+        let packet = [b"RLAY".as_slice(), &body.repeat(usize::from(repeat))].concat();
+        let got: Option<Vec<(&str, f64)>> = meters.read(&packet).map(Iterator::collect);
+        let whole = packet.len() >= 4 + 56 * 16;
+        meters.read(&body).is_none()
+            && got.is_some() == whole
+            && got.is_none_or(|g| g.len() == 56 && g.iter().all(|(k, db)| has_strip(model("wing").unwrap(), k) && (-128.0..128.0).contains(db)))
     }
 
     /// Settings of any shape clean to something that cleans to itself, and never to more than the module allows.

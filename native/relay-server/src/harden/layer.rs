@@ -35,7 +35,7 @@ const PAGE_MAX: usize = 16 << 20;
 const HELD_MAX: u64 = 64 << 10;
 
 const LOGIN: [&str; 5] = ["/admin/login", "/admin/password", "/admin/setup", "/api/admin/me/password", "/api/admin/me/pin"];
-const PAIRING: [&str; 5] = ["/crew/api/devices", "/crew-join", "/api/admin/trusted-devices", "/api/admin/remote-access/enroll", "/api/admin/crew/join"];
+const PAIRING: [&str; 6] = ["/api/spare/pair","/crew/api/devices", "/crew-join", "/api/admin/trusted-devices", "/api/admin/remote-access/enroll", "/api/admin/crew/join"];
 
 #[derive(Clone)]
 pub struct GuardState {

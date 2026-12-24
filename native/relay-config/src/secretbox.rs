@@ -176,15 +176,50 @@ impl SecretBox {
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn keyring_key(&self) -> Result<([u8; 32], &'static str), Unavailable> {
+    fn keyring_entry(&self) -> Result<keyring::Entry, Unavailable> {
         let name = self.keyring_name().map_err(|_| Unavailable("the key id could not be kept"))?;
         // Python's keyring names a Windows credential `<user>@<service>`; macOS uses the service and account as they are.
-        let entry = if cfg!(windows) {
+        if cfg!(windows) {
             keyring::Entry::new_with_target(&format!("{name}@{SERVICE}"), SERVICE, &name)
         } else {
             keyring::Entry::new(SERVICE, &name)
         }
-        .map_err(|_| Unavailable("no keyring backend on this computer"))?;
+        .map_err(|_| Unavailable("no keyring backend on this computer"))
+    }
+
+    /// The key new values are sealed with, for the spare computer that has to open them. Never log it.
+    pub fn export(&self) -> Result<String, Unavailable> {
+        let guard = self.load()?;
+        let loaded = guard.as_ref().ok_or(Unavailable("no key"))?;
+        loaded.keys.get(&loaded.primary).map(|k| b64e(k)).ok_or(Unavailable("no key"))
+    }
+
+    /// Keep another computer's key ([`SecretBox::export`]) where this one's is, and seal with it from now on. What was sealed
+    /// here before opens until Relay stops.
+    pub fn adopt(&self, exported: &str) -> Result<(), Unavailable> {
+        let key = b64d(exported.trim()).and_then(|b| <[u8; 32]>::try_from(b).ok()).ok_or(Unavailable("that is not a key"))?;
+        let mut guard = self.load()?;
+        let loaded = guard.as_mut().ok_or(Unavailable("no key"))?;
+        if loaded.location.starts_with("key file") {
+            write_private(&self.dir.join(KEY_FILE), &format!("{}\n", b64e(&key))).map_err(|_| Unavailable("the key file could not be written"))?;
+        } else {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                let entry = self.keyring_entry()?;
+                entry.set_password(&b64e(&key)).map_err(|_| Unavailable("the keyring refused the key"))?;
+                if entry.get_password().ok().as_deref() != Some(b64e(&key).as_str()) {
+                    return Err(Unavailable("the keyring did not keep the key"));
+                }
+            }
+        }
+        loaded.primary = kid(&key);
+        loaded.keys.insert(loaded.primary.clone(), key);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn keyring_key(&self) -> Result<([u8; 32], &'static str), Unavailable> {
+        let entry = self.keyring_entry()?;
         let label = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
         // Only "there is no entry" makes a new key: any other failure may be a key that is there and cannot be read now.
         match entry.get_password() {

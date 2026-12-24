@@ -164,7 +164,7 @@ try:
                 check("Playwright is required here", False)
         PANEL_PAGES = ["health", "audio", "audiobus", "targets", "panels", "alerts", "urls", "overlay", "recordings", "schedules",
                        "blocklist", "credentials", "appearance", "aimodels", "users", "audit", "modules", "network", "connections",
-                       "helpers", "security"]
+                       "helpers", "spare", "security"]
         WATCH = ("document.addEventListener('securitypolicyviolation', e => { (window.__csp = window.__csp || [])"
                  ".push(e.violatedDirective + ' blocked ' + (e.blockedURI || 'inline') + ' at ' + e.sourceFile + ':' + e.lineNumber); });")
         if sync_playwright is not None:

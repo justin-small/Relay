@@ -91,7 +91,10 @@ pub const MODELS: [Model; 22] = [
     sq("sq7", "Allen & Heath SQ-7", ""),
     osc("x32", "Behringer X32", "OSC over UDP 10023. Relay asks for updates every few seconds (/xremote)."),
     osc("m32", "Midas M32", ""),
-    m("wing", "Behringer WING", "wing", 2223, [40, 16, 4, 16], 999, 16, "OSC over UDP 2223. Relay renews its subscription every few seconds."),
+    Model {
+        meters: true,
+        ..m("wing", "Behringer WING", "wing", 2223, [40, 16, 4, 16], 999, 16, "OSC over UDP 2223. Relay renews its subscription every few seconds. Level meters are asked for over TCP 2222 and come back over UDP.")
+    },
     m("cl1", "Yamaha CL1", "yamaha", 49280, [48, 24, 1, 16], 300, 8, "RCP over TCP 49280. Allow remote control from this computer's address on the console."),
     m("cl3", "Yamaha CL3", "yamaha", 49280, [64, 24, 1, 16], 300, 8, ""),
     m("cl5", "Yamaha CL5", "yamaha", 49280, [72, 24, 1, 16], 300, 8, ""),

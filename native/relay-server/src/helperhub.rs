@@ -90,6 +90,7 @@ pub struct Hub {
     /// Held by whoever reads the saved helpers and then acts on them, across the write to disk. Taken before `inner`, never
     /// while holding it, and only on a blocking thread: a call or an answer never waits for the disk.
     saving: Mutex<()>,
+    key_pin: String,
 }
 
 fn now() -> f64 {
@@ -175,7 +176,14 @@ impl Hub {
     }
 
     pub fn with_limits(settings: Arc<relay_config::Settings>, version: impl Into<String>, limits: Limits) -> Self {
-        Self { settings, version: version.into(), limits, inner: Mutex::default(), saving: Mutex::default() }
+        Self { settings, version: version.into(), limits, inner: Mutex::default(), saving: Mutex::default(), key_pin: String::new() }
+    }
+
+    /// Tell every helper the panel key's SHA-256, so that it goes on trusting this Relay after a new certificate, and its spare.
+    #[must_use]
+    pub fn with_key_pin(mut self, key_pin: String) -> Self {
+        self.key_pin = key_pin;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -363,7 +371,11 @@ impl Hub {
         inner.serial += 1;
         let serial = inner.serial;
         // Queued before anyone can find the connection, so the welcome is always ahead of the first call.
-        out.try_send_text(json!({"type": "welcome", "relay_version": self.version}).to_string());
+        let mut welcome = json!({"type": "welcome", "relay_version": self.version});
+        if !self.key_pin.is_empty() {
+            welcome["key_pin"] = json!(self.key_pin);
+        }
+        out.try_send_text(welcome.to_string());
         let conn = Connection { serial, name, caps, connected_at: now(), out, pending: HashMap::new(), next_id: 1 };
         Ok(Some((serial, inner.connections.insert(id.to_owned(), conn))))
     }
@@ -534,7 +546,7 @@ pub struct Routes {
 }
 
 /// `host:port` of the first address the panel is reached at from another computer; empty when there is none.
-fn lan_address(serving: &Value) -> String {
+pub(crate) fn lan_address(serving: &Value) -> String {
     let urls = serving["panel_urls"].as_array().into_iter().flatten().filter_map(Value::as_str);
     urls.filter_map(|u| u.strip_prefix("https://")?.split('/').next()).find(|h| !h.starts_with("127.")).unwrap_or_default().to_owned()
 }

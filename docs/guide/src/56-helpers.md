@@ -91,7 +91,9 @@ buttons.
 - **The computer stays Offline.** Check that it is on, signed in, and on a
   network that can reach Relay.
 - **"That pairing code is not right or has run out."** Make a new code.
-- **It stopped connecting after Relay changed address.** Relay made a new
-  certificate. Make a new code and pair again.
+- **It stopped connecting after Relay changed address.** The helper dials the
+  address it was paired with. Make a new code and pair again with the new one.
+  A new certificate alone needs nothing: the helper trusts Relay's key once it
+  has connected with this version.
 - **To check the helper itself**, run `relay-helper status`. It should say
   `running: true` and `paired: true`.

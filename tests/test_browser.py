@@ -93,7 +93,7 @@ NAV = {"health": "session.view", "audio": "audio.manage", "targets": "targets.ma
        "alerts": "alerts.view", "urls": "session.view", "overlay": "overlays.view", "recordings": "recordings.view",
        "schedules": "schedules.view", "blocklist": "blocklist.manage", "credentials": "credentials.manage",
        "appearance": "settings.manage", "aimodels": "settings.manage", "users": "users.view", "audit": "audit.view", "modules": "modules.view",
-       "racks": "network.view", "network": "network.view"}
+       "racks": "network.view", "network": "network.view", "spare": "spare.manage"}
 # Long-lived streams are cut when a page is closed; that is not a failure.
 STREAMS = ("/stream", "/events", "/live/stream", "/ws")
 

@@ -45,6 +45,7 @@ pub mod settings_routes;
 pub mod org_routes;
 pub mod screens_routes;
 pub mod show;
+pub mod spare;
 pub mod tagacts;
 pub mod tally;
 pub mod timeline;

@@ -250,7 +250,7 @@ pub async fn run(auth: relay_auth::Auth, settings: Arc<Settings>, dir: PathBuf, 
     }
 }
 
-async fn sound(path: &Path) -> bool {
+pub(crate) async fn sound(path: &Path) -> bool {
     let options = SqliteConnectOptions::new().filename(path).disable_statement_logging();
     let Ok(mut conn) = sqlx::SqliteConnection::connect_with(&options).await else { return false };
     let ok = sqlx::query_scalar::<_, String>("pragma integrity_check").fetch_one(&mut conn).await.is_ok_and(|v| v == "ok");

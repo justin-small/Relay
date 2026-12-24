@@ -144,6 +144,10 @@ pub fn tuning() -> Tuning {
         relay_grace: Duration::from_millis(100),
         ahnet_renew: Duration::from_secs(5),
         ahnet_retry: Duration::from_millis(100),
+        // Nothing listens there: a test that reads a WING's meters names its fake's port.
+        wing_meters_port: 1,
+        wing_meters_renew: Duration::from_millis(300),
+        wing_meters_retry: Duration::from_millis(100),
     }
 }
 

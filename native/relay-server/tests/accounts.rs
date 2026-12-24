@@ -77,7 +77,7 @@ async fn site(tag: &str) -> Site {
     acc.set_setup_code(false);
     // The app folder of the first run is a copy holding only the packaged blocklist beside it.
     std::fs::write(dir.join("packaged-blocklist"), "").unwrap();
-    let first = Arc::new(FirstRun { app_dir: dir.join("packaged").join("app"), registry: None });
+    let first = Arc::new(FirstRun { app_dir: dir.join("packaged").join("app"), registry: None, spare: None });
     let router = routes(std::sync::Arc::clone(&acc)).merge(first_run_routes(std::sync::Arc::clone(&acc), first));
     Site { dir, acc, auth, router }
 }
@@ -557,7 +557,7 @@ async fn a_headless_install_takes_the_setup_code_from_any_device() {
     let code = setupcode::active(&s.dir);
     assert_eq!(code.len(), 14);
     assert_eq!(setupcode::prepare(&s.dir).unwrap(), code, "kept across restarts");
-    let first = Arc::new(FirstRun { app_dir: s.dir.join("app"), registry: None });
+    let first = Arc::new(FirstRun { app_dir: s.dir.join("app"), registry: None, spare: None });
     let s2 = Site { router: first_run_routes(std::sync::Arc::clone(&acc), first), acc, auth: s.auth.clone(), dir: s.dir.clone() };
     assert_eq!(s2.form("/admin/setup", "", &owner_form("", None), LAN).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(s2.form("/admin/setup", "", &owner_form("AAAA-AAAA-AAAA", None), LAN).await.status, StatusCode::UNAUTHORIZED);

@@ -202,6 +202,7 @@ with section("relay-mock and Relay together"):
 
             if "allen_heath" in d:
                 reads("the WING answers", "audio_mixers", lambda x: x["desks"][3]["connected"] and x["desks"][3]["strips"][0]["name"] == "Pastor")
+                reads("the WING's meters are read", "audio_mixers", lambda x: x["desks"][3]["strips"][0]["meter"] == -12)
                 strips = {x["id"]: x["strips"] for x in owner.get("/api/admin/audio_mixers").json()["desks"]}
                 # What each desk holds for a muted channel 1.
                 for desk, device, key, muted in [("y", "yamaha", "channel 1 on", "0"), ("x", "x32", "channel 1 on", 0), ("w", "wing", "channel 1 mute", 1)]:

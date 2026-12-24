@@ -28,6 +28,7 @@ use crate::behringer as bh;
 use crate::mirror::{Heard, Mirror};
 use crate::models::{clean_name, parse_strip, wall, Model, OFF_DB};
 use crate::osc::{self, Arg};
+use crate::wing_meters::{self, Meters};
 use crate::yamaha::{self, Line, Val};
 
 pub const TRAFFIC: &str = "audio_mixers";
@@ -61,6 +62,12 @@ pub struct Tuning {
     /// The AH-Net session is renewed this often, and a lost one tried again after `ahnet_retry`.
     pub ahnet_renew: Duration,
     pub ahnet_retry: Duration,
+    /// Where a WING is asked for its meters.
+    pub wing_meters_port: u16,
+    /// A WING ends its meters five seconds after they were last asked for, so they are asked for this often. A connection that brought none in that
+    /// time is opened again after `wing_meters_retry`.
+    pub wing_meters_renew: Duration,
+    pub wing_meters_retry: Duration,
 }
 
 impl Default for Tuning {
@@ -76,6 +83,9 @@ impl Default for Tuning {
             relay_grace: Duration::from_secs(15),
             ahnet_renew: Duration::from_secs_f64(ah::AHNET_RENEW_S),
             ahnet_retry: Duration::from_secs(10),
+            wing_meters_port: wing_meters::PORT,
+            wing_meters_renew: Duration::from_secs(2),
+            wing_meters_retry: Duration::from_secs(10),
         }
     }
 }
@@ -154,6 +164,8 @@ trait Family: Send + Sync {
         Vec::new()
     }
     fn osc_keepalive(&self, _d: &Driver) {}
+    /// The desk answered, for the first time or after a silence.
+    fn osc_up(&self, _d: &Arc<Driver>) {}
     // -- commands
     fn mute(&self, _d: &Driver, _key: &str, _on: bool) -> String {
         NOT_CONNECTED.to_owned()
@@ -493,9 +505,7 @@ impl Driver {
     async fn udp_session(self: &Arc<Self>) -> Result<(), SessErr> {
         let host = &self.cfg.host;
         let peer = resolve_v4(host, self.cfg.port).await.map_err(|_| SessErr::Route(format!("Could not find {host}.")))?;
-        // A desk on this computer answers from 127.0.0.1, which a socket bound to the network's address never hears.
-        let bind = peer.ip().is_loopback().then(|| peer.ip());
-        let sock = self.net.udp(TRAFFIC, &UdpOptions { host: bind, recv_buffer: 1 << 20, ..UdpOptions::default() }).map_err(|e| SessErr::Route(e.message))?;
+        let sock = self.net.udp(TRAFFIC, &UdpOptions { recv_buffer: 1 << 20, ..hears(peer) }).map_err(|e| SessErr::Route(e.message))?;
         // A fresh socket has no readiness yet, and a send that is never retried refuses until it has.
         let _ = sock.writable().await;
         let sock = Arc::new(sock);
@@ -521,6 +531,7 @@ impl Driver {
         loop {
             tokio::select! {
                 () = self.reread.notified() => {
+                    self.family.osc_up(self);
                     self.ask_everything(&sock, peer).await;
                     continue;
                 }
@@ -585,6 +596,11 @@ impl Driver {
     pub fn hear(&self, data: &[u8]) {
         self.packet(data);
     }
+}
+
+/// What a UDP socket needs to hear `peer`: a desk on this computer answers from 127.0.0.1, which a socket bound to the network's address never hears.
+fn hears(peer: SocketAddr) -> UdpOptions {
+    UdpOptions { host: peer.ip().is_loopback().then(|| peer.ip()), ..UdpOptions::default() }
 }
 
 struct Abort(JoinHandle<()>);
@@ -1318,7 +1334,7 @@ impl Family for X32 {
 }
 
 // ===================================================================================================================================
-// Behringer WING over OSC
+// Behringer WING over OSC, its meters over its native protocol
 // ===================================================================================================================================
 struct Wing;
 
@@ -1351,6 +1367,14 @@ impl Family for Wing {
 
     fn osc_keepalive(&self, d: &Driver) {
         d.ask("/*S");
+    }
+
+    fn osc_up(&self, d: &Arc<Driver>) {
+        let mut aux = lock(&d.aux);
+        if aux.as_ref().is_none_or(JoinHandle::is_finished) {
+            let me = Arc::clone(d);
+            *aux = Some(tokio::spawn(async move { wing_meters_loop(me).await }));
+        }
     }
 
     fn osc_queries(&self, d: &Driver) -> Vec<String> {
@@ -1453,6 +1477,59 @@ impl Family for Wing {
         d.ask(&format!("{base}/on"));
         d.ask(&format!("{base}/lvl"));
         said
+    }
+}
+
+/// A WING's meters, for as long as the desk's own connection is up. The desk works without them, so a failure here only leaves them empty.
+async fn wing_meters_loop(d: Arc<Driver>) {
+    let meters = Meters::new(d.mirror.model);
+    while d.mirror.connected() {
+        let _ = wing_meters_session(&d, &meters).await;
+        d.mirror.set_meters(meters.keys().map(|key| (key, None)));
+        d.mirror.meters_read();
+        tokio::time::sleep(d.tuning.wing_meters_retry).await;
+    }
+}
+
+/// Asks for the meters and reads them until they stop or the desk closes the connection.
+async fn wing_meters_session(d: &Driver, meters: &Meters) -> Result<(), ()> {
+    let peer = resolve_v4(&d.cfg.host, d.tuning.wing_meters_port).await.map_err(|_| ())?;
+    let sock = d.net.udp(TRAFFIC, &hears(peer)).map_err(|_| ())?;
+    let port = sock.local_addr().map_err(|_| ())?.port();
+    let stream = d.net.connect_tcp(TRAFFIC, &d.cfg.host, peer.port(), d.tuning.connect_timeout).await.map_err(|_| ())?;
+    keep_alive(&stream);
+    let (mut rd, mut wr) = tokio::io::split(stream);
+    wr.write_all(&meters.subscribe(port)).await.map_err(|_| ())?;
+    // A report is under 1 KB. What the desk says over TCP (every change, to everyone connected) is only read out of the way.
+    let (mut packet, mut said) = (vec![0u8; 2048], vec![0u8; 4096]);
+    let mut beat = Instant::now() + d.tuning.wing_meters_renew;
+    let mut heard = false;
+    loop {
+        tokio::select! {
+            got = sock.recv_from(&mut packet) => {
+                // Windows reports an earlier packet's fate here; a socket that hears nothing more ends at the beat below.
+                let Ok((n, from)) = got else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                let Some(levels) = packet.get(..n).filter(|_| from.ip() == peer.ip()).and_then(|p| meters.read(p)) else { continue };
+                heard = true;
+                d.mirror.set_meters(levels.map(|(key, db)| (key, Some(db))));
+                d.mirror.meters_read();
+            }
+            n = rd.read(&mut said) => {
+                if n.map_err(|_| ())? == 0 {
+                    return Err(());
+                }
+            }
+            () = sleep_to(Some(beat)) => {
+                if !std::mem::take(&mut heard) {
+                    return Err(());
+                }
+                wr.write_all(&wing_meters::renew()).await.map_err(|_| ())?;
+                beat = Instant::now() + d.tuning.wing_meters_renew;
+            }
+        }
     }
 }
 

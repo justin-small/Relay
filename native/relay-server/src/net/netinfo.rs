@@ -56,6 +56,28 @@ pub fn recent() -> Arc<[Port]> {
     read_now()
 }
 
+/// The address Relay holds for itself while it is in charge (`spare/address.rs`).
+static SHARED: Mutex<Option<Ipv4Addr>> = Mutex::new(None);
+
+/// Say which address is the shared one, so that links, codes and modules use it before the computer's own.
+pub fn set_shared(ip: Option<Ipv4Addr>) {
+    *SHARED.lock().unwrap_or_else(PoisonError::into_inner) = ip;
+}
+
+/// Put the shared address first on its port, with the network of the port's own address: the system has it with a mask of one
+/// address, which would read as a network of its own.
+pub fn shared_first(ports: &mut [Port], ip: Ipv4Addr) {
+    let read = |a: &str| a.split_once('/').and_then(|(ip, p)| Some((ip.parse::<Ipv4Addr>().ok()?, p.parse::<u32>().ok()?)));
+    for p in ports {
+        let Some(at) = p.ipv4.iter().position(|a| read(a).is_some_and(|(a, _)| a == ip)) else { continue };
+        let held = p.ipv4.remove(at);
+        let on = p.ipv4.iter().filter_map(|a| read(a)).find(|(own, prefix)| {
+            (1..32).contains(prefix) && u32::from(*own) >> (32 - prefix) == u32::from(ip) >> (32 - prefix)
+        });
+        p.ipv4.insert(0, on.map_or(held, |(_, prefix)| format!("{ip}/{prefix}")));
+    }
+}
+
 /// One network port as the machine shows it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Port {
@@ -208,7 +230,12 @@ pub fn interfaces() -> Vec<Port> {
             }
         })
         .collect();
-    with_ids(ports).into_iter().filter(|p| !hidden(p)).collect()
+    let mut ports: Vec<Port> = with_ids(ports).into_iter().filter(|p| !hidden(p)).collect();
+    let shared = *SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(ip) = shared {
+        shared_first(&mut ports, ip);
+    }
+    ports
 }
 
 /// LAN addresses, the default route's first, then the operator's extras (`RELAY_ADMIN_IPS`). Empty with no network.

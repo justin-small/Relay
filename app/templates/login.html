@@ -2,7 +2,14 @@
 <html lang="en"><head>
 <title>{% if mode == 'setup' %}Set up Relay{% else %}Operator sign in{% endif %}</title>{% include "_auth_head.html" %}
 </head><body>
-{% if mode == 'setup' %}
+{% if mode == 'setup' and joined %}
+<form method="get" action="/admin">
+  <img class="mark" src="/static/brand/relay-mark.svg" width="52" height="52" alt="Relay" translate="no">
+  <h1>This is the spare</h1>
+  <p class="sub" role="status">{{ notice }}</p>
+  <button class="primary" type="submit">Open the main Relay's sign-in page</button>
+</form>
+{% elif mode == 'setup' %}
 <form method="post" action="/admin/setup">
   <img class="mark" src="/static/brand/relay-mark.svg" width="52" height="52" alt="Relay" translate="no">
   <h1>Set up Relay</h1>
@@ -42,6 +49,24 @@
   <input id="folder" type="text" name="folder" autocomplete="off" spellcheck="false" required>
   <label><input type="checkbox" name="replace"> Replace the settings already on this computer <span class="opt">(a copy is kept as <code>config.json.before-import</code>)</span></label>
   <button class="primary" type="submit">Import from a previous Relay</button>
+</form>
+{% endif %}
+{% if not remote %}
+<form method="post" action="/admin/spare">
+  <h1>Is this the spare computer?</h1>
+  <p class="sub">A spare copies your main Relay and takes over by itself if that one stops. On the main Relay, open System &gt; Spare server and make a pairing code.</p>
+  {% if token_set %}
+  <label for="spare_token">Admin token</label>
+  <input id="spare_token" type="password" name="token" autocomplete="off" required>
+  {% elif code_set %}
+  <label for="spare_token">Setup code</label>
+  <input id="spare_token" type="text" name="token" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+  {% endif %}
+  <label for="main">Address of the main Relay</label>
+  <input id="main" type="text" name="main" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="300" required>
+  <label for="pairing">Pairing code</label>
+  <input id="pairing" type="text" name="pairing" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" required>
+  <button class="primary" type="submit">Make this computer the spare</button>
 </form>
 {% endif %}
 {% elif mode == 'pin' %}

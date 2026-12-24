@@ -101,6 +101,35 @@ pub fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
+/// The SHA-256 of a certificate's public key as 64 lowercase hex digits ([`Panel::key_pin`]).
+pub fn key_pin_of(der: &[u8]) -> Option<String> {
+    let (_, cert) = X509Certificate::from_der(der).ok()?;
+    Some(fingerprint(cert.public_key().raw).replace(':', "").to_ascii_lowercase())
+}
+
+/// The key pin of the panel certificate saved in `dir`, and a TLS server that presents it. HTTP/1.1 only.
+pub fn on_disk(dir: &Path) -> Option<(String, Arc<rustls::ServerConfig>)> {
+    let pair = read_pair(dir)?;
+    let key = certified(&pair.der, &pair.key_pem).ok()?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Resolver(RwLock::new(key))));
+    Some((key_pin_of(&pair.der)?, Arc::new(cfg)))
+}
+
+/// Put another computer's panel key and certificate in `dir`: both computers of a pair are trusted by the same key.
+pub fn adopt(dir: &Path, key_pem: &str, cert_pem: &str) -> Result<(), String> {
+    KeyPair::from_pem(key_pem).map_err(|e| format!("key: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("certificate folder: {e}"))?;
+    relay_config::private::restrict(dir);
+    write_private(&dir.join("admin.key"), key_pem.as_bytes()).map_err(|e| format!("key file: {e}"))?;
+    std::fs::write(dir.join("admin.crt"), cert_pem).map_err(|e| format!("certificate file: {e}"))?;
+    read_pair(dir).map(drop).ok_or_else(|| "the certificate does not fit its key".to_owned())
+}
+
 /// The fingerprint of the panel certificate saved in `dir`, if there is one.
 pub fn disk_fingerprint(dir: &Path) -> Option<String> {
     read_pair(dir).map(|pair| fingerprint(&pair.der))

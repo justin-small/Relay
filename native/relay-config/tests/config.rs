@@ -98,6 +98,24 @@ fn seals_and_opens_its_own_and_makes_the_key_file_private() {
     assert_eq!(again.unseal(&sealed, "config:vercel_api_key").as_deref(), Some("a secret"));
 }
 
+/// A spare Relay (#1136) opens what the main one sealed, and still what it sealed itself.
+#[test]
+fn a_key_taken_over_from_another_relay_opens_its_values() {
+    let (main, spare) = (Dir::new("main"), Dir::new("spare"));
+    let (from, to) = (SecretBox::with_store(main.path(), Store::File), SecretBox::with_store(spare.path(), Store::File));
+    let (theirs, own) = (from.seal("theirs", "x").unwrap(), to.seal("own", "x").unwrap());
+    assert_eq!(to.unseal(&theirs, "x"), None);
+    to.adopt(&from.export().unwrap()).unwrap();
+    assert_eq!(to.unseal(&theirs, "x").as_deref(), Some("theirs"));
+    assert_eq!(to.unseal(&own, "x").as_deref(), Some("own"), "until it restarts");
+    let again = SecretBox::with_store(spare.path(), Store::File);
+    assert_eq!(again.unseal(&theirs, "x").as_deref(), Some("theirs"), "it is on the disk");
+    assert_eq!(from.unseal(&again.seal("back", "x").unwrap(), "x").as_deref(), Some("back"));
+    for bad in ["", "not a key", "c2hvcnQ"] {
+        assert!(to.adopt(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn what_it_cannot_open_reads_as_not_set() {
     let dir = Dir::new("lost");
