@@ -16,6 +16,7 @@ use std::{
 };
 
 use relay_server::launch::{self, Launch, Running};
+use relay_server::spare::rules::Leaving;
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing_subscriber::EnvFilter;
@@ -338,9 +339,9 @@ impl Answers {
 
 fn look(running: &Running, pins: &Pins) -> Info {
     let info = Info {
-        viewer_port: running.app.viewer_port(),
-        admin_port: running.app.admin_port(),
-        fingerprint: running.app.fingerprint(),
+        viewer_port: running.viewer_port(),
+        admin_port: running.admin_port(),
+        fingerprint: running.fingerprint(),
         ips: relay_server::netinfo::lan_ips(&relay_server::netinfo::interfaces()),
     };
     (*pins.fingerprint.write().unwrap_or_else(PoisonError::into_inner)).clone_from(&info.fingerprint);
@@ -373,7 +374,7 @@ async fn run_once(
             Cmd::Quit(ack) => Outcome::Quit(ack),
         },
     };
-    for line in running.app.banner() {
+    for line in running.banner() {
         logs().push(&line);
     }
     let http = reqwest::Client::builder().timeout(Duration::from_secs(3)).no_proxy().build().unwrap_or_default();
@@ -390,12 +391,13 @@ async fn run_once(
                 }
                 let info = look(&running, pins);
                 // Listening is not enough: the health endpoint confirms the server answers.
-                let answer = health(&http, info.viewer_port).await;
+                // A spare that stands by has no server of its own to ask: its ports lead to the other computer.
+                let answer = if running.is_standby() { Some(false) } else { health(&http, info.viewer_port).await };
                 let last = state.borrow().status;
                 let Some(status) = answers.see(answer, last) else {
                     break Outcome::Failed { why: "Relay stopped answering.".into(), was_running: true };
                 };
-                let down = running.app.captions_dropped();
+                let down = running.captions_dropped();
                 let dropped = down && was_down;
                 was_down = down;
                 let changed = { let now = state.borrow(); now.status != status || now.info.as_ref() != Some(&info) || now.dropped != dropped };
@@ -403,13 +405,16 @@ async fn run_once(
                     state.send_replace(Snapshot { status, info: Some(info), message: String::new(), log_tail: String::new(), dropped });
                 }
             }
+            // This computer became the active one of two, or stopped being it: the next start is the other kind.
+            () = running.role_changed() => break Outcome::Restart,
             Some(cmd) = cmds.recv() => break match cmd {
                 Cmd::Restart => Outcome::Restart,
                 Cmd::Quit(ack) => Outcome::Quit(ack),
             },
         }
     };
-    let _ = tokio::time::timeout(STOP_TIMEOUT, server.spawn(running.stop())).await;
+    let leaving = if matches!(ended, Outcome::Quit(_)) { Leaving::Gone } else { Leaving::BackSoon };
+    let _ = tokio::time::timeout(STOP_TIMEOUT, server.spawn(running.stop(leaving))).await;
     ended
 }
 

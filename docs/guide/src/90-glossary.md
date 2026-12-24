@@ -256,6 +256,14 @@
 : An OpenAI email sent when spending reaches an amount. It does not stop
   anything.
 
+**Spare server**
+: A second computer with Relay that copies the main one and takes over by
+  itself when it stops. See [A spare server](#spare-server).
+
+**Shared address**
+: An IP address that belongs to Relay, not to one computer. The computer in
+  charge, main or spare, answers at it.
+
 **Stream Deck**
 : A small panel of buttons with screens on them, made by Elgato, often used
   with Companion.

@@ -13,7 +13,7 @@ const PAGES: &[&str] = &[
     // core
     "account", "aimodels", "alerts", "appearance", "audio", "audiobus", "audit", "blocklist", "boards", "connections",
     "credentials", "health", "helpers", "modules", "network", "overlay", "panels", "recordings", "schedules",
-    "screens", "security", "targets", "urls", "users",
+    "screens", "security", "spare", "targets", "urls", "users",
     // modules
     "alertevents", "audio_mixers", "blackmagic", "crew", "dante", "intercom", "intercom-phones", "intercom-remote",
     "lighting", "ndi", "obs", "opensoundmeter", "parentpaging", "planningcenter", "ppcontrol", "pplive", "ppsongs",

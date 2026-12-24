@@ -40,7 +40,7 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 /// Dial Relay's helper socket, giving up after `CONNECT_TIMEOUT`.
 async fn dial(config: &Config) -> Result<Socket, String> {
     let request = endpoint(&config.relay_url).into_client_request().map_err(|_| "That is not a Relay address.".to_string())?;
-    let connector = crate::tls::pinned_connector(&config.tls_pin).map_err(|_| "The pinned certificate could not be set up.".to_string())?;
+    let connector = crate::tls::pinned_connector(&config.tls_pin, &config.tls_key).map_err(|_| "The pinned certificate could not be set up.".to_string())?;
     let connecting = tokio_tungstenite::connect_async_tls_with_config(request, Some(ws_config()), false, connector);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok((ws, _))) => Ok(ws),
@@ -71,6 +71,8 @@ fn endpoint(relay_url: &str) -> String {
 
 /// Trade a pairing code for a token and keep it in `config`. Returns the saved config.
 pub async fn pair(mut config: Config, code: &str) -> Result<Config, String> {
+    // It belonged to whichever Relay this computer was paired with before.
+    config.tls_key.clear();
     let mut ws = dial(&config).await?;
     let name = if config.name.is_empty() { default_name() } else { config.name.clone() };
     let hello = FromHelper::Pair { code: code.trim().to_string(), name: name.clone(), os: os_name(), version: VERSION.to_string() };
@@ -130,6 +132,11 @@ pub async fn session(config: &Config, registry: &Registry) -> Result<bool, Strin
 }
 
 pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive) -> Result<bool, String> {
+    session_at(config, registry, keep, None).await
+}
+
+/// A [`session_with`] that keeps the key Relay tells it in the settings file.
+async fn session_at(config: &Config, registry: &Registry, keep: Keepalive, settings: Option<&Path>) -> Result<bool, String> {
     let ws = dial(config).await?;
     let (mut sink, stream) = ws.split();
     let hello = FromHelper::Hello {
@@ -143,11 +150,35 @@ pub async fn session_with(config: &Config, registry: &Registry, keep: Keepalive)
     let mut first = serde_json::to_value(&hello).map_err(|e| e.to_string())?;
     first["token"] = serde_json::Value::String(config.token.clone());
     send(&mut sink, Message::text(first.to_string())).await?;
-    Ok(converse(sink, stream, registry, keep).await)
+    Ok(converse_with(sink, stream, registry, keep, |key| learn(config, settings, key)).await)
+}
+
+/// Remember the key behind the certificate this connection has just checked. The file changes, so `serve` connects again with it.
+fn learn(config: &Config, settings: Option<&Path>, key: &str) {
+    let Some(path) = settings.filter(|_| !config.tls_pin.is_empty() && config.tls_key.is_empty()) else { return };
+    let Ok(key) = crate::tls::clean_pin(key) else { return };
+    // Read again, so that nothing changed meanwhile is written over.
+    let Ok(mut now) = Config::load(path) else { return };
+    if now.tls_pin == config.tls_pin && now.token == config.token {
+        now.tls_key = key;
+        if let Err(e) = now.save(path) {
+            log(&e);
+        }
+    }
 }
 
 /// The connection after the `hello`: answer calls and ping until either half ends. True means Relay refused us.
-pub async fn converse<Si, St>(mut sink: Si, mut stream: St, registry: &Registry, keep: Keepalive) -> bool
+pub async fn converse<Si, St>(sink: Si, stream: St, registry: &Registry, keep: Keepalive) -> bool
+where
+    Si: futures_util::Sink<Message> + Unpin + Send + 'static,
+    Si::Error: std::fmt::Display,
+    St: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    converse_with(sink, stream, registry, keep, |_| {}).await
+}
+
+/// `welcomed` gets the key Relay's welcome carries.
+async fn converse_with<Si, St>(mut sink: Si, mut stream: St, registry: &Registry, keep: Keepalive, welcomed: impl Fn(&str)) -> bool
 where
     Si: futures_util::Sink<Message> + Unpin + Send + 'static,
     Si::Error: std::fmt::Display,
@@ -216,7 +247,10 @@ where
                 refused = true;
                 break;
             }
-            Ok(ToHelper::Welcome { .. }) => log("Connected to Relay."),
+            Ok(ToHelper::Welcome { key_pin, .. }) => {
+                log("Connected to Relay.");
+                welcomed(&key_pin);
+            }
             Ok(ToHelper::Paired { .. }) | Err(_) => {}
         }
     }
@@ -237,11 +271,15 @@ pub fn pauses(pause: Duration, up: Duration) -> (Duration, Duration) {
 /// Stay connected until Relay refuses this helper: reconnect after 1 s, doubling to at most 30 s, and start over only
 /// after a connection that stayed up, so one Relay closes at once is not retried every second.
 pub async fn run(config: Config, registry: Registry) -> Result<(), String> {
+    run_at(config, registry, None).await
+}
+
+async fn run_at(config: Config, registry: Registry, settings: Option<&Path>) -> Result<(), String> {
     let mut pause = Duration::from_secs(1);
     let mut said = String::new();
     loop {
         let began = Instant::now();
-        let why = match session(&config, &registry).await {
+        let why = match session_at(&config, &registry, Keepalive::default(), settings).await {
             Ok(true) => return Err("Relay refused this helper. Pair it again from Relay's admin page.".to_string()),
             Ok(false) => "Lost the connection to Relay.".to_string(),
             Err(e) => e,
@@ -284,7 +322,7 @@ pub async fn serve(path: &Path, waiting: bool, every: Duration, registry: impl F
             continue;
         }
         tokio::select! {
-            ended = run(config.clone(), registry(&config)) => {
+            ended = run_at(config.clone(), registry(&config), Some(path)) => {
                 let Err(why) = ended else { return ended };
                 if !waiting {
                     return Err(why);

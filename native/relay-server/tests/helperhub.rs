@@ -60,7 +60,7 @@ async fn cookie(auth: &Auth, role: &str) -> String {
 
 /// One request over TLS, pinned the way the helper pins.
 async fn https(port: u16, pin: &str, method: &str, path: &str, cookie: &str, body: &str) -> (u16, Value) {
-    let Ok(Some(tokio_tungstenite::Connector::Rustls(config))) = relay_helper::tls::pinned_connector(pin) else { panic!("no connector") };
+    let Ok(Some(tokio_tungstenite::Connector::Rustls(config))) = relay_helper::tls::pinned_connector(pin, "") else { panic!("no connector") };
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut tls = TlsConnector::from(config).connect("localhost".try_into().unwrap(), tcp).await.unwrap();
     let cookie = if cookie.is_empty() { String::new() } else { format!("Cookie: {cookie}\r\n") };
@@ -234,6 +234,24 @@ async fn connect(r: &Rig, id: &str, token: &str) -> Socket {
     let mut ws = dial(&r.url, Some(hello(id, token))).await;
     assert_eq!(next(&mut ws).await.unwrap(), json!({"type": "welcome", "relay_version": "1.2.3"}));
     ws
+}
+
+/// Over TLS the helper is told Relay's key, so that it goes on trusting the next certificate and a spare's (#1136).
+#[tokio::test]
+async fn the_welcome_names_the_panels_key_when_there_is_one() {
+    let dir = Dir::new("keypin");
+    let config = dir.0.join("config.json");
+    std::fs::write(&config, "{}").unwrap();
+    let auth = Auth::open(&dir.0.join("relay.db"), Cost::fast()).await.unwrap();
+    let acc = Accounts::new(auth, Pages::new(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app")), config.clone());
+    let hub = Arc::new(Hub::new(Arc::new(relay_config::Settings::new(&config)), "1.2.3").with_key_pin("ab".repeat(32)));
+    let router = helperhub::routes(helperhub::Routes { hub: Arc::clone(&hub), acc, fingerprint: Arc::default(), serving: Arc::default(), shutdown: Shutdown::new() });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws/helper", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let (id, token) = pair(&hub);
+    let mut ws = dial(&url, Some(hello(&id, &token))).await;
+    assert_eq!(next(&mut ws).await.unwrap(), json!({"type": "welcome", "relay_version": "1.2.3", "key_pin": "ab".repeat(32)}));
 }
 
 fn call(hub: &Arc<Hub>) -> tokio::task::JoinHandle<Result<Value, relay_core::caps::HelperError>> {

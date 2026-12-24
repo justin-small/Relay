@@ -20,12 +20,23 @@ const NOT_LOADED: &str =
 const NOT_SWITCHED: &str =
     "Relay could not switch on the modules the old settings use. Turn them on in Modules.";
 
+const JOINED: &str = "This computer is now the spare. It copies everything from the main Relay and takes over by itself if that one stops. In a moment this address shows the main Relay's sign-in page.";
+
+enum Barred {
+    /// It has to be done at the machine.
+    Elsewhere,
+    /// The sentence, and what was wrong.
+    Wrong(&'static str, &'static str),
+}
+
 /// What first run needs beyond the accounts.
 pub struct FirstRun {
     /// The folder holding `static/` and `templates/`; the packaged blocklist.txt is beside it.
     pub app_dir: PathBuf,
     /// Modules an import sets up are switched on and started. `None` in a test with no modules.
     pub registry: Option<Arc<Registry>>,
+    /// Lets a new install become the spare of another Relay.
+    pub spare: Option<Arc<crate::spare::Spare>>,
 }
 
 type FirstState = State<(Arc<Accounts>, Arc<FirstRun>)>;
@@ -43,6 +54,8 @@ pub(super) struct Shown<'a> {
     pub username: &'a str,
     pub name: &'a str,
     pub church: &'a str,
+    /// It has just become a spare: only the notice is shown.
+    pub joined: bool,
 }
 
 impl Accounts {
@@ -67,7 +80,7 @@ impl Accounts {
         Accounts::render(
             self,
             "login.html",
-            json!({"mode": "setup", "error": shown.error, "notice": shown.notice, "username": shown.username, "name": shown.name, "church": shown.church,
+            json!({"mode": "setup", "error": shown.error, "notice": shown.notice, "username": shown.username, "name": shown.name, "church": shown.church, "joined": shown.joined,
                    "token_set": token_set, "code_set": code_set, "remote": !token_set && !code_set && !local(who)}),
             status,
         )
@@ -92,6 +105,58 @@ impl Accounts {
         }
     }
 
+    /// Why this request may not set Relay up: it needs the admin token or the setup code where there is one, and otherwise has to
+    /// come from the machine itself.
+    fn barred(&self, who: &Who, token: &str) -> Option<Barred> {
+        let real = self.admin_token();
+        if !real.is_empty() {
+            (!bool::from(token.as_bytes().ct_eq(real.as_bytes()))).then_some(Barred::Wrong(BAD_TOKEN, "admin token"))
+        } else if self.setup_code() && !setupcode::active(self.state_dir()).is_empty() {
+            // A headless install: the code printed by the installer stands in for being at the machine.
+            (!setupcode::matches(self.state_dir(), token)).then_some(Barred::Wrong(BAD_CODE, "setup code"))
+        } else {
+            (!local(who)).then_some(Barred::Elsewhere)
+        }
+    }
+
+    async fn setup_refused(&self, who: &Who, what: &str) {
+        self.auth.record("setup.failed", &format!("First-run setup refused: wrong {what}"), Record { ip: &who.ip, ..Default::default() }).await;
+        self.fail(&who.ip, None).await;
+    }
+
+    /// Make this new install the spare of the Relay whose page shows the code (#1136).
+    async fn admin_spare(State((acc, first)): FirstState, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
+        let who = Who::of(req.headers(), conn.map(|c| c.0));
+        let body = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
+        let f = form(&body);
+        let refused = |error: &str, status: u16| acc.setup_page(&who, Shown { error, ..Default::default() }, status);
+        if let Some(left) = acc.locked_for(&who.ip, None, "/admin/spare") {
+            return refused(&lockout::sentence(left), 429);
+        }
+        let _guard = acc.first_run_lock.lock().await;
+        match acc.any_users().await {
+            Ok(false) => {}
+            Ok(true) => return Accounts::login_page(&acc, &who, ALREADY_SET_UP, 403, "", false, None).await,
+            Err(e) => return failure(e),
+        }
+        match acc.barred(&who, f.get("token").map_or("", String::as_str).trim()) {
+            None => {}
+            Some(Barred::Elsewhere) => return refused(LOCAL_ONLY, 403),
+            Some(Barred::Wrong(sentence, what)) => {
+                acc.setup_refused(&who, what).await;
+                return refused(sentence, 401);
+            }
+        }
+        let Some(spare) = &first.spare else { return detail(404, "Not found") };
+        match spare.join(&field(&f, "main", 300), &field(&f, "pairing", 60)).await {
+            Ok(()) => {
+                setupcode::clear(acc.state_dir());
+                acc.setup_page(&who, Shown { notice: JOINED, joined: true, ..Default::default() }, 200)
+            }
+            Err(why) => refused(&why, 400),
+        }
+    }
+
     async fn admin_setup(State((acc, _)): FirstState, conn: Option<axum::Extension<Conn>>, req: Request) -> Response {
         let who = Who::of(req.headers(), conn.map(|c| c.0));
         let body = axum::body::to_bytes(req.into_body(), 1 << 16).await.unwrap_or_default();
@@ -112,21 +177,14 @@ impl Accounts {
         }
         let token = f.get("token").map_or("", String::as_str).trim();
         let real = acc.admin_token();
-        let wrong = if !real.is_empty() {
-            (!bool::from(token.as_bytes().ct_eq(real.as_bytes()))).then_some((BAD_TOKEN, "admin token"))
-        } else if acc.setup_code() && !setupcode::active(acc.state_dir()).is_empty() {
-            // A headless install: the code printed by the installer stands in for being at the machine.
-            (!setupcode::matches(acc.state_dir(), token)).then_some((BAD_CODE, "setup code"))
-        } else if !local(&who) {
-            return acc.setup_page(&who, Shown { error: LOCAL_ONLY, ..Default::default() }, 403);
-        } else {
-            None
-        };
-        if let Some((sentence, what)) = wrong {
-            drop(guard);
-            acc.auth.record("setup.failed", &format!("First-run setup refused: wrong {what}"), Record { ip: &who.ip, ..Default::default() }).await;
-            acc.fail(&who.ip, None).await;
-            return acc.setup_page(&who, again(sentence), 401);
+        match acc.barred(&who, token) {
+            None => {}
+            Some(Barred::Elsewhere) => return acc.setup_page(&who, Shown { error: LOCAL_ONLY, ..Default::default() }, 403),
+            Some(Barred::Wrong(sentence, what)) => {
+                drop(guard);
+                acc.setup_refused(&who, what).await;
+                return acc.setup_page(&who, again(sentence), 401);
+            }
         }
         let password = f.get("password").map_or("", String::as_str);
         if password != f.get("confirm").map_or("", String::as_str) {
@@ -319,7 +377,7 @@ impl Accounts {
     }
 }
 
-/// `POST /admin/setup` and `POST /admin/import`.
+/// `POST /admin/setup`, `POST /admin/import` and `POST /admin/spare`.
 pub fn routes(acc: Shared, first: Arc<FirstRun>) -> Router {
-    Router::new().route("/admin/setup", post(Accounts::admin_setup)).route("/admin/import", post(Accounts::admin_import)).with_state((acc, first))
+    Router::new().route("/admin/setup", post(Accounts::admin_setup)).route("/admin/spare", post(Accounts::admin_spare)).route("/admin/import", post(Accounts::admin_import)).with_state((acc, first))
 }

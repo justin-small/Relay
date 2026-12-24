@@ -18,6 +18,7 @@ use crate::listen::{DEFAULT_ADMIN_PORT, DEFAULT_VIEWER_PORT};
 use crate::netinfo;
 use crate::netroute::{self, Policy};
 use crate::serve::{GroupInfo, Net, Server, Spec};
+use crate::spare::{active::Seen, Spare};
 use crate::tls::{self, Names, Panel};
 
 /// How often the machine's network is read again (Python's `netinfo.POLL_SECONDS`).
@@ -50,9 +51,18 @@ pub struct Settings {
 
 impl Settings {
     pub fn read(cfg: &Config) -> Self {
-        let text = |key: &str, default: &str| cfg.get(key).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| default.to_owned());
+        Self::from_get(|key| cfg.get(key))
+    }
+
+    /// The same from a whole config.json.
+    pub fn from_value(cfg: &Value) -> Self {
+        Self::from_get(|key| cfg.get(key).cloned())
+    }
+
+    fn from_get(get: impl Fn(&str) -> Option<Value>) -> Self {
+        let text = |key: &str, default: &str| get(key).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| default.to_owned());
         let number = |key: &str, default: u16| {
-            cfg.get(key)
+            get(key)
                 .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
                 .and_then(|n| u16::try_from(n).ok())
                 .unwrap_or(default)
@@ -105,6 +115,8 @@ pub struct App {
     captions: Option<Arc<relay_captions::engine::Captions>>,
     campus: Option<Arc<crate::campus::Campus>>,
     host: Host,
+    /// This computer's part in a pair of two (#1136).
+    spare: Option<Arc<Spare>>,
 }
 
 /// `relay.db`: `RELAY_DATABASE` when set, else beside config.json (`app/db.py` `path`).
@@ -166,15 +178,24 @@ fn crew_addresses(net: &Net) -> Vec<String> {
 
 /// The names a request's `Host` may carry: this machine's addresses and names (the ones on the panel certificate).
 /// Plus the `.local` name Relay announces itself under, which a phone that found it by Bonjour may use.
-fn allowed_hosts(settings: &Settings, net: &Net, install_name: &str, registry: &Registry) -> Vec<String> {
-    let names = names_for(settings, net);
+fn allowed_hosts(settings: &Settings, net: &Net, install_name: &str, registry: &Registry, spare: Option<&Spare>) -> Vec<String> {
+    let names = names_for(settings, net, spare);
     let announced = format!("{}.local", announce::host_label(install_name));
     // A module that is on may add the name its own traffic arrives under (the remote-access tunnel's public host name).
     names.dns.into_iter().chain(names.ips).chain(std::iter::once(announced)).chain(registry.hosts()).collect()
 }
 
-fn names_for(settings: &Settings, net: &Net) -> Names {
-    tls::names(&settings.admin_fqdn, &netinfo::lan_ips(&net.ports), &crew_addresses(net))
+/// The certificate's names. With a spare they are both computers', so the one certificate goes on being right after a takeover.
+fn names_for(settings: &Settings, net: &Net, spare: Option<&Spare>) -> Names {
+    let other = spare.map_or_default(Spare::names);
+    let addresses: Vec<String> = crew_addresses(net).into_iter().chain(other.ips).collect();
+    let mut names = tls::names(&settings.admin_fqdn, &netinfo::lan_ips(&net.ports), &addresses);
+    for name in other.dns {
+        if !names.dns.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
+            names.dns.push(name);
+        }
+    }
+    names
 }
 
 /// The discovery network's addresses: the "discovery" class's port when it is routed, else the LAN addresses.
@@ -183,6 +204,9 @@ fn discovery_ips(net: &Net) -> Vec<String> {
     let resolved = netroute::resolve("discovery", label, Policy::Fallback, &net.network, &net.ports);
     netroute::link_addresses(&resolved, &net.ports)
 }
+
+/// How often captions are tried again after a takeover, a tick apart.
+const RESUME_TRIES: u32 = 6;
 
 /// How long a refused connection is shown on the admin page.
 const REFUSALS_SHOWN: u64 = 600;
@@ -197,12 +221,14 @@ impl App {
         let net = Net::read(&cfg);
         let (install_name, install_id) = announce::identity(&opts.settings, &opts.install_name);
 
-        let panel = Panel::start(&tls::cert_dir(), &settings.admin_fqdn, &names_for(&settings, &net))?;
+        // Offered by `launch`; a server a test starts by itself has none.
+        let spare = host.using::<Spare>(crate::spare::SPARE);
+        let panel = Panel::start(&tls::cert_dir(), &settings.admin_fqdn, &names_for(&settings, &net, spare.as_deref()))?;
         let fingerprint: crate::helperhub::Fingerprint = Arc::new(std::sync::RwLock::new(panel.fingerprint().to_owned()));
         // The public key's pin, which a signed-in phone is told: it stays through renewals.
         let key_pin = panel.key_pin();
         let hard = Hardening::new(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
-        hard.hosts.set(allowed_hosts(&settings, &net, &install_name, &registry));
+        hard.hosts.set(allowed_hosts(&settings, &net, &install_name, &registry, spare.as_deref()));
         // The operator port and its certificate, for a panel that talks to a module over HTTPS (#313).
         let (served, port) = (Arc::clone(&fingerprint), Arc::clone(&panel_port));
         host.provide("core", relay_core::caps::PANEL_CERT, Arc::new(relay_core::caps::PanelCert {
@@ -252,7 +278,12 @@ impl App {
                 let held = crate::dbbackup::hold(&database_path());
                 tokio::spawn(crate::dbbackup::run(accounts.auth.clone(), Arc::clone(&settings_store), backups, held, shutdown.clone()));
                 accounts.announce_first_run().await;
-                let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)) });
+                let first = Arc::new(crate::accounts::FirstRun { app_dir: opts.app_dir.clone(), registry: Some(Arc::clone(&registry)), spare: spare.clone() });
+                if let Some(spare) = &spare {
+                    let shown = Arc::clone(spare);
+                    host.provide("core", "ready.core.spare", Arc::new(relay_core::caps::Readiness { label: "Spare server", check: Box::new(move || shown.readiness()) }));
+                    routes = routes.merge(crate::spare::routes::routes(crate::spare::routes::Routes { acc: Arc::clone(&accounts), spare: Arc::clone(spare), serving: Arc::clone(&serving) }));
+                }
                 routes = routes.merge(crate::accounts::first_run_routes(Arc::clone(&accounts), first));
                 host.set_authorizer(Arc::new(crate::modulehost::AccountsAuthorizer(Arc::clone(&accounts))));
                 // The incident timeline (#1147): offered before anything that reports to it, and fed the operator actions of the audit log.
@@ -466,7 +497,7 @@ impl App {
                 }
                 // The helpers' sockets, the Modules, Connections and Network pages.
                 {
-                    let hub = Arc::new(crate::helperhub::Hub::new(Arc::clone(&settings_store), opts.version.clone()));
+                    let hub = Arc::new(crate::helperhub::Hub::new(Arc::clone(&settings_store), opts.version.clone()).with_key_pin(key_pin.clone()));
                     host.provide("core", relay_core::caps::HELPERS, Arc::new(relay_core::caps::HelpersCap(std::sync::Arc::clone(&hub) as _)));
                     routes = routes.merge(crate::helperhub::routes(crate::helperhub::Routes { hub, acc: Arc::clone(&accounts), fingerprint: Arc::clone(&fingerprint), serving: Arc::clone(&serving), shutdown: shutdown.clone() }));
                     routes = routes.merge(crate::modules_routes::routes(Arc::clone(&accounts), Arc::clone(&registry)));
@@ -651,6 +682,7 @@ impl App {
             captions: engine_here,
             campus: campus_here,
             host: host.clone(),
+            spare,
         });
         app.announce(&net, None);
         app.publish(&net);
@@ -667,6 +699,40 @@ impl App {
     /// Captions stopped without anyone asking (`Captions::dropped`); the desktop app tells the operator.
     pub fn captions_dropped(&self) -> bool {
         self.captions.as_ref().is_some_and(|c| c.dropped()) || self.campus.as_ref().is_some_and(|c| c.others().iter().any(|s| s.captions.dropped()))
+    }
+
+    /// What runs now, for the computer that would take over.
+    pub fn seen(&self) -> Seen {
+        let on = |running: bool, key: &str| running.then(|| key.to_owned());
+        let first = self.captions.iter().filter_map(|c| on(c.running(), ""));
+        let others = self.campus.iter().flat_map(|c| c.others()).filter_map(|s| on(s.captions.running(), &s.building));
+        Seen { captions: first.chain(others).collect(), listeners: self.server.groups().into_iter().map(|g| (g.spec.key, g.port)).collect() }
+    }
+
+    /// Start the captions that ran on the computer this one took over from. A sound card or the network may need a moment.
+    pub async fn resume_captions(&self, mut wanted: BTreeSet<String>) {
+        let Some(campus) = &self.campus else { return };
+        for _ in 0..RESUME_TRIES {
+            campus.sync().await;
+            for site in campus.all() {
+                let key = if site.first { "" } else { site.building.as_str() };
+                if !wanted.contains(key) {
+                    continue;
+                }
+                match site.captions.start().await {
+                    Ok(_) => {
+                        tracing::info!(building = %site.name, "captions go on here");
+                        wanted.remove(key);
+                    }
+                    Err(e) => tracing::warn!(building = %site.name, "captions did not start yet: {}", e.message),
+                }
+            }
+            if wanted.is_empty() {
+                return;
+            }
+            tokio::time::sleep(self.tick).await;
+        }
+        relay_core::timeline::add(&self.host, "spare", relay_core::timeline::Kind::Stream, relay_core::timeline::Level::Error, "Captions could not be started again after the takeover. Start them by hand.");
     }
 
     pub fn viewer_port(&self) -> u16 {
@@ -723,6 +789,7 @@ impl App {
         if let Some(problem) = self.store.problem() {
             out.push(problem.to_owned());
         }
+        out.extend(self.spare.iter().flat_map(|s| s.notices()));
         out
     }
 
@@ -822,9 +889,9 @@ impl App {
         if let Err(e) = self.registry.config().reload() {
             tracing::debug!("config.json could not be read again: {e}");
         }
-        self.hard.hosts.set(allowed_hosts(&self.settings, &net, &self.install_name, &self.registry));
+        self.hard.hosts.set(allowed_hosts(&self.settings, &net, &self.install_name, &self.registry, self.spare.as_deref()));
         self.hard.set_limits(Limits::read(&cfg.get("security").unwrap_or(Value::Null)));
-        let names = names_for(&self.settings, &net);
+        let names = names_for(&self.settings, &net, self.spare.as_deref());
         let idle = !self.service_on();
         if let Ok(mut panel) = self.panel.lock() {
             match panel.refresh(&names, idle) {

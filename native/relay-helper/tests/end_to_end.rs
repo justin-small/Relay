@@ -365,6 +365,7 @@ fn config_round_trips_and_is_private() {
         token: "t".into(),
         name: "n".into(),
         tls_pin: "AB".repeat(32),
+        tls_key: "CD".repeat(32),
         propresenter: ProPresenterConfig { api_host: "127.0.0.1".into(), api_port: 50402 },
         reaper: relay_helper::config::ReaperConfig { projects: "/records".into(), ..Default::default() },
         ableton: relay_helper::config::AbletonConfig { enabled: true, sets: "/sets".into(), program: String::new(), port: 39201 },
@@ -394,7 +395,10 @@ fn frames_have_stable_shapes() {
 
 /// A Relay with its own certificate: a TLS listener whose certificate the test makes, and that certificate's fingerprint.
 async fn tls_relay() -> (AsyncListener, String, String) {
-    let key = rcgen::generate_simple_self_signed(vec!["relay.test".to_string()]).unwrap();
+    tls_relay_with(rcgen::generate_simple_self_signed(vec!["relay.test".to_string()]).unwrap()).await
+}
+
+async fn tls_relay_with(key: rcgen::CertifiedKey<rcgen::KeyPair>) -> (AsyncListener, String, String) {
     let der = key.cert.der().to_vec();
     let fp = tls::fingerprint_of(&der);
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
@@ -449,6 +453,56 @@ async fn a_pinned_certificate_is_the_only_one_trusted() {
     // No pin: a self-signed certificate is not one the public roots vouch for.
     let none = Config { relay_url: url, ..Config::default() };
     assert!(client::pair(none, "x").await.is_err());
+}
+
+/// Relay tells its key; the helper keeps it, and then trusts another certificate with that key: the next one, or a spare's.
+#[tokio::test]
+async fn the_key_relay_tells_is_kept_and_trusted_behind_another_certificate() {
+    use rcgen::PublicKeyData;
+    let made = rcgen::generate_simple_self_signed(vec!["relay.test".to_string()]).unwrap();
+    let key = tls::fingerprint_of(&made.signing_key.subject_public_key_info()).to_lowercase();
+    let (listener, url, fp) = tls_relay_with(made).await;
+    let told = key.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = listener.accept().await else { return };
+            let told = told.clone();
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else { return };
+                let _ = next_text(&mut ws).await;
+                let welcome = ToHelper::Welcome { relay_version: "1".into(), key_pin: told };
+                let _ = ws.send(Message::text(serde_json::to_string(&welcome).unwrap())).await;
+                let _ = ws.close(None).await;
+            });
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("relay-helper-key-{}", uuid_like()));
+    let path = dir.join("helper.json");
+    let first = Config { relay_url: url.clone(), token: "t".into(), helper_id: "h".into(), tls_pin: fp, ..Config::default() };
+    first.save(&path).unwrap();
+    let at = path.clone();
+    let helper = tokio::spawn(async move { client::serve(&at, true, Duration::from_millis(50), |_| Registry::new()).await });
+    let kept = async {
+        loop {
+            let now = Config::load(&path).unwrap_or_default();
+            if !now.tls_key.is_empty() {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: between two looks at a file, whose writing nothing announces
+        }
+    };
+    let kept = tokio::time::timeout(Duration::from_secs(5), kept).await.expect("the key is kept");
+    helper.abort();
+    assert_eq!(kept, Config { tls_key: key.to_uppercase(), ..first });
+
+    // Another certificate than the pinned one: trusted by its key, and only by its key.
+    let other = Config { tls_pin: "00".repeat(32), ..kept };
+    assert_eq!(client::session(&other, &Registry::new()).await, Ok(false));
+    let stranger = Config { tls_key: "11".repeat(32), ..other.clone() };
+    assert!(client::session(&stranger, &Registry::new()).await.is_err());
+    let none = Config { tls_key: String::new(), ..other };
+    assert!(client::session(&none, &Registry::new()).await.is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
