@@ -58,6 +58,7 @@ relay-module-signalmap = { path = "../modules/signalmap" }
 relay-module-wireless_mics = { path = "../modules/wireless_mics" }
 relay-module-rf_monitor = { path = "../modules/rf_monitor" }
 relay-module-mcp = { path = "../modules/mcp" }
+relay-module-music = { path = "../modules/music" }
 relay-show = { path = "../relay-show" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "ws"] }

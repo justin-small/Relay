@@ -5362,6 +5362,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-module-music"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "relay-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "relay-module-ndi"
 version = "0.1.0"
 dependencies = [
@@ -5813,6 +5823,7 @@ dependencies = [
  "relay-module-intercom_remote",
  "relay-module-lighting",
  "relay-module-mcp",
+ "relay-module-music",
  "relay-module-ndi",
  "relay-module-network_discovery",
  "relay-module-obs",
