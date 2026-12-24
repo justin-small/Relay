@@ -177,7 +177,7 @@
       if (conn.connectionState === "connected") send({ type: "cf.connected" });
       if (conn.connectionState === "failed" && wantAudio) build();
     };
-    // One player per channel: a single element would play only the last channel pulled.
+    // One player per track (one per channel, or one in all for a phone that talks): a single element would play only the last track pulled.
     pc.ontrack = (e) => {
       const el = document.createElement("audio"); el.autoplay = true; el.playsInline = true;
       el.srcObject = new MediaStream([e.track]); $("aud").append(el); players.push(el);
