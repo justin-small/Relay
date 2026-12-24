@@ -1,0 +1,23 @@
+# Fuzz target for a WING's meter packets (cargo-fuzz, local only: needs nightly). It lives here because only the module may name itself.
+# Run from native/modules/audio_mixers: cargo +nightly fuzz run wing_meters. Its own workspace, so the stable build never sees libfuzzer.
+[package]
+name = "relay-module-audio_mixers-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+relay-module-audio_mixers = { path = ".." }
+
+[[bin]]
+name = "wing_meters"
+path = "fuzz_targets/wing_meters.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

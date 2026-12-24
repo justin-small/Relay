@@ -29,6 +29,7 @@ pub mod showfile;
 pub mod trace;
 pub mod walk;
 pub mod web;
+pub mod wing_meters;
 pub mod yamaha;
 
 use std::collections::BTreeMap;

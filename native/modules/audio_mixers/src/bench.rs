@@ -91,6 +91,10 @@ async fn check(driver: &Arc<Driver>, mirror: &Arc<Mirror>, options: &Options) ->
     let mut steps = vec![step("Connect", Outcome::Pass, "Connected on a connection of its own.")];
     until(ANSWER, || counts(mirror) != (0, 0, 0, 0)).await;
     tokio::time::sleep(SETTLE).await;
+    // A WING's meters are asked for on a second connection, once the first is up.
+    if model.meters {
+        until(ANSWER, || counts(mirror).3 > 0).await;
+    }
     let (names, mutes, levels, meters) = counts(mirror);
 
     steps.push(match (mirror.product().is_empty(), matches!(model.family, "yamaha" | "x32")) {
