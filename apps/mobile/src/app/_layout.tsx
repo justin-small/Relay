@@ -9,6 +9,7 @@ import { LockScreen, useLock } from "../screens/LockScreen";
 import { NoticeScreen } from "../screens/NoticeScreen";
 import { useCrewStore } from "../state/crewStore";
 import { watchTally } from "../state/tallyStore";
+import { startWatch } from "../state/watchLink";
 
 registerGlobals();
 
@@ -26,6 +27,7 @@ export default function RootLayout() {
   }, [awake, signedIn]);
   // Buzzes and shows "on air" whichever screen is in front.
   useEffect(() => (signedIn ? watchTally() : undefined), [signedIn]);
+  useEffect(() => startWatch(), []);
   const { locked, unlock } = useLock(lock && signedIn);
   if (!ready) return null;
   return (
