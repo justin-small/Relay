@@ -13,6 +13,13 @@ use crate::stream::{Diarizer, Failed, Turn};
 const LATENCY_MODEL: c_int = 0;
 /// More turns than this from one call means the library is not the one declared here.
 const MAX_SEGMENTS: usize = 4096;
+/// `void pk::set_num_threads(int)`, by its compiled name. The C API has no thread setting for a diarization model:
+/// `parakeet_capi_set_concurrency` refuses one, and the engine then runs its default of eight threads (#1216). v0.6.1 is built to
+/// export this everywhere; look for it again when the pinned version changes.
+#[cfg(target_env = "msvc")]
+const SET_THREADS: &[u8] = b"?set_num_threads@pk@@YAXH@Z";
+#[cfg(not(target_env = "msvc"))]
+const SET_THREADS: &[u8] = b"_ZN2pk15set_num_threadsEi";
 
 #[repr(C)]
 struct Segment {
@@ -23,7 +30,7 @@ struct Segment {
 
 type Load = unsafe extern "C" fn(*const c_char) -> *mut c_void;
 type Free = unsafe extern "C" fn(*mut c_void);
-type Concurrency = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
+type SetThreads = unsafe extern "C" fn(c_int);
 type Begin = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type Feed = unsafe extern "C" fn(*mut c_void, *const c_float, c_int, c_int, *mut *mut Segment, *mut c_int) -> c_int;
 type Time = unsafe extern "C" fn(*mut c_void) -> c_float;
@@ -53,7 +60,6 @@ impl Engine {
         let library = unsafe { Library::new(library) }.map_err(|_| Failed)?;
         let load: Load = symbol(&library, b"parakeet_capi_load")?;
         let free_context: Free = symbol(&library, b"parakeet_capi_free")?;
-        let concurrency: Concurrency = symbol(&library, b"parakeet_capi_set_concurrency")?;
         let begin: Begin = symbol(&library, b"parakeet_capi_diarize_stream_begin_latency")?;
         let feed: Feed = symbol(&library, b"parakeet_capi_diarize_stream_feed")?;
         let time: Time = symbol(&library, b"parakeet_capi_diarize_stream_time")?;
@@ -61,13 +67,16 @@ impl Engine {
         let free_segments: FreeSegments = symbol(&library, b"parakeet_capi_free_diar_segments")?;
         let path = CString::new(model.to_str().ok_or(Failed)?).map_err(|_| Failed)?;
         let threads = c_int::try_from(threads).map_err(|_| Failed)?;
+        // A library without it still names speakers, on more threads than its share.
+        if let Ok(set_threads) = symbol::<SetThreads>(&library, SET_THREADS) {
+            // SAFETY: it takes any number and stores it for the graphs this process computes later.
+            unsafe { set_threads(threads) };
+        }
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
         let context = unsafe { load(path.as_ptr()) };
         if context.is_null() {
             return Err(Failed);
         }
-        // SAFETY: `context` is the live context just loaded.
-        unsafe { concurrency(context, 1, threads) };
         // SAFETY: `context` is the live context just loaded.
         let stream = unsafe { begin(context, LATENCY_MODEL) };
         if stream.is_null() {
@@ -117,5 +126,28 @@ impl Drop for Engine {
         unsafe { (self.free_stream)(self.stream) };
         // SAFETY: the context came from `load` and its only stream is gone.
         unsafe { (self.free_context)(self.context) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `examples/fake_engine.rs`, which cargo builds beside the tests.
+    fn fake_engine() -> std::path::PathBuf {
+        let test = std::env::current_exe().expect("this test's program");
+        let name = Path::new("examples").join(libloading::library_filename("fake_engine"));
+        // How far down cargo puts a test's program depends on its version.
+        test.ancestors().map(|folder| folder.join(&name)).find(|file| file.is_file()).expect("the fake engine is built")
+    }
+
+    #[test]
+    fn the_engine_runs_on_the_threads_it_was_given() {
+        for threads in [1, 3] {
+            let mut engine = Engine::load(&fake_engine(), Path::new("any.gguf"), threads).expect("the fake engine loads");
+            let turns = engine.feed(&[0.0; 160], false).expect("the fake engine hears");
+            // The fake names the threads it would compute on as the speaker.
+            assert_eq!(turns.iter().map(|t| t.speaker as usize).collect::<Vec<_>>(), [threads]);
+        }
     }
 }
