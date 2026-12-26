@@ -249,6 +249,8 @@ pub struct Board {
     pub records: Mutex<Vec<(String, String, String)>>,
     /// Permissions the caller does not hold.
     pub refuse: Mutex<Vec<&'static str>>,
+    /// Permissions of other modules the caller holds.
+    pub granted: Mutex<Vec<&'static str>>,
 }
 
 impl Authorizer for Board {
@@ -271,7 +273,8 @@ impl Authorizer for Board {
     fn caller<'a>(&'a self, _r: &'a Parts) -> BoxFuture<'a, Option<relay_core::access::Caller>> {
         Box::pin(async move {
             let refused = lock(&self.refuse).clone();
-            let permissions = ["youtube.view", "youtube.publish", "youtube.manage"].into_iter().filter(|p| !refused.contains(p)).map(str::to_owned).collect();
+            let granted = lock(&self.granted).clone();
+            let permissions = ["youtube.view", "youtube.publish", "youtube.manage"].into_iter().chain(granted).filter(|p| !refused.contains(p)).map(str::to_owned).collect();
             Some(relay_core::access::Caller { id: 1, name: "Pat Owner".to_owned(), permissions, ..Default::default() })
         })
     }

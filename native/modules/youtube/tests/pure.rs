@@ -36,7 +36,7 @@ fn settings_are_cleaned_and_the_browser_never_sees_a_secret() {
     assert_eq!(clean_settings(&Value::Null), defaults(), "defaults");
     assert_eq!(defaults(), json!({"account": "", "client_id": "", "client_secret": "", "live_s": 60, "idle_s": 600,
         "schedule": {"on": false, "privacy": "public", "stream_id": "", "stream_name": "", "title": "{name} · {date}", "description": "", "days_ahead": 7, "plan_types": [], "rules": [], "days_from": "sunday"},
-        "links": [], "created": {}}), "the defaults are Python's, key for key");
+        "links": [], "created": {}, "expected": {"id": "", "title": "", "start": 0.0, "encoder": ""}}), "the defaults are Python's, key for key, and no expected stream");
     let p = public(&json!({"account": "{tokens}", "client_secret": "shh", "client_id": "", "live_s": 60, "idle_s": 600, "schedule": {}, "links": [], "created": {}}));
     assert!(p.get("account").is_none() && p.get("client_secret").is_none(), "no account, no secret");
     assert_eq!(p["client_secret_set"], json!(true), "only whether a secret is set");

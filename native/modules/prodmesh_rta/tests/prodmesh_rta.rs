@@ -145,7 +145,7 @@ struct Rig {
 }
 
 fn fast() -> Timing {
-    Timing { backoff: vec![Duration::from_millis(60)], quiet: Duration::from_secs(4), open: Duration::from_secs(2), poll: Duration::from_millis(20) }
+    Timing { backoff: vec![Duration::from_millis(60)], quiet: Duration::from_secs(4), open: Duration::from_secs(2), poll: Duration::from_millis(20), fresh: Duration::from_secs(5) }
 }
 
 fn rig(timing: Timing) -> Rig {
@@ -191,11 +191,13 @@ async fn until(secs: f64, mut cond: impl FnMut() -> bool) -> bool {
 }
 
 // ------------------------------------------------------------------ a fake analyser
-/// Sends a measurement and a message nobody can read to each connection, then waits for it to be closed.
+/// Sends a measurement and a message nobody can read to each connection (nothing when it is `quiet`), then what it is told to say, until it is closed.
 #[derive(Default)]
 struct Analyser {
-    hang_up: Mutex<Vec<mpsc::UnboundedSender<()>>>,
+    /// To each open connection: a message to send, or `None` to hang up.
+    open: Mutex<Vec<mpsc::UnboundedSender<Option<String>>>>,
     connections: Mutex<u32>,
+    quiet: AtomicBool,
 }
 
 async fn serve(fake: Arc<Analyser>) -> u16 {
@@ -207,16 +209,21 @@ async fn serve(fake: Arc<Analyser>) -> u16 {
             tokio::spawn(async move {
                 let Ok(ws) = tokio_tungstenite::accept_async(tcp).await else { return };
                 let (mut sink, mut stream) = ws.split();
-                let (tx, mut rx) = mpsc::unbounded_channel::<()>();
-                fake.hang_up.lock().unwrap().push(tx);
+                let (tx, mut rx) = mpsc::unbounded_channel::<Option<String>>();
+                fake.open.lock().unwrap().push(tx);
                 *fake.connections.lock().unwrap() += 1;
-                // The shape ProdMesh Remote RTA sends.
-                sink.send(Message::text(json!({"slow_db": 77.0, "fast_db": 77.0, "weighting": "A", "bands_db": bands(), "signal": {"state": "ok"}}).to_string())).await.ok();
-                sink.send(Message::text("not json")).await.ok();
-                sink.send(Message::binary(vec![1, 2, 3])).await.ok();
+                if !fake.quiet.load(Ordering::SeqCst) {
+                    // The shape ProdMesh Remote RTA sends.
+                    sink.send(Message::text(json!({"slow_db": 77.0, "fast_db": 77.0, "weighting": "A", "bands_db": bands(), "signal": {"state": "ok"}}).to_string())).await.ok();
+                    sink.send(Message::text("not json")).await.ok();
+                    sink.send(Message::binary(vec![1, 2, 3])).await.ok();
+                }
                 loop {
                     tokio::select! {
-                        _ = rx.recv() => { sink.close().await.ok(); return }
+                        told = rx.recv() => {
+                            let Some(text) = told.flatten() else { sink.close().await.ok(); return };
+                            sink.send(Message::text(text)).await.ok();
+                        }
                         got = stream.next() => if got.is_none() { return },
                     }
                 }
@@ -228,8 +235,13 @@ async fn serve(fake: Arc<Analyser>) -> u16 {
 
 impl Analyser {
     fn hang_up(&self) {
-        for s in self.hang_up.lock().unwrap().drain(..) {
-            s.send(()).ok();
+        for s in self.open.lock().unwrap().drain(..) {
+            s.send(None).ok();
+        }
+    }
+    fn say(&self, message: &Value) {
+        for s in self.open.lock().unwrap().iter() {
+            s.send(Some(message.to_string())).ok();
         }
     }
     fn connections(&self) -> u32 {
@@ -275,7 +287,7 @@ async fn a_real_websocket_reaches_the_meters_and_reconnects() {
     assert_eq!(reading["bands"].as_array().unwrap().len(), 31);
     let h = r.module.health();
     assert_eq!((h.state, h.detail.as_ref()), (HealthState::Ok, "Connected, signal ok"));
-    assert_eq!(r.module.test().await, json!({"ok": true, "detail": "Connected."}));
+    assert_eq!(r.module.test().await, json!({"ok": true, "detail": "Readings are arriving."}));
 
     fake.hang_up();
     assert!(until(4.0, || r.state()["connected"] == json!(false)).await, "a drop is noticed");
@@ -290,6 +302,81 @@ async fn a_real_websocket_reaches_the_meters_and_reconnects() {
     r.module.stop().await;
     assert_eq!(r.state()["connected"], json!(false));
     assert_eq!(r.meters.label("prodmesh_rta"), None, "off withdraws the source");
+}
+
+impl Rig {
+    /// The page, the status and the test agree on what arrives.
+    async fn expect_feed(&self, feed: &str, state: HealthState, detail: &str) {
+        assert!(until(4.0, || self.state()["feed"] == json!(feed)).await, "{feed}: {}", self.state());
+        let h = self.module.health();
+        assert_eq!((h.state, h.detail.as_ref()), (state, detail), "{feed}");
+        assert_eq!(self.module.test().await["ok"], json!(feed == "receiving"), "{feed}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn being_connected_is_not_the_same_as_receiving() {
+    let fake = Arc::new(Analyser { quiet: AtomicBool::new(true), ..Analyser::default() });
+    let port = serve(Arc::clone(&fake)).await;
+    let r = rig(Timing { fresh: Duration::from_millis(400), ..fast() });
+    r.address(port);
+    r.start().await;
+    assert!(until(4.0, || r.state()["connected"] == json!(true) && fake.connections() == 1).await);
+    r.expect_feed("never", HealthState::Warn, "Connected, but nothing has arrived yet").await;
+
+    fake.say(&json!({"hello": "there"}));
+    r.expect_feed("unrecognized", HealthState::Warn, "Connected, but Relay cannot read what arrives").await;
+    assert_eq!(r.meters.reading("prodmesh_rta"), None, "nothing was published");
+
+    // A signal state and loudness are understood, and neither is a level a board can show.
+    fake.say(&json!({"signal": {"state": "ok"}, "lufs": -14.0}));
+    r.expect_feed("signal_only", HealthState::Warn, "Connected, but no sound level or spectrum has arrived").await;
+    assert_eq!(r.state()["reading_age"], json!(null));
+
+    // Silence that is measured is a reading.
+    fake.say(&json!({"slow_db": 0.0, "fast_db": 0.0, "weighting": "A", "signal": {"state": "silent"}}));
+    r.expect_feed("receiving", HealthState::Ok, "Connected, signal silent").await;
+    assert_eq!(r.meters.reading("prodmesh_rta").unwrap()["a_slow"], json!(0.0));
+
+    // The signal state carries on past the time a reading counts for. The connection is up, and the readings are lost.
+    assert!(
+        until(4.0, || {
+            fake.say(&json!({"signal": {"state": "ok"}}));
+            r.state()["feed"] == json!("lost")
+        })
+        .await
+    );
+    r.expect_feed("lost", HealthState::Warn, "Connected, but the readings have stopped").await;
+    assert_eq!((r.state()["connected"].clone(), r.state()["lufs"].clone()), (json!(true), json!(null)), "old loudness is not shown as current");
+
+    fake.say(&json!({"slow_db": 60.0, "weighting": "A"}));
+    r.expect_feed("receiving", HealthState::Ok, "Connected, signal ok").await;
+
+    // It drops and comes back saying nothing, then its network port changes: lost both times, never "nothing yet".
+    fake.hang_up();
+    assert!(until(4.0, || fake.connections() == 2 && r.state()["connected"] == json!(true)).await);
+    r.expect_feed("lost", HealthState::Warn, "Connected, but the readings have stopped").await;
+    r.module.network_changed();
+    assert!(until(4.0, || fake.connections() == 3 && r.state()["connected"] == json!(true)).await);
+    r.expect_feed("lost", HealthState::Warn, "Connected, but the readings have stopped").await;
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spectrum_without_a_level_is_a_reading_and_loudness_alone_is_not() {
+    let fake = Arc::new(Analyser { quiet: AtomicBool::new(true), ..Analyser::default() });
+    let port = serve(Arc::clone(&fake)).await;
+    let r = rig(fast());
+    r.address(port);
+    r.start().await;
+    assert!(until(4.0, || r.state()["connected"] == json!(true) && fake.connections() == 1).await);
+    // Levels in another weighting are not dBA, so with no spectrum there is nothing to show.
+    fake.say(&json!({"slow_db": -20.0, "weighting": "Z", "lufs": -18.0}));
+    r.expect_feed("signal_only", HealthState::Warn, "Connected, but no sound level or spectrum has arrived").await;
+    assert_eq!(r.state()["lufs"], json!(-18.0));
+    fake.say(&json!({"slow_db": -20.0, "weighting": "Z", "bands_db": bands()}));
+    r.expect_feed("receiving", HealthState::Ok, "Connected").await;
+    r.module.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -321,7 +408,8 @@ async fn the_admin_routes() {
     r.start().await;
     let (status, state) = r.send(Method::GET, A, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(state, json!({"url": "", "warn_db": 85.0, "limit_db": 95.0, "configured": false, "connected": false, "error": "", "signal": "", "lufs": null, "messages": 0, "unknown": 0, "samples": []}));
+    assert_eq!(state, json!({"url": "", "warn_db": 85.0, "limit_db": 95.0, "configured": false, "connected": false, "error": "", "signal": "", "lufs": null, "messages": 0, "unknown": 0, "samples": [],
+        "feed": "never", "feed_detail": "Connected, but nothing has arrived yet.", "reading_age": null}));
     let h = r.module.health();
     assert_eq!((h.state, h.detail.as_ref()), (HealthState::Warn, "Not set up: enter the analyser's address"), "it says it is not set up");
     assert_eq!(r.module.test().await, json!({"ok": false, "detail": "Enter the analyser's address first."}));

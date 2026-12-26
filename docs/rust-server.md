@@ -1169,8 +1169,9 @@ covered by the crate's tests and `propresenter/tests/messages.rs`).
 ### Tally Arbiter (#672)
 
 `native/modules/tally_arbiter` (`relay-module-tally_arbiter`) is `app/modules/tally_arbiter`: it joins a Tally Arbiter server as a listener client, the way a tally light does (no login),
-and shows the tally it serves (ATEM, OBS, vMix and others) on Relay's camera screens. Each Tally Arbiter device is a camera, numbered in the order the server lists them. It depends on
-`relay-core` only. The settings (`tally_arbiter`: `host`, `port`) are Python's, so an existing `config.json` loads unchanged; the admin page, its script and the two permissions are Python's,
+and shows the tally it serves (ATEM, OBS, vMix and others) on Relay's camera screens. Each Tally Arbiter device is a camera, numbered in the order the server lists them, so a
+number moves when that list changes; an admin can pin a number to one device's id (#1226, `proto::pinned`), and a pinned number whose device is not listed is left out of the tally, never given to another device. It depends on
+`relay-core` only. The settings (`tally_arbiter`: `host`, `port`, and `pins` only when there are some) are otherwise Python's, so an existing `config.json` loads unchanged; the admin page, its script and the two permissions are Python's,
 unchanged, and so are the routes' answers (a refusal is `{"error": ...}`, not `{"detail": ...}`).
 
 | Python | Rust (`modules/tally_arbiter/src/`) |
@@ -1179,7 +1180,7 @@ unchanged, and so are the routes' answers (a refusal is `{"error": ...}`, not `{
 | `encode_event`, `decode`, `cameras_from` | `proto.rs` |
 | `Listener` over `netsock.websocket_session` | `listener.rs`: `Host::net()` for the `tally_arbiter` class, `tokio-tungstenite` over the routed stream; the same waits (`Timing`), a growing backoff, and a fixed sentence for why it is not connected |
 | `Service` | `service.rs`: publishes into `core.tally` while connected and clears it when not, on stop and on detach |
-| `routes.py` | `routes.rs`: `GET /api/admin/tally-arbiter`, `PUT /api/admin/tally-arbiter/settings` |
+| `routes.py` | `routes.rs`: `GET /api/admin/tally-arbiter`, `PUT /api/admin/tally-arbiter/settings`, `PUT /api/admin/tally-arbiter/pins` (`{"n", "device"}`, an empty `device` unpins) |
 
 What it needed from core, all new with this port:
 
@@ -1219,6 +1220,9 @@ What they needed from core, all new with this port:
   withdraws it when it is switched off.
 - **`UdpOptions::group`**: a socket that receives a multicast group (`netsock.multicast_socket`). It is bound by the group's address (a socket bound to the port's unicast address never hears a group on Linux or macOS; Windows
   binds the interface's address) and joins the group on the class's network port, so the routed class and the pin work as for any other socket.
+
+A packet or message arriving is not a reading (#1223): both keep when the last usable level came apart from when anything came, and say so as `feed` (`never`, `unrecognized`, `signal_only` for ProdMesh, `receiving`, `lost`),
+`feed_detail` and `reading_age` in their answers; the connection test passes only while `receiving`. A low level is a reading.
 
 Differences from Python: the ProdMesh client starts its backoff again after a connection that was made (Python's grew for the life of the module); the address check is by hand where Python used `urlsplit`, so a port out of
 range is not checked at the settings (it fails when it connects); the listener's error is the router's fixed sentence, as `netsock.failure` gave.
@@ -1468,7 +1472,10 @@ permissions (`signalmap.view`, `signalmap.manage`) are Python's, unchanged, and 
 |---|---|
 | `patch.py` | `patch.rs`: `parse`, `join`, `from_desk`, `switch_ports` (Python's `splitlines` and `strip` are kept, so the same text gives the same rows) |
 | `routes.py` | `routes.rs`: `GET /api/admin/signalmap`, `PUT` and `DELETE .../patch`, `POST .../import` |
-| `migrations/0001_patch.sql` | the same file, `include_str!`ed and applied when the module starts |
+| `migrations/0001_patch.sql` | the same file, `include_str!`ed and applied when the module starts; `0002_origin.sql` (#1227) adds which desk's show file an imported list came from and when that was read |
+
+A name more than one Dante channel has is `ambiguous` (#1227): counted apart, with every match in `candidates` and none chosen; `name@device` settles it. There is deliberately no reconciliation of the desk, the list and Dante: Relay sees
+the desk only as its last show file, so it cannot tell which side is out of date.
 
 It needed nothing new from core: it reads `dante.routing` (`DeviceList`), `gear.unifi` (`GearFeed`), `patch.audio_mixers` (`PatchList`) and `core.interfaces` (`InterfacesCap`) by name, at the moment of need, so it works whichever module came on first and with each of them off.
 `tests/test_signalmap_live.py` is the black-box half of `tests/test_signalmap.py` against the Rust server (the routes, who may do what, the audit trail, the switch); reading, joining and the desk import are `native/modules/signalmap/tests/` (with a quickcheck

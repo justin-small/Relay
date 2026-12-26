@@ -26,6 +26,8 @@ BUSES = [{"id": "pv", "type": "preview"}, {"id": "pg", "type": "program"}]
 joined: list[str] = []
 sockets: list = []
 on_program = {"d1"}
+WIDE, PASTOR = {"id": "d1", "name": "Wide"}, {"id": "d2", "name": "Pastor"}
+listed = [WIDE, PASTOR]
 
 
 def event(name: str, *args) -> str:
@@ -52,7 +54,7 @@ async def serve_frames(ws):
         elif frame.startswith("42"):
             name, *args = json.loads(frame[2:])
             if name == "devices":
-                await ws.send(event("devices", [{"id": "d1", "name": "Wide"}, {"id": "d2", "name": "Pastor"}]))
+                await ws.send(event("devices", listed))
             elif name == "bus_options":
                 await ws.send(event("bus_options", BUSES))
             elif name == "listenerclient_connect":
@@ -96,7 +98,8 @@ with Live(config={"modules": {"tally_arbiter": {"enabled": True}}}) as relay:
 
     with section("not set up"):
         r = admin.get(A)
-        eq("nothing yet", (r.status_code, r.json()), (200, {"host": "", "port": 4455, "configured": False, "connected": False, "error": "", "cameras": []}))
+        eq("nothing yet", (r.status_code, r.json()), (200, {"host": "", "port": 4455, "configured": False, "connected": False, "error": "", "cameras": [],
+                                                                "pins": [], "devices": []}))
         eq("the viewer port has no routes", viewer.get(A).status_code, 404)
         eq("a member is refused", relay.user("member").get(A).status_code, 403)
         eq("a member cannot change it", relay.user("member").put(A + "/settings", json={"host": "10.0.0.5"}).status_code, 403)
@@ -126,6 +129,29 @@ with Live(config={"modules": {"tally_arbiter": {"enabled": True}}}) as relay:
             asyncio.run_coroutine_threadsafe(sockets[-1].send(event("device_states", states(d))), loop).result(5)
         check("a change arrives", wait_for(lambda: [c["program"] for c in admin.get(A).json()["cameras"]] == [False, True]))
         eq("and so do the screens", tally_now(relay)["live"], [2])
+
+    with section("a pinned number"):
+        def screens() -> list[tuple]:
+            return [(c["n"], c["name"], c["program"]) for c in tally_now(relay)["cameras"]]
+
+        eq("a member cannot pin", relay.user("member").put(A + "/pins", json={"n": 2, "device": "d2"}).status_code, 403)
+        eq("an unknown device is refused", admin.put(A + "/pins", json={"n": 2, "device": "nobody"}).json(),
+           {"error": "Tally Arbiter does not list that device now."})
+        eq("pinned", admin.put(A + "/pins", json={"n": 2, "device": "d2"}).json()["pins"],
+           [{"n": 2, "device": "d2", "name": "Pastor", "available": True}])
+        def list_now(*devices: dict) -> None:
+            listed[:] = devices
+            asyncio.run_coroutine_threadsafe(sockets[-1].send(event("devices", listed)), loop).result(5)
+
+        list_now(PASTOR, WIDE)
+        check("it stays on its device when the order changes",
+              wait_for(lambda: screens() == [(1, "Pastor", True), (2, "Pastor", True)]), screens())
+        list_now(WIDE, {"id": "d3", "name": "Pastor"})
+        check("gone, with a namesake in its place, it shows no camera", wait_for(lambda: screens() == [(1, "Wide", False)]), screens())
+        eq("and the page says it is unavailable", admin.get(A).json()["pins"][0]["available"], False)
+        list_now(WIDE, PASTOR)
+        check("back again", wait_for(lambda: screens() == [(1, "Wide", False), (2, "Pastor", True)]), screens())
+        eq("unpinned", admin.put(A + "/pins", json={"n": 2, "device": ""}).json()["pins"], [])
 
     with section("a failure is a sentence"):
         r = admin.put(A + "/settings", json={"host": "127.0.0.1", "port": 1})

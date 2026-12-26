@@ -1,11 +1,15 @@
 //! What sends: a listener the module adds to the alerts while it is on (it only queues), and a worker for each output, the webhook and OSC, so a webhook
 //! that hangs holds up no OSC message. Each event is tried once. Events arriving faster than they can be sent are dropped, with a sentence for the page.
+//!
+//! The page only knows the last failure, and the next event that gets through clears it, so the incident timeline is told when deliveries start to fail,
+//! why, and when they work again (#1232): where to by host only, never the rest of the address or what was sent.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use relay_core::caps::{AlertEventsCap, ALERT_EVENTS, TALKBACK_HIT};
 use relay_core::net::{resolve_v4, UdpOptions};
+use relay_core::timeline::{self, Kind, Level};
 use relay_core::Host;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -24,10 +28,38 @@ const OSC_DOWN: &str = "The OSC message could not be sent.";
 const DROPPED: &str = "Events are arriving faster than they can be sent; one was dropped.";
 const NOTHING_ON: &str = "Nothing is switched on to send to. Switch on a webhook or OSC, save, then test.";
 
+const SENT: &str = "A test event was sent.";
+const NO_RECEIPT: &str = "A test event was sent. OSC gives no receipt: check that the receiver got it.";
+
 #[derive(Clone, Copy)]
 enum Output {
     Webhook,
     Osc,
+}
+
+impl Output {
+    const ALL: [Self; 2] = [Self::Webhook, Self::Osc];
+
+    /// What it sends to, by host and port alone, as the rest of a webhook's address may be a secret. `None` while it is off.
+    fn destination(self, cfg: &Value) -> Option<String> {
+        match self {
+            Self::Webhook if cfg["webhook"]["enabled"] == Value::Bool(true) => {
+                let url = url::Url::parse(cfg["webhook"]["url"].as_str()?).ok()?;
+                let port = url.port().map_or_default(|p| format!(":{p}"));
+                Some(format!("the webhook at {}{port}", url.host_str()?))
+            }
+            Self::Osc if cfg["osc"]["enabled"] == Value::Bool(true) => Some(format!("the OSC address {}:{}", cfg["osc"]["host"].as_str()?, cfg["osc"]["port"])),
+            _ => None,
+        }
+    }
+}
+
+/// Deliveries failing now, as the timeline was told. It outlives a save and a good test, which only clear the page's sentence.
+#[derive(Default)]
+struct Trouble {
+    /// Each cause already on the timeline.
+    told: Vec<&'static str>,
+    lost: u64,
 }
 
 /// One queue for each output, indexed by [`Output`].
@@ -40,6 +72,7 @@ struct Inner {
     last: Value,
     /// What went wrong last, for each output.
     errors: [&'static str; 2],
+    trouble: [Trouble; 2],
     sent: u64,
 }
 
@@ -109,13 +142,40 @@ impl Service {
     }
 
     fn queue(&self, queues: &Queues, event: &Value) {
-        for (i, tx) in queues.0.iter().enumerate() {
+        for (out, tx) in Output::ALL.into_iter().zip(&queues.0) {
             if tx.try_send(event.clone()).is_err() {
-                if let Some(e) = self.inner().errors.get_mut(i) {
+                if let Some(e) = self.inner().errors.get_mut(out as usize) {
                     *e = DROPPED;
                 }
+                self.failed(out, &self.settings(), DROPPED);
             }
         }
+    }
+
+    /// An event was not delivered: the timeline hears of each cause once, until deliveries work again.
+    fn failed(&self, out: Output, cfg: &Value, why: &'static str) {
+        let Some(to) = out.destination(cfg) else { return };
+        {
+            let mut inner = self.inner();
+            let Some(trouble) = inner.trouble.get_mut(out as usize) else { return };
+            trouble.lost = trouble.lost.saturating_add(1);
+            if trouble.told.contains(&why) {
+                return;
+            }
+            trouble.told.push(why);
+        }
+        timeline::add(&self.host, KEY, Kind::Connection, Level::Warning, &format!("An alert event did not reach {to}. {why}"));
+    }
+
+    /// An event went out with none waiting behind it. For OSC that says only that it left.
+    fn delivered(&self, out: Output, cfg: &Value) {
+        let trouble = self.inner().trouble.get_mut(out as usize).map_or_default(std::mem::take);
+        let Some(to) = out.destination(cfg).filter(|_| !trouble.told.is_empty()) else { return };
+        let again = match out {
+            Output::Webhook => format!("Alert events reach {to} again."),
+            Output::Osc => format!("Alert events are sent to {to} again; OSC gives no receipt."),
+        };
+        timeline::add(&self.host, KEY, Kind::Connection, Level::Info, &format!("{again} Not delivered before that: {}.", trouble.lost));
     }
 
     /// Queue each keyword hit while the operator has them on. They are not kept as `last`: Companion's readers need not be talkback's.
@@ -153,6 +213,18 @@ impl Service {
                 Output::Webhook => self.send_webhook(&cfg, &event).await,
                 Output::Osc => self.send_osc_if_on(&cfg, &event).await,
             };
+            match result {
+                // Switched off: whatever was failing is no longer asked for.
+                None => {
+                    if let Some(trouble) = self.inner().trouble.get_mut(out as usize) {
+                        *trouble = Trouble::default();
+                    }
+                }
+                Some(Err(why)) => self.failed(out, &cfg, why),
+                // While events still wait, some may have been dropped a moment ago: that is not over yet.
+                Some(Ok(())) if rx.is_empty() => self.delivered(out, &cfg),
+                Some(Ok(())) => {}
+            }
             let mut inner = self.inner();
             // Every event passes through both queues; count it once.
             if matches!(out, Output::Webhook) {
@@ -198,7 +270,7 @@ impl Service {
             return json!({"ok": false, "detail": why});
         }
         self.clear_errors();
-        json!({"ok": true, "detail": "A test event was sent."})
+        json!({"ok": true, "detail": if osc.is_some() { NO_RECEIPT } else { SENT }})
     }
 
     async fn send_osc(&self, host: &str, port: u16, event: &Value) -> bool {

@@ -36,7 +36,7 @@ use crate::service::Service;
 pub const MANIFEST: Manifest = Manifest {
     id: "obs",
     name: "OBS Studio",
-    version: "1.1.0",
+    version: "1.2.0",
     summary: "Shows whether OBS is streaming and recording and how healthy it is, switches scenes, and sends captions into the stream.",
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#obs-studio",
@@ -232,6 +232,10 @@ impl Module for Obs {
                 Box::pin(async move { service.hops().await })
             });
             host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::TRACE_PREFIX, MANIFEST.id), Arc::new(relay_core::caps::TraceSource { permission: "obs.view", hops }));
+            // The event each computer is set to stream to, for a module that knows which one is expected (#1224).
+            let service = Arc::clone(&c.service);
+            let now = Box::new(move || service.machines().iter().map(|m| m.encoder()).collect());
+            host.provide(MANIFEST.id, &format!("{}{}", relay_core::caps::ENCODERS, MANIFEST.id), Arc::new(relay_core::caps::EncoderFeed { permission: "obs.view", now }));
             // Relay's Start and Stop: each computer begins, and later ends, what it is set to begin with them.
             let service = Arc::clone(&c.service);
             host.listen(MANIFEST.id, STREAM_STARTED, Arc::new(move |_: &str| service.stream_started()));

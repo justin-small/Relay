@@ -139,6 +139,11 @@ async fn checked(c: &Ctx, mut link: Value) -> Value {
     }
     let at = relay_core::timewin::iso(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0)));
     link["check"] = json!({"state": v.state, "note": v.note, "at": at});
+    if let Some(site) = v.site {
+        for (part, found) in [("http", site.http), ("frame", site.frame)] {
+            link["check"][part] = json!({"state": found.state, "note": found.note});
+        }
+    }
     link
 }
 

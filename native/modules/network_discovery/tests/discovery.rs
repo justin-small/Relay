@@ -57,6 +57,46 @@ fn one_device_is_one_entry_and_a_silent_one_stays() {
     assert_eq!(core["note"], "Its address 10.0.0.1 now belongs to desk.");
 }
 
+/// #1227: an identical box put in the place of another, as far as SNMP lets it be told apart.
+#[test]
+fn a_replacement_is_its_own_device_or_says_it_may_be_one() {
+    let first = || {
+        let mut known = Vec::new();
+        found::merge(&mut known, &[seen("10.0.0.5", "stagebox", "aa:00:00:00:00:01")], 100);
+        known
+    };
+    // Its hardware address is read: a second device, and the old one stays, not heard and without the address.
+    let mut known = first();
+    found::merge(&mut known, &[seen("10.0.0.5", "stagebox", "aa:00:00:00:00:02")], 200);
+    assert_eq!(known.iter().map(|d| (d["macs"][0].clone(), d["ips"].clone(), d["last"].clone())).collect::<Vec<_>>(), [
+        (json!("aa:00:00:00:00:02"), json!(["10.0.0.5"]), json!(200)),
+        (json!("aa:00:00:00:00:01"), json!([]), json!(100)),
+    ]);
+
+    // Not read, and at a new address: one entry that says what it was matched by, for as long as that is all there is.
+    let mut known = first();
+    for now in [200, 300] {
+        found::merge(&mut known, &[seen("10.0.0.9", "stagebox", "")], now);
+        assert_eq!((known.len(), &known[0]["note"], &known[0]["ips"]), (1, &json!(found::NAME_ONLY), &json!(["10.0.0.9"])));
+    }
+    // Then it is read. Another box: the old one is listed apart. The same box: the note goes.
+    let mut same = known.clone();
+    found::merge(&mut known, &[seen("10.0.0.9", "stagebox", "aa:00:00:00:00:02")], 400);
+    assert_eq!((known.len(), &known[0]["note"], &known[0]["macs"]), (2, &json!(""), &json!(["aa:00:00:00:00:02"])));
+    found::merge(&mut same, &[seen("10.0.0.9", "stagebox", "aa:00:00:00:00:01")], 400);
+    assert_eq!((same.len(), &same[0]["note"]), (1, &json!("")));
+
+    // At its old address a missed reading is only that.
+    let mut known = first();
+    found::merge(&mut known, &[seen("10.0.0.5", "stagebox", "")], 200);
+    assert_eq!((known.len(), &known[0]["note"]), (1, &json!("")));
+
+    // Two alike in one search, neither giving a hardware address, cannot be told from one box on two addresses.
+    let mut known = Vec::new();
+    found::merge(&mut known, &[seen("10.0.0.5", "stagebox", ""), seen("10.0.0.6", "stagebox", "")], 100);
+    assert_eq!((known.len(), &known[0]["ips"]), (1, &json!(["10.0.0.5", "10.0.0.6"])));
+}
+
 #[test]
 fn a_switch_neighbour_is_joined_to_its_port() {
     let mut switch = seen("10.0.0.2", "sw", "aa:00:00:00:00:03");

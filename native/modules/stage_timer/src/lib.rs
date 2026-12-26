@@ -62,6 +62,8 @@ pub fn now() -> f64 {
 
 /// The clock every screen follows. It lives in memory: a restart of Relay clears it.
 pub struct Clock {
+    /// When this clock was made, in milliseconds since 1970: a screen that is told another one knows that Relay restarted.
+    run: u64,
     stage: Mutex<Stage>,
     /// Moves when something shown changes.
     changed: watch::Sender<u64>,
@@ -70,7 +72,8 @@ pub struct Clock {
 
 impl Default for Clock {
     fn default() -> Self {
-        Self { stage: Mutex::default(), changed: watch::Sender::new(0), streams: Arc::new(Semaphore::new(STREAMS_MAX)) }
+        let run = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+        Self { run, stage: Mutex::default(), changed: watch::Sender::new(0), streams: Arc::new(Semaphore::new(STREAMS_MAX)) }
     }
 }
 
@@ -95,6 +98,7 @@ impl Clock {
             _ => stage.view(at, warn, alert),
         };
         v["can_follow"] = json!(live.is_some());
+        v["run"] = json!(self.run);
         v
     }
 }
@@ -163,12 +167,12 @@ impl Module for StageTimer {
         &[STREAM]
     }
 
-    fn stream(&self, name: &str, _query: &BTreeMap<String, String>, _headers: &HeaderMap) -> Option<Response> {
+    fn stream(&self, name: &str, query: &BTreeMap<String, String>, _headers: &HeaderMap) -> Option<Response> {
         let c = self.ctx.get().filter(|_| name == STREAM)?;
         let Ok(permit) = Arc::clone(&c.clock.streams).try_acquire_owned() else {
             return Some(stream::full());
         };
-        Some(stream::follow(c.clone(), permit))
+        Some(stream::follow(c.clone(), permit, query.contains_key("ping")))
     }
 
     fn attach(&self, host: &Host) {

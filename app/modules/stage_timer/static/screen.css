@@ -10,6 +10,9 @@ body.stage main > * { flex: none; box-sizing: border-box; max-width: 100%; overf
 .stage-clock[data-tone="alert"], .stage-clock[data-tone="over"] { color: var(--err); }
 .stage-clock[data-tone="over"] { animation: stage-over 1s steps(2, start) infinite; }
 .stage-message { font-size: calc(7vw * var(--fit, 1)); padding: var(--sp-4); border: var(--sp-1) solid var(--warn); border-radius: var(--r); }
-.stage-link { font-size: var(--fs-lg); color: var(--muted); }
+/* Read from as far away as the clock. Without Relay the digits go grey too, as a touch panel's do. */
+.stage-link { font-size: calc(4vw * var(--fit, 1)); color: var(--muted); }
+main[data-link] .stage-link { color: var(--warn); }
+main[data-link="lost"] .stage-clock[data-tone] { color: var(--muted); }
 @keyframes stage-over { to { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { .stage-clock[data-tone="over"] { animation: none; } }

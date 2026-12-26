@@ -8,7 +8,7 @@ use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
 use crate::listener::{Listener, Timing};
-use crate::settings::clean_settings;
+use crate::settings::{clean_settings, pins_of};
 use crate::KEY;
 
 pub const SOURCE: &str = "tally_arbiter";
@@ -39,7 +39,7 @@ impl Service {
     pub fn publish(&self) {
         let Some(tally) = self.host.using::<TallyCap>(TALLY) else { return };
         match self.current().filter(|l| l.connected()) {
-            Some(l) => tally.0.publish(SOURCE, l.cameras()),
+            Some(l) => tally.0.publish(SOURCE, l.pinned(&pins_of(&self.settings()))),
             None => tally.0.clear(SOURCE),
         }
     }
@@ -103,11 +103,23 @@ impl Service {
         let s = self.settings();
         let l = self.current();
         let connected = l.as_ref().is_some_and(|l| l.connected());
+        let devices = l.as_ref().and_then(|l| l.devices());
+        let fixed = pins_of(&s);
+        // `available` is null while the server has not said which devices it has.
+        let pins: Vec<Value> = fixed
+            .iter()
+            .map(|p| {
+                let found = devices.as_ref().map(|all| all.iter().find(|d| d["id"] == p.device));
+                let name = found.flatten().map_or_else(|| json!(p.name), |d| d["name"].clone());
+                json!({"n": p.n, "device": p.device, "name": name, "available": found.map(|f| f.is_some())})
+            })
+            .collect();
         json!({
+            "pins": pins, "devices": devices.unwrap_or_default(),
             "host": s["host"], "port": s["port"], "configured": s["host"] != json!(""),
             "connected": connected,
             "error": l.as_ref().map_or("", |l| l.error()),
-            "cameras": if connected { l.map_or_default(|l| l.cameras()) } else { Vec::new() },
+            "cameras": if connected { l.map_or_default(|l| l.pinned(&fixed)) } else { Vec::new() },
         })
     }
 
@@ -131,6 +143,12 @@ impl Service {
         }
         match self.current() {
             Some(l) if l.connected() => {
+                if let Some(devices) = l.devices() {
+                    let gone: Vec<String> = pins_of(&s).iter().filter(|p| !devices.iter().any(|d| d["id"] == p.device)).map(|p| p.n.to_string()).collect();
+                    if !gone.is_empty() {
+                        return Health::owned(HealthState::Warn, format!("Connected, but the device pinned to camera {} is not listed", gone.join(", ")));
+                    }
+                }
                 let n = l.cameras().len();
                 Health::owned(HealthState::Ok, format!("Connected, {n} camera{}", if n == 1 { "" } else { "s" }))
             }

@@ -864,6 +864,8 @@ relay_core::timeline::add(&host, "my_module", Kind::Connection, Level::Warning, 
 
 - The kinds are connection, module, alert, action, stream, mic and cue; `add_by` also names who did it.
 - Report a change once, when it happens, not on every poll.
+- Keep a failure readable after things work again: Alert events adds one entry when a destination fails and one when it is
+  reached again with how many events were lost, naming the host only, never the address's path, query or sign-in.
 - Operator roles read the timeline, so never put a password, token, key, message text or request body in an entry.
   `timeline::scrub` hides what looks like one, as a second line of defence only.
 - The call never blocks or fails: a full queue drops the entry and says how many were dropped. Entries are kept for
@@ -943,6 +945,17 @@ in with core's device sign-in (below) and checks through the YouTube Data API, w
 so it waits `live_s` (60 s) while it or any other entry in the stream status is on air (`others_on_air`) and `idle_s`
 (600 s) otherwise, and stops asking until after midnight Pacific when the quota is used up. Health: warn when the
 sign-in is refused or the channel cannot be read, ok while live, idle otherwise. Broadcast titles go in `detail` only.
+
+**The expected stream** (`native/modules/youtube/src/expected.rs`, #1224): "the channel is live" is also true while last
+week's broadcast is still running, so an Admin can choose the one broadcast that should go live. The YouTube page then says
+what YouTube reports for that ID (waiting, live, ended, missing, or not verified once the answer is over 15 minutes old),
+its watch link, and any other live broadcast by name. It is read from the list the live status reads anyway; when it is not
+in that list it is asked for by ID (1 unit): once when chosen or when it leaves the list, on Check now, and at most every 5
+minutes from an hour before its start to three hours after. An encoder the Admin pairs with it is compared by event ID
+through `stream.encoder.<module id>` (`relay_core::caps::EncoderFeed`), which a module that follows encoders provides. The
+feed carries the encoder's name, whether it sends, the event ID and how old that reading is, never a stream key or server,
+and the permission a caller must hold to be shown it. Nothing here changes a broadcast or an encoder, and nothing goes in
+the login-free stream status.
 
 **Scheduled streams and Planning Center Publishing** (`native/modules/youtube/src/schedule.rs`, #411): the YouTube module
 `uses` Planning Center. Its planner lists upcoming broadcasts every 30 minutes (only while a schedule or a linked
@@ -1251,7 +1264,8 @@ A capability is an `Arc<T>` whose type lives in `relay-core` (`caps.rs`), so nei
 Other names offered today include `crew.notify` (crew: `(message, user ids)` sends a notification that buzzes until
 read; the audio mixers' watchdog uses it), `crew.position` (crew: who is in a team or position today, and a checklist a
 module keeps for one; the RF monitor uses it), `plan.rundown_now` (Planning Center: the rundown with each mic's channel and
-person) and `gear.<id>` / `routes.<id>` (below).
+person), `stream.encoder.<id>` (OBS: the event each computer is set to stream to; YouTube compares it with the expected one)
+and `gear.<id>` / `routes.<id>` (below).
 
 To hear about something instead of asking for it, `host.listen(owner, topic, fn)`; the provider calls
 `host.announce(topic, arg)`. Planning Center announces `plan.changed` when the

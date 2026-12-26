@@ -12,8 +12,11 @@
   let editing = false;
   function draw(s) {
     if (!editing) { $('pmUrl').value = s.url; $('pmWarn').value = s.warn_db; $('pmLimit').value = s.limit_db; }
-    $('pmSum').textContent = s.connected ? 'connected' : (s.configured ? 'not connected' : 'not set up');
-    $('pmStatus').textContent = s.connected ? 'Connected' + (s.signal ? ', signal ' + s.signal : '') + (typeof s.lufs === 'number' ? ', ' + s.lufs.toFixed(1) + ' LUFS' : '') + '.'
+    const FEED = { never: 'connected, waiting', unrecognized: 'cannot read it', signal_only: 'no level', receiving: 'receiving', lost: 'readings lost' };
+    $('pmSum').textContent = s.connected ? FEED[s.feed] || 'connected' : (s.configured ? 'not connected' : 'not set up');
+    const said = [s.signal ? 'Signal: ' + s.signal + '.' : '', typeof s.lufs === 'number' ? 'Loudness: ' + s.lufs.toFixed(1) + ' LUFS.' : '',
+      s.feed === 'lost' ? 'Last reading ' + s.reading_age + ' s ago.' : ''].filter(Boolean).join(' ');
+    $('pmStatus').textContent = s.connected ? s.feed_detail + (said ? ' ' + said : '')
       : (s.configured ? (s.error || 'Connecting…') : 'Enter the analyser\'s address to begin.');
     $('pmCounts').textContent = s.messages + ' messages heard, ' + s.unknown + ' not understood.';
     $('pmSamples').textContent = (s.samples || []).join('\n');

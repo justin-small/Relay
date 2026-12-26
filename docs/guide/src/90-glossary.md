@@ -18,6 +18,10 @@
 : A secret code, like a password, that lets Relay use OpenAI. Everything done
   with it is billed to your OpenAI account.
 
+**Ambiguous (Signal map)**
+: More than one Dante channel has the name in the patch list, so Relay does
+  not choose one.
+
 **API token**
 : A secret code a script or program uses to reach Relay's API as you. It is
   shown once, can expire, and can be revoked. See [API tokens](#api-tokens).
@@ -25,6 +29,10 @@
 **Armed**
 : A target language that is switched on while capture is stopped. It goes
   live when you press **Start capture**.
+
+**Arrangement**
+: The order of a song's parts, such as verse, chorus, verse. One song can
+  have several.
 
 **Auto-recharge**
 : An OpenAI setting that charges your card automatically when your credit
@@ -68,8 +76,15 @@
 **Command Prompt**
 : The Windows window where you type commands.
 
+**Confidence display**
+: A screen that faces the stage, so that the speaker can read the clock and
+  messages.
+
 **Connection (Companion)**
 : One device or program that Companion controls, with its own settings.
+
+**Dante Domain Manager (DDM)**
+: Audinate's program for deciding who may change a Dante network.
 
 **dBFS**
 : Decibels below full scale: how loud a digital sound is. 0 is the loudest
@@ -79,12 +94,28 @@
 : A Companion setting that points to a folder of modules you add yourself,
   such as the Relay module.
 
+**Device ID (Tally Arbiter)**
+: The code Tally Arbiter gives each device. It stays the same when the list
+  order changes.
+
+**DMX, universe**
+: The signal that sets the level of each stage light. A universe is one
+  group of up to 512 DMX channels.
+
 **Enabled**
 : A target language whose switch is on. It is **armed** while capture is
   stopped and **live** while capture runs.
 
+**Encoder**
+: The program or box that sends the picture and sound to a streaming
+  service, such as OBS Studio.
+
 **Environment variable**
 : A named setting, such as `RELAY_DEMO`, given to a program when it starts.
+
+**Expected stream**
+: The one YouTube stream you say should go live. Relay checks that stream,
+  not just any stream on the channel.
 
 **Feedback**
 : In Companion, a rule that changes how a button looks, for example green
@@ -95,8 +126,19 @@
   Comparing it with the one Relay printed proves you reached your own Relay
   computer.
 
+**Firmware**
+: The software inside a device.
+
+**Frame**
+: A web page shown inside another page. Signage shows web pages this way,
+  and a website can refuse it.
+
 **GitHub**
 : The website where Relay's files are published.
+
+**H.264, H.265 (HEVC)**
+: Two ways to compress video. Every current browser plays H.264. Many cannot
+  play H.265.
 
 **Hard spend limit**
 : An OpenAI setting that stops requests once your monthly spending reaches
@@ -105,6 +147,10 @@
 **Hostname**
 : A name for a computer, such as `relay.local`, that can be used instead of
   its IP address.
+
+**HTTP number**
+: The short answer code of a website. 200 means that it sent the page; 404
+  means that there is no such page.
 
 **HTTPS**
 : The secure, encrypted kind of web address, starting `https://`. The
@@ -126,6 +172,14 @@
 
 **LAN**
 : Local area network: the network at the venue, wired or Wi-Fi.
+
+**Lane (Talkback)**
+: One comms channel that Talkback turns into text, with its own readers and
+  PIN.
+
+**Latch**
+: An intercom button that keeps your microphone open without holding the
+  talk key.
 
 **Live**
 : A target language with an open connection to OpenAI, being translated and
@@ -153,6 +207,9 @@
 : Network traffic sent once to every device that has asked for it, such as
   Dante discovery and NDI. It needs IGMP snooping on the switches.
 
+**NDI**
+: A way to send video and sound over a normal network.
+
 **Network port**
 : A physical connection to a network: the built-in Ethernet, a USB or
   Thunderbolt Ethernet adapter, or Wi-Fi. Not the same as a **Port** number.
@@ -162,6 +219,9 @@
 : Node.js runs JavaScript programs outside a browser. npm installs the parts
   they need. Needed only to build the Companion module yourself, for
   Companion 3.
+
+**ONVIF**
+: A common standard that lets programs find and move network cameras.
 
 **OpenAI Platform**
 : OpenAI's pay-as-you-go service for programs, at platform.openai.com. It is
@@ -176,9 +236,16 @@
 **Organization verification**
 : A one-time identity check that OpenAI requires for some models.
 
+**OSC**
+: A simple network message used by show equipment. It gives no receipt, so
+  the sender cannot tell whether it arrived.
+
 **Personal Access Token**
 : A pair of codes, an application ID and a secret, that lets Relay use Planning
   Center as the person who made it. Treat it like a password.
+
+**Pinned number**
+: A camera number fixed to one Tally Arbiter device.
 
 **Planning Center Services**
 : Software many churches use to plan their services. Relay can follow today's
@@ -194,6 +261,9 @@
 **Preset**
 : In Companion, a ready-made button you drag onto a page.
 
+**Private network**
+: The network inside your building, which the internet cannot reach.
+
 **Project**
 : A folder inside an OpenAI organization with its own keys, usage and limits.
 
@@ -203,6 +273,9 @@
 **Rate limit, usage tier**
 : How much you may use OpenAI per minute. The tier rises with the total you
   have paid, and sets the rate limit.
+
+**Recall filter**
+: A scene's own list of what it may change.
 
 **Rehearsal mode**
 : Relay showing made-up captions, without connecting to OpenAI, at no cost.
@@ -219,8 +292,19 @@
 : Revoking a key deletes it so it stops working. Rotating means making a new
   key and revoking the old one.
 
+**rtpMIDI**
+: MIDI messages, such as a song's key, sent over the network instead of a
+  MIDI cable.
+
 **Run**
 : One recording: everything from **Start capture** to **Stop**.
+
+**Safe**
+: A desk setting that protects a channel from every scene recall.
+
+**Security code**
+: The code Planning Center Check-Ins gives a family. Parent paging shows it
+  instead of a name.
 
 **Self-signed certificate**
 : A certificate made on your own computer rather than bought from a company
@@ -274,14 +358,36 @@
   your user folder, apart from the app, so updates never touch it. Open it with
   **Open state folder** in the Relay menu.
 
+**Stream key**
+: A secret code that tells YouTube which stream an encoder is sending to.
+  Never share it.
+
 **Subnet**
 : One network's range of addresses, such as `192.168.1.x`. Each of the Relay
   computer's network ports should be on a different subnet.
+
+**Substream**
+: A second, smaller picture that many cameras can send at the same time as
+  the main one.
+
+**Sweep**
+: One pass of the RF monitor's radio over the whole band. The live meters
+  pause during it.
 
 **System tray, menu bar**
 : Where Relay's icon and menu live while it runs: the menu bar at the top right
   of a Mac's screen, or the notification area by the clock on Windows and
   Linux.
+
+**Tag (slide note)**
+: A command typed in a ProPresenter slide's notes, which Relay runs when the
+  slide goes up.
+
+**Talk key**
+: The button that opens your microphone to the intercom channels you ticked.
+
+**Tally**
+: A light or border that shows which camera is on air.
 
 **Target language**
 : A language Relay translates into.
@@ -296,6 +402,9 @@
 **Transcription**
 : The words as spoken, written out in the same language.
 
+**UPS**
+: A battery that keeps equipment running for a while when the power fails.
+
 **Variable**
 : In Companion, a value from Relay, such as the session clock, that can be
   shown on a button.
@@ -307,6 +416,9 @@
 **Viewer link, viewer pages**
 : The plain `http://` address you give the room, and the caption pages it
   opens.
+
+**Webhook**
+: A web address that starts an action when a program sends it a message.
 
 **ZIP file**
 : One compressed file holding a whole folder of files.

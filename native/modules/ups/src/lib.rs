@@ -25,7 +25,7 @@ pub const KEY: &str = "ups";
 pub const MANIFEST: Manifest = Manifest {
     id: "ups",
     name: "UPS monitoring",
-    version: "1.0.0",
+    version: "1.1.0",
     summary: "Watches each UPS over SNMP and alerts when it runs on battery.",
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#ups-monitoring",

@@ -54,6 +54,8 @@ pub struct State {
     pub refuse: Vec<&'static str>,
     pub identified: u32,
     pub subscriptions: u64,
+    /// The YouTube event OBS is set to stream to; null: OBS holds only a stream key.
+    pub broadcast_id: Value,
 }
 
 pub struct Fake {
@@ -87,6 +89,7 @@ impl Fake {
             refuse: Vec::new(),
             identified: 0,
             subscriptions: 0,
+            broadcast_id: json!("dQw4w9WgXcQ"),
         };
         let fake = Arc::new(Self { port, state: Mutex::new(state), events: broadcast::channel(64).0, kick: broadcast::channel(4).0 });
         let me = Arc::clone(&fake);
@@ -227,7 +230,7 @@ impl Fake {
                     }
                 }
                 "GetStreamServiceSettings" => {
-                    out = json!({"streamServiceType": "rtmp_common", "streamServiceSettings": {"service": "YouTube - RTMPS", "key": "SECRET-KEY-abcd", "server": "rtmps://a.rtmps.youtube.com:443/live2", "broadcast_id": "dQw4w9WgXcQ"}});
+                    out = json!({"streamServiceType": "rtmp_common", "streamServiceSettings": {"service": "YouTube - RTMPS", "key": "SECRET-KEY-abcd", "server": "rtmps://a.rtmps.youtube.com:443/live2", "broadcast_id": s.broadcast_id}});
                 }
                 "GetInputList" => out = json!({"inputs": s.inputs.iter().map(|i| json!({"inputName": i.0, "inputKind": "x"})).collect::<Vec<_>>()}),
                 "GetInputMute" => {
@@ -378,6 +381,7 @@ pub fn quick() -> Timing {
         unexpected: Duration::from_secs(600),
         preview_min: Duration::from_millis(50),
         start_retry: Duration::from_secs(600),
+        service_every: Duration::from_millis(200),
     }
 }
 

@@ -153,8 +153,7 @@ async fn a_site_is_checked_for_framing() {
     a.set("https://example.org/menu", Err(FetchError::Private));
     assert_eq!(state_of(&a, &link).await, "unsure");
     a.set("https://example.org/menu", reply(503, &[], ""));
-    let v = check::check(&a, &link).await;
-    assert_eq!((v.state, v.note.as_str()), ("ok", "The site answered with an error (503), but allows framing."));
+    assert_eq!(state_of(&a, &link).await, "error", "an error page that may be framed is not ok");
     a.set("https://example.org/menu", reply(404, &[("x-frame-options", "DENY")], ""));
     assert_eq!(state_of(&a, &link).await, "blocked", "an error page that refuses framing is still blocked");
 }
@@ -196,6 +195,9 @@ async fn the_real_fetcher_refuses_private_addresses() {
         assert_eq!(web.get(url).await.unwrap_err(), FetchError::Private, "{url}");
     }
     assert_eq!(check::check_web(&web, "http://127.0.0.1:9/").await.state, "unsure");
+    // A label over 63 letters is no name at all, so nothing is asked of a name server.
+    let no_name = format!("http://{}.invalid/", "a".repeat(64));
+    assert_eq!(web.get(&no_name).await.unwrap_err(), FetchError::Unreachable, "a name that is not found is not called private");
 }
 
 #[tokio::test]
@@ -211,6 +213,74 @@ async fn an_answer_is_read_off_an_open_stream() {
     assert_eq!((got.status, got.header("x-frame-options"), &got.body[..]), (200, Some("DENY"), &b"hello"[..]));
     let sent = serving.await.unwrap();
     assert!(sent.starts_with("GET /menu?x=1 HTTP/1.1\r\n") && sent.to_lowercase().contains("host: example.org\r\n") && sent.contains("user-agent: Relay-signage-check"), "{sent}");
+}
+
+/// A web server in memory, read by the module's own HTTP client: the path says what it answers. Private addresses go to the real
+/// fetcher, which refuses them before it opens anything.
+struct Pages(Web);
+
+impl Fetch for Pages {
+    fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Reply, FetchError>> {
+        Box::pin(async move {
+            let Some(path) = url.strip_prefix("https://example.org") else { return self.0.get(url).await };
+            let answer = match path {
+                "/open" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
+                "/missing" => "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno",
+                "/refuses" => "HTTP/1.1 200 OK\r\nX-Frame-Options: DENY\r\nContent-Length: 2\r\n\r\nhi",
+                "/missing-refuses" => "HTTP/1.1 404 Not Found\r\nContent-Security-Policy: frame-ancestors 'none'\r\nContent-Length: 2\r\n\r\nno",
+                _ => "",
+            };
+            let (client, mut server) = tokio::io::duplex(4096);
+            let serving = async move {
+                let mut asked = vec![0u8; 4096];
+                let _ = server.read(&mut asked).await;
+                let _ = server.write_all(answer.as_bytes()).await;
+            };
+            let (got, ()) = tokio::join!(exchange(client, "example.org", path), serving);
+            got.ok_or(FetchError::Unreachable)
+        })
+    }
+}
+
+/// #1222: the HTTP answer and the framing policy are two facts, kept with the link, and neither claims that a screen plays the page.
+#[tokio::test]
+async fn a_check_keeps_the_answer_and_the_framing_apart() {
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(Store::default()) as _);
+    let gate = Arc::new(Gate::default());
+    host.set_authorizer(Arc::clone(&gate) as _);
+    let module = SignageWeb::with_fetcher(Arc::new(Pages(Web::new(relay_core::Net::unrouted()))));
+    module.attach(&host);
+    let router = module.routes();
+    let r = Rig { module, host, answers: Arc::default(), gate, router, store: Arc::default() };
+    for (url, state, http, frame) in [
+        ("https://example.org/open", "ok", "ok", "ok"),
+        ("https://example.org/missing", "error", "error", "ok"),
+        ("https://example.org/refuses", "blocked", "ok", "blocked"),
+        ("https://example.org/missing-refuses", "blocked", "error", "blocked"),
+        ("http://192.168.1.20/menu", "unsure", "untested", "untested"),
+        ("https://example.org/no-answer", "offline", "offline", "untested"),
+    ] {
+        let (code, link) = send(&r, Method::POST, "/api/admin/signage-web/links", Some(json!({"url": url}))).await;
+        assert_eq!(code, StatusCode::OK, "{url}: {link}");
+        let c = &link["check"];
+        assert_eq!((&c["state"], &c["http"]["state"], &c["frame"]["state"]), (&json!(state), &json!(http), &json!(frame)), "{url}");
+        let (_, list) = send(&r, Method::GET, "/api/admin/signage-web", None).await;
+        assert_eq!(&list["links"].as_array().unwrap().last().unwrap()["check"], c, "{url}: saved as it was answered");
+        let differs = c["frame"]["note"].as_str().unwrap().contains("real page may differ");
+        assert_eq!(differs, http == "error" && frame == "ok", "{url}: only an error page that may be framed says so");
+        let said = c.to_string().to_lowercase();
+        assert!(!said.contains("play") && !said.contains("will show"), "{url} promises a screen: {said}");
+    }
+}
+
+#[test]
+fn a_check_saved_by_an_older_relay_is_kept_as_it_was() {
+    let old = json!({"state": "ok", "note": "The site answered with an error (503), but allows framing.", "at": "2026-12-01T10:00:00Z"});
+    let kept = clean_stored(&json!({"links": [{"url": "https://example.org/", "check": old}]}));
+    assert_eq!(kept["links"][0]["check"], old);
+    let odd = json!({"state": "ok", "http": {"state": "great", "note": 5}, "frame": "ok"});
+    let kept = clean_stored(&json!({"links": [{"url": "https://example.org/", "check": odd}]}));
+    assert_eq!(kept["links"][0]["check"], json!({"state": "ok", "note": "", "at": ""}));
 }
 
 /// Who may do what, and the audit entries kept.

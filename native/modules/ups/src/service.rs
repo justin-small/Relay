@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use relay_core::caps::{AlertButtonsCap, ALERT_BUTTONS};
 use relay_core::net::{resolve_all, UdpOptions};
 use relay_core::text::same_name;
+use relay_core::timeline::{self, Kind, Level};
 use relay_core::{snmp, Health, HealthState, Host};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
@@ -23,6 +24,15 @@ const BY: &str = "UPS monitoring";
 const REPEAT: Duration = Duration::from_secs(300);
 /// What happened that is worse than before, so the alert is raised again even if the last one was answered.
 const WORSE: [&str; 3] = ["stopped answering", "is running on battery", "has a low battery"];
+
+/// How bad each change is on the incident timeline.
+fn level(what: &str) -> Level {
+    match what {
+        "stopped answering" | "has a low battery" => Level::Error,
+        "is running on battery" => Level::Warning,
+        _ => Level::Info,
+    }
+}
 
 /// Whether to raise the alert while the trouble lasts. `since` is how long ago this module raised one, if it has.
 pub fn due(worse: bool, answered: bool, since: Option<Duration>) -> bool {
@@ -142,7 +152,7 @@ impl Service {
         let answers = self.ask_all(&settings).await;
         let low_pct = settings["low_pct"].as_i64().unwrap_or(30);
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let mut said = Vec::new();
+        let (mut said, mut first) = (Vec::new(), Vec::new());
         let alarmed = {
             let mut held = lock(&self.held);
             let watched: Vec<String> = answers.iter().map(|(u, _)| key(u)).collect();
@@ -150,9 +160,13 @@ impl Service {
             for (unit, got) in answers {
                 let state = held.units.entry(key(&unit)).or_default();
                 let name = unit["name"].as_str().unwrap_or("UPS").to_owned();
-                for what in reading::step(state, got, low_pct) {
-                    said.push((name.clone(), what));
+                let unheard = state.reading.is_none();
+                let changes = reading::step(state, got, low_pct);
+                // Trouble that ended while Relay was off is no change to this Relay, so a first answer with nothing wrong is told too.
+                if let Some(reading) = state.reading.as_ref().filter(|_| unheard && changes.is_empty()) {
+                    first.push(format!("{name}: Relay started watching it, {}", reading.source.at_first()));
                 }
+                said.extend(changes.into_iter().map(|what| (name.clone(), what)));
             }
             for (name, what) in &said {
                 held.events.push_front(json!({"at": at, "name": name, "what": what}));
@@ -161,8 +175,14 @@ impl Service {
             held.units.values().any(State::alarmed)
         };
         let worse = said.iter().any(|(_, what)| WORSE.contains(what));
+        for text in first {
+            timeline::add(&self.host, KEY, Kind::Connection, Level::Info, &text);
+        }
         for (name, what) in said {
-            self.host.record("ups.event", &format!("{name} {what}"), &name).await;
+            let text = format!("{name} {what}");
+            // The page's own list is gone after a restart; the timeline is not (#1232).
+            timeline::add(&self.host, KEY, Kind::Connection, level(what), &text);
+            self.host.record("ups.event", &text, &name).await;
         }
         self.press(alarmed, worse, settings["button"].as_str().unwrap_or(""));
     }

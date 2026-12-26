@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::proto::{cameras_from, decode, encode_event, Frame, MAX_BUSES, MAX_DEVICES};
+use crate::proto::{cameras_from, decode, encode_event, pinned, Frame, Pin, MAX_BUSES, MAX_DEVICES};
 
 /// The traffic class its connection leaves by (the port the operator assigned).
 pub const TRAFFIC: &str = "tally_arbiter";
@@ -55,6 +55,8 @@ impl Default for Timing {
 pub struct State {
     pub connected: bool,
     pub error: &'static str,
+    /// The server has said which devices it has, on this connection.
+    listed: bool,
     devices: Vec<Value>,
     buses: Vec<Value>,
     states: BTreeMap<String, BTreeSet<String>>,
@@ -117,11 +119,24 @@ impl Listener {
         lock(&self.state).cameras()
     }
 
+    /// The cameras with the pinned numbers put in.
+    pub fn pinned(&self, pins: &[Pin]) -> Vec<Value> {
+        let s = lock(&self.state);
+        pinned(s.cameras(), &s.devices, pins)
+    }
+
+    /// The devices with an id, `{"id", "name", "at"}` with the place in the list; `None` until the server has listed them.
+    pub fn devices(&self) -> Option<Vec<Value>> {
+        let s = lock(&self.state);
+        s.listed.then(|| (1..).zip(&s.devices).filter_map(|(at, d): (u64, _)| Some(json!({"id": d["id"].as_str()?, "name": d["name"].as_str().unwrap_or(""), "at": at}))).collect())
+    }
+
     fn lost(&self) {
         let was = {
             let mut s = lock(&self.state);
             let was = s.connected;
             s.connected = false;
+            s.listed = false;
             s.devices.clear();
             s.buses.clear();
             s.states.clear();
@@ -211,6 +226,7 @@ impl Listener {
                     let mut s = lock(&self.state);
                     let ids: Vec<String> = devices.iter().filter_map(|d| d["id"].as_str().map(str::to_owned)).collect();
                     s.devices = devices;
+                    s.listed = true;
                     ids.into_iter().filter(|id| s.joined.insert(id.clone())).collect()
                 };
                 for id in fresh {

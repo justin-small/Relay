@@ -10,7 +10,7 @@
   const STATE = { live: 'Live', testing: 'Testing', liveStarting: 'Starting', testStarting: 'Starting test', ready: 'Ready', created: 'Created', complete: 'Ended' };
   const HEALTH = { ok: 'Live', warn: 'Needs a look', error: 'Trouble', idle: 'Standing by' };
   let data = null;
-  let shown = '';
+  let shown = '', expectedShown = '', chooseShown = '';
   let formShown = false;
 
   const el = relayUI.el;
@@ -72,6 +72,62 @@
       c.appendChild(acts);
     }
     return c;
+  }
+
+  // The stream that is expected to go live (#1224). It only tells: nothing here starts or stops a stream.
+  const VERDICT = { live: ['Live', 'on'], waiting: ['Not live', 'idle'], ended: ['Ended', 'idle'], missing: ['Not found', 'warn'], unverified: ['Not verified', 'warn'] };
+  const FITS = { same: ['Set to this stream', 'on'], different: ['Another stream', 'warn'], unverified: ['Not verified', 'warn'] };
+  function startText(t) {
+    return t ? new Date(t * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  }
+  function expectedCard() {
+    const x = data.expected;
+    const c = el('div', 'pcard', el('div', 'phead', el('span', 'pname', 'Expected stream'), x ? pill.apply(null, VERDICT[x.verdict] || VERDICT.unverified) : null));
+    if (!x) {
+      c.appendChild(el('p', 'note', 'Choose the stream that should go live, and Relay checks that one instead of any stream on the channel.'));
+      return c;
+    }
+    c.appendChild(el('div', 'ytbc', el('h4', '', x.title || 'Untitled broadcast')));
+    c.appendChild(el('p', x.verdict === 'missing' || x.verdict === 'unverified' ? 'note err' : 'note', x.words));
+    const dl = el('dl');
+    relayUI.kv(dl, 'Starts', startText(x.start));
+    relayUI.kv(dl, 'YouTube says', STATE[x.state] || x.state);
+    relayUI.kv(dl, 'Last check', startText(x.checked_at) || 'No answer yet');
+    const e = x.encoder;
+    if (e) {
+      relayUI.kv(dl, 'Encoder', [e.name, e.sending === null ? 'not known whether it sends' : e.sending ? 'sending' : 'not sending'].filter(Boolean).join(', '));
+    }
+    c.appendChild(dl);
+    if (e) c.appendChild(el('div', 'ctl', pill.apply(null, FITS[e.event] || FITS.unverified), el('span', 'note', e.words)));
+    c.appendChild(el('div', 'pactions', link('Open the expected stream', x.watch)));
+    (x.others || []).forEach(function (o) {
+      c.appendChild(el('p', 'note', 'Also live, and not the expected stream: ' + (o.title || 'Untitled broadcast') + '. ', link('See which', o.watch)));
+    });
+    c.appendChild(el('p', 'note', 'This is what YouTube reports. To know that people can see and hear it, open the link on a phone that is not signed in.'));
+    return c;
+  }
+
+  // Drawn again only when what can be chosen changes, so a choice being made is not lost to the 15 second refresh.
+  function expectedForm() {
+    const w = data.choose;
+    const box = el('div', 'pcard');
+    function select(options, value) {
+      const s = el('select', '', options.map(function (o) { return el('option', { value: o[0], text: o[1] }); }));
+      s.value = value;
+      return s;
+    }
+    const streams = w.streams.map(function (b) { return [b.id, [b.title || 'Untitled broadcast', b.live ? 'live now' : startText(b.start)].filter(Boolean).join(' · ')]; });
+    if (w.id && !streams.some(function (o) { return o[0] === w.id; })) streams.push([w.id, w.title || w.id]);
+    const encoders = w.encoders.map(function (e) { return [e.id, e.name || e.id]; });
+    if (w.encoder && !encoders.some(function (o) { return o[0] === w.encoder; })) encoders.push([w.encoder, 'The saved encoder']);
+    const stream = select([['', 'None']].concat(streams), w.id);
+    const enc = select([['', 'None']].concat(encoders), w.encoder);
+    box.appendChild(el('div', 'ytrow', relayUI.field('Stream that should go live', stream), relayUI.field('Encoder that sends it', enc)));
+    const button = relayUI.buttons(showError);
+    box.appendChild(el('div', 'pactions',
+      button('Save', async function () { data = await send('PUT', '/api/admin/youtube/expected', { id: stream.value, encoder: stream.value ? enc.value : '' }); render(); R.okMsg('Expected stream saved.'); }, 'primary'),
+      button('Find scheduled streams', async function () { data = await send('POST', '/api/admin/youtube/expected/list'); render(); })));
+    return box;
   }
 
   function form() {
@@ -141,6 +197,19 @@
     if (sig !== shown) {
       shown = sig;
       $('ytLive').replaceChildren(liveCard());
+    }
+    const connected = !!data.account && data.account.state === 'connected';
+    const expected = JSON.stringify([data.expected, connected]);
+    if (expected !== expectedShown) {
+      expectedShown = expected;
+      $('ytExpectedNow').hidden = !connected && !data.expected;
+      $('ytExpectedNow').replaceChildren(expectedCard());
+    }
+    const choose = JSON.stringify([data.choose, connected]);
+    if (choose !== chooseShown) {
+      chooseShown = choose;
+      $('ytExpectedForm').hidden = !connected || !data.choose;
+      if (data.choose) $('ytExpectedForm').replaceChildren(expectedForm());
     }
     if (canManage && !formShown) { formShown = true; form(); }
     $('ytSettings').hidden = !canManage;

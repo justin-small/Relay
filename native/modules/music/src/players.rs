@@ -22,7 +22,8 @@ pub(crate) enum Refused {
 
 pub(crate) struct Players {
     pub(crate) host: Host,
-    seen: Mutex<Option<(Instant, Value)>>,
+    /// When it was asked, the helper that was asked, and its players.
+    seen: Mutex<Option<(Instant, String, Value)>>,
 }
 
 impl Players {
@@ -40,16 +41,18 @@ impl Players {
         helpers.0.call("music", op, args).await.map_err(|e| Refused::Said(e.0))
     }
 
-    /// The `players` list of the helper's `status`.
+    /// The `players` list of the helper's `status`. A music computer that takes over from another is asked at once: the first
+    /// one's song and volume are not its own.
     pub(crate) async fn status(&self) -> Result<Value, Refused> {
         let mut seen = self.seen.lock().await;
-        if let Some((at, players)) = seen.as_ref() {
-            if at.elapsed() < FRESH && self.helper().is_some() {
+        let helper = self.helper().ok_or(Refused::NoHelper)?;
+        if let Some((at, from, players)) = seen.as_ref() {
+            if at.elapsed() < FRESH && *from == helper {
                 return Ok(players.clone());
             }
         }
         let players = self.ask("status", json!({})).await?["players"].clone();
-        *seen = Some((Instant::now(), players.clone()));
+        *seen = Some((Instant::now(), helper, players.clone()));
         Ok(players)
     }
 

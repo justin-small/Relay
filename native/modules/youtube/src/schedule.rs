@@ -239,6 +239,8 @@ fn unbound_note(title: &str, why: &Problem) -> String {
 // ---------------------------------------------------------------- the planner
 struct State {
     upcoming: Vec<Cand>,
+    /// The upcoming broadcasts when somebody last asked for them to choose the expected one, also while nothing is scheduled from here.
+    choices: Vec<Cand>,
     streams: Option<Vec<Value>>,
     checked_at: f64,
     /// What went wrong at the last run, the most pressing first.
@@ -274,7 +276,7 @@ impl Planner {
         Arc::new(Self {
             host,
             service,
-            state: Mutex::new(State { upcoming: Vec::new(), streams: None, checked_at: 0.0, problems: Vec::new(), link_errors: BTreeMap::new(), made: Vec::new() }),
+            state: Mutex::new(State { upcoming: Vec::new(), choices: Vec::new(), streams: None, checked_at: 0.0, problems: Vec::new(), link_errors: BTreeMap::new(), made: Vec::new() }),
             wake: Notify::new(),
             lock: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
@@ -300,6 +302,7 @@ impl Planner {
         }
         let mut st = lock(&self.state);
         st.upcoming.clear();
+        st.choices.clear();
         st.streams = None;
         st.problems.clear();
         st.link_errors.clear();
@@ -760,6 +763,22 @@ impl Planner {
         let ids: Vec<String> = live.iter().map(|b| b.id.clone()).collect();
         let upcoming = lock(&self.state).upcoming.clone();
         live.into_iter().chain(upcoming.into_iter().filter(|b| !ids.contains(&b.id))).collect()
+    }
+
+    /// Read the upcoming broadcasts to choose the expected one from (1 unit). Nothing is scheduled and no link is sent.
+    pub async fn read_choices(&self) -> Result<(), Problem> {
+        let found = self.list_upcoming().await?;
+        lock(&self.state).choices = found;
+        Ok(())
+    }
+
+    /// The broadcasts the operator may choose as the expected one.
+    pub fn choices(&self) -> Vec<Cand> {
+        let mut out = self.candidates();
+        let past = now() - STALE_S;
+        let more: Vec<Cand> = lock(&self.state).choices.iter().filter(|b| b.start.is_none_or(|s| s >= past) && !out.iter().any(|x| x.id == b.id)).cloned().collect();
+        out.extend(more);
+        out
     }
 
     pub async fn push_all(&self) {

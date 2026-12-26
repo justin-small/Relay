@@ -26,3 +26,23 @@
       <div id="taList"></div>
       <p class="note" id="taEmpty">None yet.</p>
     </section>
+
+    <section>
+      <h3>Pinned numbers</h3>
+      <p class="note">A camera number follows the order of Tally Arbiter's list, so it can move to another camera when
+        that list changes. Pin a number to keep it on one device. While that device is not listed, the number shows no
+        camera. To move a number to another device, pin it again.</p>
+      <div id="taPins"></div>
+      <p class="note" id="taNoPins">No numbers are pinned.</p>
+      <div class="row">
+        <div class="field">
+          <label for="taNumber">Camera number</label>
+          <input id="taNumber" type="number" min="1" max="64" value="1">
+        </div>
+        <div class="field">
+          <label for="taDevice">Device</label>
+          <select id="taDevice"></select>
+        </div>
+      </div>
+      <div class="ctl"><button type="button" id="taPin">Pin number</button></div>
+    </section>

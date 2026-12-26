@@ -242,7 +242,9 @@ Shows whether OBS is streaming and recording and how healthy it is, switches sce
 
 ### YouTube
 
-Shows whether the church's channel is live and how many are watching, and schedules its live streams ahead of time.
+Shows whether the church's channel is live and how many are watching, and schedules its live streams ahead of time. It
+can also check that the stream you expect is the one that is live. See the
+[user guide](docs/guide/src/65-stream-and-alert-checks.md).
 
 ### REAPER
 

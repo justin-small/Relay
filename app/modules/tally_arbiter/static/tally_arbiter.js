@@ -8,6 +8,9 @@
   function showError(text) { $('taErr').textContent = text || ''; $('taErr').hidden = !text; }
 
   const send = relayUI.api;
+  const el = relayUI.el;
+  const button = relayUI.buttons(showError);
+  const PINS = '/api/admin/tally-arbiter/pins';
 
   let editing = false;
   function draw(state) {
@@ -26,10 +29,41 @@
       row.appendChild(t);
       list.appendChild(row);
     });
-    $('taHost').disabled = $('taPort').disabled = $('taSave').disabled = !can('tally_arbiter.manage');
+    const locked = !can('tally_arbiter.manage');
+    $('taHost').disabled = $('taPort').disabled = $('taSave').disabled = locked;
+    drawPins(state, locked);
+  }
+
+  function drawPins(state, locked) {
+    $('taPins').replaceChildren.apply($('taPins'), state.pins.map(function (p) {
+      const said = p.available ? relayUI.pill('pinned', 'on') : p.available === false ? relayUI.pill('unavailable', 'err') : relayUI.pill('not checked', 'idle');
+      const off = button('Unpin', async function () { keep(await send('PUT', PINS, { n: p.n, device: '' })); });
+      off.disabled = locked;
+      off.setAttribute('aria-label', 'Unpin camera ' + p.n);
+      return el('div', 'lrow', el('span', 'grow', p.n + '. ' + (p.name || 'No name'), ' ', el('small', '', 'Device ID ' + p.device)), said, off);
+    }));
+    $('taNoPins').hidden = state.pins.length > 0;
+    // Drawn again only when the devices change, so a choice being made is not lost.
+    const pick = $('taDevice'), sig = JSON.stringify(state.devices);
+    if (pick.dataset.sig !== sig) {
+      const chosen = pick.value;
+      pick.dataset.sig = sig;
+      pick.replaceChildren.apply(pick, [el('option', { value: '', text: 'Choose a device' })].concat(state.devices.map(function (d) {
+        return el('option', { value: d.id, text: d.at + '. ' + (d.name || 'No name') + ' (ID ' + d.id + ')' });
+      })));
+      pick.value = state.devices.some(function (d) { return d.id === chosen; }) ? chosen : '';
+    }
+    $('taNumber').disabled = pick.disabled = $('taPin').disabled = locked || !state.devices.length;
   }
 
   let last = '';
+  function keep(state) { last = JSON.stringify(state); draw(state); }
+  $('taPin').onclick = async function () {
+    showError('');
+    // An empty device means unpin to the server, which is the Unpin button's job.
+    if (!$('taDevice').value) { showError('Choose a device.'); return; }
+    try { keep(await send('PUT', PINS, { n: +$('taNumber').value, device: $('taDevice').value })); } catch (e) { showError(e.message); }
+  };
   async function refresh() {
     try {
       const state = await send('GET', '/api/admin/tally-arbiter');

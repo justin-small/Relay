@@ -12,12 +12,13 @@
 
   const STATE = {
     ok: ['received', 'on'], unsubscribed: ['nobody receives it', 'warn'], broken: ['cannot resolve', 'err'],
-    offline: ['device silent', 'err'], missing: ['not on Dante', 'err'], unknown: ['not checked', 'idle']
+    offline: ['device silent', 'err'], missing: ['not on Dante', 'err'], unknown: ['not checked', 'idle'],
+    ambiguous: ['more than one match', 'warn']
   };
 
   let view = 'table';
   let opened = false;  // a file is in the box and not saved yet
-  const EDGE = { ok: 'ok', unsubscribed: 'warn', broken: 'err', offline: 'err', missing: 'err', unknown: '' };
+  const EDGE = { ok: 'ok', unsubscribed: 'warn', broken: 'err', offline: 'err', missing: 'err', unknown: '', ambiguous: 'warn' };
 
   function node(cls, title, sub) { return el('div', 'smnode ' + cls, el('b', '', title), sub ? el('small', '', sub) : ''); }
   function edge(cls, text) { return el('div', 'smedge ' + cls, text ? el('small', '', text) : ''); }
@@ -25,6 +26,23 @@
   function via(live) {
     const v = live.via;
     return v ? v.switch + ' port ' + v.port + (v.label ? ' (' + v.label + ')' : '') : '';
+  }
+
+  function heardBy(list) { return list.map(function (x) { return x.device + ' ' + x.channel; }).join(', '); }
+
+  /* What tells one channel of an ambiguous name from another: its device, address, switch port and who receives it. */
+  function candidate(c) {
+    return [c.source, c.ips.join(', '), c.model, via(c), c.missed ? 'not found by the last look' : c.reachable === false ? 'does not answer' : '',
+      c.receivers.length ? 'received by ' + heardBy(c.receivers) : 'nobody receives it'].filter(Boolean).join(' · ');
+  }
+
+  function when(epoch) { return epoch ? new Date(epoch * 1000).toLocaleString() : 'at an unknown time'; }
+
+  /* An imported list is the desk as it was when its show was read, so it says when that was. */
+  function origin(o) {
+    if (!o) return '';
+    return 'From ' + o.name + '\'s show file' + (o.file ? ' ' + o.file : '') + ', read ' + when(o.read_at) + '. Changes on the desk since then are not in it. '
+      + (o.newer ? 'A newer show has been read for this desk: click Use this patch to take it. ' : '');
   }
 
   /* One line per patched channel: patch -> Dante channel -> receivers. A receive channel that is set to the
@@ -36,9 +54,12 @@
       const live = r.live;
       const st = STATE[live.state] || STATE.unknown;
       const src = node('', r.name, [r.ch ? 'CH ' + r.ch : '', r.port, r.socket, r.upstream].filter(Boolean).join(' / '));
-      const tx = live.source ? node(EDGE[live.state] || '', live.source, via(live)) : node(live.state === 'unknown' ? '' : 'err', st[0], live.why);
-      const out = [src, edge(live.source ? 'ok' : live.state === 'unknown' ? '' : 'err'), tx];
-      if (live.receivers.length) {
+      const cls = EDGE[live.state] || '';
+      const tx = live.source ? node(cls, live.source, via(live)) : node(cls, st[0], live.why);
+      const out = [src, edge(live.source ? 'ok' : cls), tx];
+      if (live.candidates) {
+        out.push(edge(cls), el('div', 'smcol', live.candidates.map(function (c) { return node(cls, c.source, candidate(c)); })));
+      } else if (live.receivers.length) {
         const col = el('div', 'smcol');
         live.receivers.forEach(function (x) {
           const bad = x.status === 'unresolved';
@@ -54,24 +75,30 @@
   }
 
   function draw(s) {
-    const bad = (s.rows || []).filter(function (r) { return r.live.state !== 'ok' && r.live.state !== 'unknown'; }).length;
-    const unchecked = (s.rows || []).filter(function (r) { return r.live.state === 'unknown'; }).length;
-    // Not checked is not good: it is counted apart from what was received.
-    const sum = [bad ? bad + ' to look at' : '', unchecked ? unchecked + ' not checked yet' : ''].filter(Boolean).join(', ');
+    const count = function (state) { return (s.rows || []).filter(function (r) { return r.live.state === state; }).length; };
+    const unchecked = count('unknown'), ambiguous = count('ambiguous');
+    const bad = (s.rows || []).length - count('ok') - unchecked - ambiguous;
+    // Neither not checked nor ambiguous is good: each is counted apart from what was received.
+    const sum = [bad ? bad + ' to look at' : '', ambiguous ? ambiguous + ' ambiguous' : '', unchecked ? unchecked + ' not checked yet' : ''].filter(Boolean).join(', ');
     $('smSum').textContent = !s.saved ? 'no list' : s.dante ? (sum || 'all received') : 'Dante off';
     const box = $('smText');
     if (document.activeElement !== box && s.saved && !opened) box.value = s.saved.text;
     $('smFile').disabled = !can('signalmap.manage');
-    $('smSaved').textContent = (s.saved ? 'Saved ' + s.saved.at.replace('T', ' ').replace('Z', ' UTC') + (s.saved.by ? ' by ' + s.saved.by : '') + '. ' : '')
+    $('smSaved').textContent = (s.saved ? 'Saved ' + s.saved.at.replace('T', ' ').replace('Z', ' UTC') + (s.saved.by ? ' by ' + s.saved.by : '') + '. ' + origin(s.saved.origin) : '')
       + (s.problems || []).join(' ');
     $('smStatus').textContent = !s.saved ? 'Paste a patch list above.'
       : !s.dante ? 'The Dante module is off, so there is no live routing to compare.' : '';
     $('smImport').hidden = !(s.desks || []).length;
     const pick = $('smDesk');
-    if (!pick.options.length || pick.dataset.n !== String(s.desks.length)) {
+    const known = JSON.stringify(s.desks || []);
+    if (pick.dataset.sig !== known) {
+      const chosen = pick.value;
       pick.replaceChildren();
-      (s.desks || []).forEach(function (d) { pick.appendChild(el('option', '', d.name + ' (' + d.channels + ' channels' + (d.file ? ', ' + d.file : '') + ')')).value = d.id; });
-      pick.dataset.n = String((s.desks || []).length);
+      (s.desks || []).forEach(function (d) {
+        pick.appendChild(el('option', '', d.name + ' (' + d.channels + ' channels' + (d.file ? ', ' + d.file : '') + ', read ' + when(d.read_at) + ')')).value = d.id;
+      });
+      if ((s.desks || []).some(function (d) { return d.id === chosen; })) pick.value = chosen;
+      pick.dataset.sig = known;
     }
     $('smUse').disabled = !can('signalmap.manage');
     $('smGraph').hidden = view !== 'graph';
@@ -83,9 +110,10 @@
       const st = STATE[r.live.state] || STATE.unknown;
       rows.appendChild(el('tr', '',
         el('td', '', r.ch), el('td', '', r.name), el('td', '', r.port), el('td', '', r.socket), el('td', '', r.upstream),
-        el('td', '', relayUI.pill(st[0], st[1]), r.live.source ? ' ' + r.live.source : '', r.live.why ? el('small', '', r.live.why) : ''),
+        el('td', '', relayUI.pill(st[0], st[1]), r.live.source ? ' ' + r.live.source : '', r.live.why ? el('small', '', r.live.why) : '',
+          (r.live.candidates || []).map(function (c) { return el('div', 'note', candidate(c)); })),
         el('td', '', via(r.live)),
-        el('td', '', r.live.receivers.map(function (x) { return x.device + ' ' + x.channel; }).join(', '))));
+        el('td', '', heardBy(r.live.receivers))));
     });
     $('smUnpatched').textContent = !s.dante ? '' : (s.unpatched.length ? s.unpatched.join(', ')
       : unchecked ? 'Not checked yet: Dante has not finished looking.' : 'Nothing: every Dante channel is in the patch list.');

@@ -77,7 +77,8 @@ try:
 
         with section("delivery"):
             r = admin.post(A + "/test")
-            eq("a test event is sent to both", r.json(), {"ok": True, "detail": "A test event was sent."})
+            eq("a test event is sent to both", r.json(),
+               {"ok": True, "detail": "A test event was sent. OSC gives no receipt: check that the receiver got it."})
             check("the webhook was called", wait_for(lambda: hooks))
             eq("the webhook got it as JSON from Relay", (hooks[0]["path"], hooks[0]["type"], hooks[0]["agent"], hooks[0]["body"]["event"],
                                                            hooks[0]["body"]["at"].endswith("Z")), ("/hook", "application/json", "Relay", "test", True))

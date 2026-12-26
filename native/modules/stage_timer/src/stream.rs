@@ -17,6 +17,9 @@ use crate::Ctx;
 
 /// A comment this often keeps a quiet connection open and lets a follower notice a dead one.
 const HEARTBEAT_S: u32 = 10;
+/// The same for a follower that asks for it (`&ping=1`): a browser never tells its page of a comment. Never sent unasked, because
+/// the signage apps take whatever is on this stream for the clock and would show a blank one.
+const PING: &[u8] = b"data: {\"type\":\"ping\"}\n\n";
 
 struct Frames(mpsc::Receiver<Bytes>);
 
@@ -39,7 +42,7 @@ fn shown(mut v: Value) -> Value {
     v
 }
 
-pub fn follow(c: Ctx, permit: OwnedSemaphorePermit) -> Response {
+pub fn follow(c: Ctx, permit: OwnedSemaphorePermit, ping: bool) -> Response {
     let (tx, rx) = mpsc::channel::<Bytes>(4);
     let mut changed = c.clock.changed.subscribe();
     let shutdown = c.host.shutdown.clone();
@@ -66,7 +69,7 @@ pub fn follow(c: Ctx, permit: OwnedSemaphorePermit) -> Response {
             }
             if quiet >= HEARTBEAT_S {
                 quiet = 0;
-                if tx.send(Bytes::from_static(b": keepalive\n\n")).await.is_err() {
+                if tx.send(Bytes::from_static(if ping { PING } else { b": keepalive\n\n" })).await.is_err() {
                     return;
                 }
             }

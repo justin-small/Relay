@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use relay_core::caps::{DriveResult, LinkTrack, PlanLink, PLAN_LINK};
-use relay_core::testkit::Store;
+use relay_core::testkit::{call, Gate, Store};
 use relay_core::{Host, Module, SettingsStore, Shutdown};
 use relay_module_song_key::midiport::{Out, Ports};
 use relay_module_song_key::rtp::Timing;
@@ -162,6 +162,90 @@ async fn a_song_going_live_sends_its_key_once_on_every_output() {
     assert!(tokio::time::timeout(Duration::from_millis(200), osc.recv_from(&mut buf)).await.is_err(), "nothing to send yet");
     late.lock().unwrap().push(json!({"id": "9", "type": "song", "title": "New One", "key": "D"}));
     assert_eq!(read(&osc).await.0, wire::osc_key(&key::parse("D").unwrap()));
+    module.stop().await;
+}
+
+/// Accept every invitation that comes, old ones included. A key arriving meanwhile is a failure.
+async fn rejoin(socket: &UdpSocket) {
+    let mut buf = [0u8; 512];
+    loop {
+        let (n, from) = socket.recv_from(&mut buf).await.unwrap();
+        if buf.starts_with(b"\xff\xffIN") {
+            let token = u32::from_be_bytes(buf[8..12].try_into().unwrap());
+            socket.send_to(&wire::invite(*b"OK", token, 1, "Desk"), from).await.unwrap();
+        }
+        assert!(buf.starts_with(b"\xff\xffIN") || wire::session(&buf[..n]).is_some(), "coming back sends no key by itself");
+    }
+}
+
+/// The admin page's view, or the answer to a send.
+async fn ask(module: &SongKey, method: &str, uri: &str) -> Value {
+    let (status, text) = call(module.routes(), method, uri, &json!({})).await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Look at the page until `seen` says so.
+async fn shows(module: &SongKey, seen: impl Fn(&Value) -> bool) -> Value {
+    let mut every = tokio::time::interval(Duration::from_millis(10));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            every.tick().await;
+            let page = ask(module, "GET", "/api/admin/song-key").await;
+            if seen(&page) {
+                return page;
+            }
+        }
+    })
+    .await
+    .expect("the page shows it")
+}
+
+/// The rtpMIDI link drops during a key change (#1228): the page says the key was missed, coming back sends nothing by itself, and
+/// Send key sends the current one once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_missed_while_rtpmidi_was_down_goes_only_when_it_is_sent_by_hand() {
+    let (control, data, rtp_port) = pair().await;
+    let store = Arc::new(Store::default());
+    store.put("song_key", json!({"rtp_host": "127.0.0.1", "rtp_port": rtp_port, "planning_center": false}));
+    let host = Host::new(Shutdown::new()).with_store(store as _);
+    let gate = Arc::new(Gate::default());
+    gate.holds_everything();
+    host.set_authorizer(gate);
+    let tracks = || vec![LinkTrack { service_type: "100".to_owned(), items: vec![json!({"id": "2", "type": "song", "title": "Amazing Grace", "key": "G"})], ..LinkTrack::default() }];
+    host.provide("planning_center", PLAN_LINK, Arc::new(PlanLink { connected: Box::new(|| true), tracks: Box::new(tracks), drive: Box::new(|_, _, _, _| Box::pin(async { DriveResult::default() })) }));
+    let timing = Timing { invite: Duration::from_millis(500), sync: Duration::from_millis(200), lost: Duration::from_secs(60) };
+    let module = SongKey::with(Arc::new(Desk::default()), Duration::from_millis(20), timing);
+    module.attach(&host);
+    module.start(host.clone(), json!({})).await.unwrap();
+    accept(&control).await;
+    accept(&data).await;
+    shows(&module, |p| p["rtp"] == "up").await;
+
+    let (_, relay) = read(&data).await;
+    data.send_to(&wire::invite(*b"BY", 0, 1, "Desk"), relay).await.unwrap();
+    shows(&module, |p| p["rtp"] == "waiting").await;
+    host.announce("presentation.up", "Amazing Grace");
+    let page = shows(&module, |p| p["last"].is_object()).await;
+    assert_eq!((&page["last"]["key"], &page["last"]["missed"]), (&json!("G"), &json!(["rtpMIDI is down"])));
+
+    // The desk comes back: it answers each invitation until one session is whole.
+    tokio::select! {
+        () = rejoin(&control) => {}
+        () = rejoin(&data) => {}
+        _ = shows(&module, |p| p["rtp"] == "up") => {}
+    }
+
+    let page = ask(&module, "POST", "/api/admin/song-key/send").await;
+    assert_eq!((&page["last"]["key"], &page["last"]["missed"]), (&json!("G"), &json!([])));
+    let midi = loop {
+        let (p, _) = read(&data).await;
+        if wire::session(&p).is_none() {
+            break p;
+        }
+    };
+    assert_eq!(midi[2..4], [0, 1], "the first message of the new session: nothing went before it");
+    assert_eq!(&midi[12..], [2, 0xC0, 7]);
     module.stop().await;
 }
 

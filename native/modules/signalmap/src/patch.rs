@@ -174,14 +174,15 @@ pub fn switch_ports(devices: &[Value], unifi: Option<&[Value]>) -> BTreeMap<Stri
         .filter(|g| matches!(text_of(g, "kind"), "switch" | "gateway") || g.get("ports").is_some_and(|p| p.as_array().is_some_and(|a| !a.is_empty())))
         .filter_map(|g| Some((g.get("mac")?.as_str()?, g)))
         .collect();
-    let by_ip: BTreeMap<&str, &Value> = unifi
-        .iter()
-        .filter(|g| !text_of(g, "ip").is_empty() && !text_of(g, "uplink_mac").is_empty() && g.get("uplink_port").is_some_and(|p| !p.is_null()))
-        .map(|g| (text_of(g, "ip"), g))
-        .collect();
+    // An address two entries claim on different ports (a replaced box and the one before it) says nothing about which port it is.
+    let mut by_ip: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
+    for g in unifi.iter().filter(|g| !text_of(g, "ip").is_empty() && !text_of(g, "uplink_mac").is_empty() && g.get("uplink_port").is_some_and(|p| !p.is_null())) {
+        let port = |v: &Value| (v["uplink_mac"].clone(), v["uplink_port"].clone());
+        by_ip.entry(text_of(g, "ip")).and_modify(|have| *have = have.filter(|h| port(h) == port(g))).or_insert(Some(g));
+    }
     let mut out = BTreeMap::new();
     for d in devices {
-        let c = list(d, "ips").filter_map(Value::as_str).find_map(|ip| by_ip.get(ip).copied());
+        let c = list(d, "ips").filter_map(Value::as_str).find_map(|ip| by_ip.get(ip).copied().flatten());
         let sw = c.and_then(|c| gear.get(text_of(c, "uplink_mac")).copied());
         if let (Some(c), Some(sw)) = (c, sw) {
             let label = match text_of(c, "port_name") {
@@ -195,8 +196,8 @@ pub fn switch_ports(devices: &[Value], unifi: Option<&[Value]>) -> BTreeMap<Stri
 }
 
 /// Each row with `live`: `{"state", "source", "receivers", "why"}` where state is one of `unknown` (Dante is off or not scanned yet), `missing` (no such
-/// transmit channel), `offline` (its device does not answer), `unsubscribed` (nobody receives it), `broken` (a receive channel names it but cannot find it) or
-/// `ok`. Also `unpatched`: transmit channels no row names.
+/// transmit channel), `offline` (its device does not answer), `unsubscribed` (nobody receives it), `broken` (a receive channel names it but cannot find it),
+/// `ambiguous` (more than one channel has the name; `candidates` says which, and on which device) or `ok`. Also `unpatched`: transmit channels no row names.
 pub fn join(rows: &[Value], devices: Option<&[Value]>, net: &BTreeMap<String, Value>, local: &BTreeSet<String>) -> Value {
     let Some(devices) = devices else {
         let unknown: Vec<Value> = rows.iter().map(|r| with_live(r, json!({"state": "unknown", "source": "", "receivers": [], "why": "Dante is off or has not looked yet."}))).collect();
@@ -214,16 +215,31 @@ pub fn join(rows: &[Value], devices: Option<&[Value]>, net: &BTreeMap<String, Va
             }
         }
     }
+    let receivers = |source: &str| -> Vec<Value> {
+        listeners
+            .get(&fold(source))
+            .into_iter()
+            .flatten()
+            .map(|(d, s)| json!({"device": d["name"], "channel": s["channel"], "status": s["status"], "relay": list(d, "ips").filter_map(Value::as_str).any(|ip| local.contains(ip))}))
+            .collect()
+    };
     for r in rows {
         let found = channels.get(&fold(text_of(r, "name"))).map_or(&[][..], Vec::as_slice);
-        let live = if let Some((source, dev)) = found.first() {
-            used.extend(found.iter().map(|(s, _)| s.clone()));
-            let recv: Vec<Value> = listeners
-                .get(&fold(source))
-                .into_iter()
-                .flatten()
-                .map(|(d, s)| json!({"device": d["name"], "channel": s["channel"], "status": s["status"], "relay": list(d, "ips").filter_map(Value::as_str).any(|ip| local.contains(ip))}))
+        used.extend(found.iter().map(|(s, _)| s.clone()));
+        let live = if found.len() > 1 {
+            // Which one the desk means cannot be told from the name, so none is chosen and none is called received.
+            let candidates: Vec<Value> = found
+                .iter()
+                .map(|(source, d)| {
+                    let name = text_of(d, "name");
+                    json!({"source": source, "device": name, "ips": list(d, "ips").collect::<Vec<_>>(), "model": text_of(d, "model"), "reachable": d.get("reachable").cloned().unwrap_or(Value::Null),
+                           "missed": d.get("missed").and_then(Value::as_u64).unwrap_or(0) > 0, "via": net.get(name).cloned().unwrap_or(Value::Null), "receivers": receivers(source)})
+                })
                 .collect();
+            let why = format!("{} Dante channels have this name. Write it as {} in the patch list to say which one.", found.len(), found.first().map_or("name@device", |(s, _)| s));
+            json!({"state": "ambiguous", "source": "", "device": "", "via": Value::Null, "receivers": [], "candidates": candidates, "why": why})
+        } else if let Some((source, dev)) = found.first() {
+            let recv = receivers(source);
             let name = text_of(dev, "name");
             let (state, why) = if dev.get("reachable") == Some(&json!(false)) {
                 ("offline", format!("{name} does not answer on its control port."))
@@ -234,8 +250,7 @@ pub fn join(rows: &[Value], devices: Option<&[Value]>, net: &BTreeMap<String, Va
             } else {
                 ("ok", String::new())
             };
-            let same = if found.len() > 1 { " Another channel has the same name." } else { "" };
-            json!({"state": state, "source": source, "device": name, "via": net.get(name).cloned().unwrap_or(Value::Null), "receivers": recv, "why": format!("{why}{same}")})
+            json!({"state": state, "source": source, "device": name, "via": net.get(name).cloned().unwrap_or(Value::Null), "receivers": recv, "why": why})
         } else {
             json!({"state": "missing", "source": "", "receivers": [], "why": "No Dante channel has this name."})
         };
@@ -281,6 +296,7 @@ pub fn hops(joined: &[Value], devices: &[Value]) -> Vec<Value> {
         let (to, state) = match text_of(live, "state") {
             "unknown" => (json!({"id": format!("signalmap:desk:{i}"), "name": format!("CH {}", text_of(r, "ch")), "device": "Desk"}), "unknown"),
             "missing" => (json!({"id": format!("signalmap:missing:{i}"), "name": "Not on Dante", "device": ""}), "differs"),
+            "ambiguous" => (json!({"id": format!("signalmap:ambiguous:{i}"), "name": "More than one channel has this name", "device": ""}), "unknown"),
             state => (transmit_point(&channels, text_of(live, "source")), if matches!(state, "offline" | "unsubscribed") { "differs" } else { "ok" }),
         };
         out.push(hop(&row, &to, "patch list", state, if state == "ok" { "" } else { why }));

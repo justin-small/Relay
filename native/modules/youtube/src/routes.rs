@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Request, State};
+use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -11,9 +12,10 @@ use relay_core::gate::gate;
 use relay_core::Host;
 use serde_json::{json, Value};
 
-use crate::schedule::{Planner, NO_PC};
+use crate::expected::Encoders;
+use crate::schedule::{Cand, Planner, NO_PC};
 use crate::service::Service;
-use crate::settings::{clean_links, clean_schedule, clean_settings, is_pid, is_rid};
+use crate::settings::{clean_expected, clean_links, clean_schedule, clean_settings, is_pid, is_rid};
 use crate::web::{error, object};
 use crate::KEY;
 
@@ -30,9 +32,82 @@ fn change<T>(host: &Host, with: impl FnOnce(&mut Value) -> Result<T, Response>) 
 }
 
 // ---------------------------------------------------------------- live status
+/// The live status with the expected stream (#1224) and, for whoever may choose it, what it can be chosen from.
+async fn page(c: &Ctx, parts: &Parts) -> Value {
+    let encoders = Encoders::for_caller(&c.host, parts).await;
+    let mut out = c.service.snapshot();
+    out["expected"] = c.service.expected(crate::now(), &encoders);
+    if c.host.caller(parts).await.is_some_and(|who| who.can("youtube.manage")) {
+        let choice = c.service.choice();
+        out["choose"] = json!({"id": choice.id, "title": choice.title, "start": choice.start, "encoder": choice.encoder,
+            "streams": c.planner.choices().iter().map(Cand::to_json).collect::<Vec<_>>(),
+            "encoders": encoders.shown.iter().map(|e| json!({"id": e.id, "name": e.name})).collect::<Vec<_>>()});
+    }
+    out
+}
+
+/// Read the channel's upcoming streams, to choose the expected one from (1 unit of quota).
+async fn expected_list(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    if let Some(why) = not_asked(&c) {
+        return why;
+    }
+    if let Err(e) = c.planner.read_choices().await {
+        return error(400, e.words());
+    }
+    Json(page(&c, &parts).await).into_response()
+}
+
+/// The stream that is expected to go live, and the encoder paired with it. An empty id ends the check. Only streams Relay read from the channel, and
+/// encoders it knows, are taken; the title and the start time come from YouTube, not from the browser.
+async fn expected_save(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let encoders = Encoders::for_caller(&c.host, &parts).await;
+    let streams = c.planner.choices();
+    let saved = change(&c.host, |raw| {
+        let cur = clean_expected(&raw["expected"]);
+        let mut new = cur.clone();
+        if let Some(id) = payload.get("id").filter(|id| **id != cur["id"]) {
+            if *id == json!("") {
+                new = json!({});
+            } else {
+                let Some(b) = streams.iter().find(|b| *id == json!(b.id)) else { return Err(error(400, "Choose one of the streams in the list.")) };
+                new["id"] = json!(b.id);
+                new["title"] = json!(b.title);
+                new["start"] = json!(b.start);
+            }
+        }
+        if let Some(encoder) = payload.get("encoder").filter(|e| **e != cur["encoder"]) {
+            if *encoder != json!("") && !encoders.shown.iter().any(|e| *encoder == json!(e.id)) {
+                return Err(error(400, "Choose one of the encoders in the list."));
+            }
+            new["encoder"] = encoder.clone();
+        }
+        let new = clean_expected(&new);
+        raw["expected"] = new.clone();
+        Ok((cur, new))
+    });
+    let (cur, new) = match saved {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
+    if new != cur {
+        let what = if new["id"] == json!("") { "Stopped checking for an expected YouTube stream" } else { "Chose the YouTube stream to check for" };
+        c.host.note(&parts, "youtube.expected", what, new["title"].as_str().unwrap_or(""), Some(json!({"video": new["id"], "encoder": new["encoder"]}))).await;
+    }
+    if new["id"] != cur["id"] {
+        c.service.look_up_choice().await;
+    }
+    Json(page(&c, &parts).await).into_response()
+}
+
 async fn admin_state(State(c): State<Ctx>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    let mut out = c.service.snapshot();
+    let mut out = page(&c, &parts).await;
     out["account"] = c.service.account.status_for(&parts, "youtube.manage").await;
     Json(out).into_response()
 }
@@ -83,7 +158,7 @@ async fn admin_settings(State(c): State<Ctx>, req: Request) -> Response {
         c.service.clear_wait();
     }
     c.service.poke();
-    Json(c.service.snapshot()).into_response()
+    Json(page(&c, &parts).await).into_response()
 }
 
 /// While YouTube said to wait, Check now says why it asked nothing.
@@ -92,12 +167,13 @@ fn not_asked(c: &Ctx) -> Option<Response> {
 }
 
 /// Check now (costs quota, so only for the people who set it up).
-async fn admin_check(State(c): State<Ctx>) -> Response {
+async fn admin_check(State(c): State<Ctx>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
     if let Some(why) = not_asked(&c) {
         return why;
     }
-    c.service.check().await;
-    Json(c.service.snapshot()).into_response()
+    c.service.check_now().await;
+    Json(page(&c, &parts).await).into_response()
 }
 
 // ---------------------------------------------------------------- scheduled streams and Publishing links (#411)
@@ -245,6 +321,8 @@ pub fn router(c: Ctx) -> Router {
         .route("/api/admin/youtube", view(get(admin_state)))
         .route("/api/admin/youtube/settings", manage(put(admin_settings)))
         .route("/api/admin/youtube/check", manage(post(admin_check)))
+        .route("/api/admin/youtube/expected", manage(put(expected_save)))
+        .route("/api/admin/youtube/expected/list", manage(post(expected_list)))
         .route("/api/admin/youtube/schedule", view(get(schedule_state)).merge(manage(put(schedule_save))))
         .route("/api/admin/youtube/schedule/check", manage(post(schedule_check)))
         .route("/api/admin/youtube/streams", manage(get(stream_keys)))

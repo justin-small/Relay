@@ -33,10 +33,10 @@ impl Ctx {
         detail(503, "The database is not available yet.")
     }
 
-    /// The saved patch as `(saved_at, saved_by, source)`.
-    async fn saved(&self) -> Result<Option<(String, String, String)>, Response> {
+    /// The saved patch as `(saved_at, saved_by, source, origin)`.
+    async fn saved(&self) -> Result<Option<(String, String, String, String)>, Response> {
         let Some(pool) = self.pool() else { return Err(Self::unavailable()) };
-        sqlx::query_as::<_, (String, String, String)>("select saved_at, saved_by, source from signalmap_patch where id = 1").fetch_optional(&pool).await.map_err(|_| Self::unavailable())
+        sqlx::query_as::<_, (String, String, String, String)>("select saved_at, saved_by, source, origin from signalmap_patch where id = 1").fetch_optional(&pool).await.map_err(|_| Self::unavailable())
     }
 
     /// The Dante devices as Dante last read them, or `None` while Dante is off or has not scanned.
@@ -44,7 +44,7 @@ impl Ctx {
         let read = self.host.using::<DeviceList>(DANTE_ROUTING)?;
         let devices: Vec<Value> = (read.0)()
             .iter()
-            .map(|d| json!({"key": d["key"], "name": d["name"], "ips": if d["ips"].is_null() { json!([]) } else { d["ips"].clone() }, "reachable": d.get("reachable").cloned().unwrap_or(Value::Null), "transmit": d["transmit"], "subscriptions": d.get("subscriptions").cloned().unwrap_or(Value::Null)}))
+            .map(|d| json!({"key": d["key"], "name": d["name"], "ips": if d["ips"].is_null() { json!([]) } else { d["ips"].clone() }, "reachable": d.get("reachable").cloned().unwrap_or(Value::Null), "model": d["model"], "missed": d["missed"], "transmit": d["transmit"], "subscriptions": d.get("subscriptions").cloned().unwrap_or(Value::Null)}))
             .collect();
         (!devices.is_empty()).then_some(devices)
     }
@@ -86,13 +86,20 @@ impl Ctx {
         let unifi = self.unifi();
         let net = patch::switch_ports(devices.as_deref().unwrap_or(&[]), unifi.as_deref());
         let local = self.local();
+        let desks = self.desks();
+        // The show file the list was filled from, and whether the sound desk module has read another for that desk since.
+        let origin = saved.as_ref().and_then(|s| serde_json::from_str::<Value>(&s.3).ok()).filter(Value::is_object).map(|mut o| {
+            let read_at = |v: &Value| v["read_at"].as_f64().unwrap_or(0.0);
+            o["newer"] = json!(desks.iter().any(|d| d["desk"] == o["desk"] && read_at(d) > read_at(&o)));
+            o
+        });
         let mut out = json!({
-            "saved": saved.as_ref().map_or(Value::Null, |s| json!({"at": s.0, "by": s.1, "text": s.2})),
+            "saved": saved.as_ref().map_or(Value::Null, |s| json!({"at": s.0, "by": s.1, "text": s.2, "origin": origin})),
             "problems": problems,
             "dante": self.host.using::<DeviceList>(DANTE_ROUTING).is_some(),
             "unifi": unifi.is_some(),
-            "desks": self.desks().iter().map(|d| json!({
-                "id": d["desk"], "name": d["name"], "model": d["model"], "file": d.get("file").cloned().unwrap_or_else(|| json!("")),
+            "desks": desks.iter().map(|d| json!({
+                "id": d["desk"], "name": d["name"], "model": d["model"], "read_at": d["read_at"], "file": d.get("file").cloned().unwrap_or_else(|| json!("")),
                 "channels": d["inputs"].as_array().map_or(0, |i| i.iter().filter(|r| r["named"].as_bool().unwrap_or(false)).count()),
             })).collect::<Vec<_>>(),
         });
@@ -102,15 +109,16 @@ impl Ctx {
         Json(out).into_response()
     }
 
-    async fn store(&self, parts: &axum::http::request::Parts, raw: &str, count: usize, what: &str) -> Result<(), Response> {
+    async fn store(&self, parts: &axum::http::request::Parts, raw: &str, count: usize, what: &str, origin: &str) -> Result<(), Response> {
         let Some(pool) = self.pool() else { return Err(Self::unavailable()) };
         let who = self.host.caller(parts).await.map_or_default(|c| c.shown().to_owned());
         let wrote = sqlx::query(
-            "insert into signalmap_patch (id, saved_at, saved_by, source) values (1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?) \
-             on conflict(id) do update set saved_at = excluded.saved_at, saved_by = excluded.saved_by, source = excluded.source",
+            "insert into signalmap_patch (id, saved_at, saved_by, source, origin) values (1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?, ?) \
+             on conflict(id) do update set saved_at = excluded.saved_at, saved_by = excluded.saved_by, source = excluded.source, origin = excluded.origin",
         )
         .bind(who)
         .bind(raw)
+        .bind(origin)
         .execute(&pool)
         .await;
         if wrote.is_err() {
@@ -144,7 +152,7 @@ async fn save(State(c): State<Ctx>, req: Request) -> Response {
         let why: Vec<&str> = problems.iter().take(3).map(String::as_str).collect();
         return detail(400, &format!("Relay found no rows with a name. {}", why.join(" ")));
     }
-    if let Err(r) = c.store(&parts, raw, rows.len(), "Saved a patch list").await {
+    if let Err(r) = c.store(&parts, raw, rows.len(), "Saved a patch list", "").await {
         return r;
     }
     c.state().await
@@ -164,7 +172,8 @@ async fn import_desk(State(c): State<Ctx>, req: Request) -> Response {
         return detail(400, "That show has no named input channels.");
     }
     let name = desk["name"].as_str().unwrap_or("").to_owned();
-    if let Err(r) = c.store(&parts, &raw, rows.len(), &format!("Imported {name}'s patch")).await {
+    let origin = json!({"desk": desk["desk"], "name": desk["name"], "file": desk["file"], "read_at": desk["read_at"]}).to_string();
+    if let Err(r) = c.store(&parts, &raw, rows.len(), &format!("Imported {name}'s patch"), &origin).await {
         return r;
     }
     c.state().await

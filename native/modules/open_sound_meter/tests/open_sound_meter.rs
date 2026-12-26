@@ -129,13 +129,17 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_of(OpenSoundMeter::new())
+}
+
+fn rig_of(module: OpenSoundMeter) -> Rig {
     let store = Arc::new(Store::default());
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let meters = Arc::new(Meters::default());
     host.provide("core", METERING, Arc::new(MeteringCap(std::sync::Arc::clone(&meters) as _)));
-    let module = Arc::new(OpenSoundMeter::new());
+    let module = Arc::new(module);
     module.attach(&host);
     Rig { module, host, store, meters, board }
 }
@@ -213,6 +217,54 @@ async fn a_real_udp_packet_reaches_the_meters() {
     r.module.stop().await;
     assert_eq!(r.state()["listening"], json!(false), "stopped");
     assert_eq!(r.meters.label("open_sound_meter"), None, "off withdraws the source");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn packets_arriving_are_not_the_same_as_readings() {
+    let r = rig_of(OpenSoundMeter::new().with_fresh(Duration::from_millis(400)));
+    let port = free_port().await;
+    r.store.replace("open_sound_meter", &json!({"port": port})).unwrap();
+    r.start().await;
+    // Handed over as the socket hands them over. The socket itself is `a_real_udp_packet_reaches_the_meters`: here a test running beside this one could
+    // be given the same free port, and take a packet meant for it.
+    let hear = |data: &[u8]| r.module.service().unwrap().packet(data);
+    let feed = |name: &'static str| r.state()["feed"] == json!(name);
+    assert!(feed("never"));
+
+    hear(b"what is this");
+    assert!(feed("unrecognized"));
+    assert_eq!(r.module.health().detail.as_ref(), "Listening, but no sound level was found in what arrived");
+    assert_eq!(r.module.test().await, json!({"ok": false, "detail": "Packets have arrived, but Relay found no sound level in them."}));
+    assert_eq!(r.meters.reading("open_sound_meter"), None);
+
+    // Silence that is measured is a reading.
+    hear(b"LAF=0.0");
+    assert!(feed("receiving"));
+    assert_eq!(r.meters.reading("open_sound_meter").unwrap()["a_fast"], json!(0.0));
+    assert_eq!((r.module.health().state, r.module.test().await["ok"].clone()), (HealthState::Ok, json!(true)));
+
+    // The feed stops: lost, and not "nothing heard yet".
+    assert!(until(4.0, || feed("lost")).await);
+    let h = r.module.health();
+    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Warn, "Listening, but the readings have stopped"));
+    assert_eq!(r.module.test().await, json!({"ok": false, "detail": "The readings have stopped. Nothing is arriving now."}));
+    assert_eq!(r.state()["heard"], json!(false));
+
+    // Packets that hold no level do not bring it back, and the test tells the two apart.
+    hear(b"still here");
+    assert!(feed("lost"));
+    assert_eq!(r.module.test().await["detail"], json!("The readings have stopped. Packets still arrive, but Relay finds no sound level in them."));
+
+    hear(b"LAF=61");
+    assert!(feed("receiving"), "it recovers");
+
+    // Its network port moves and nothing comes: still lost. Another UDP port is another feed.
+    r.module.network_changed();
+    assert!(until(4.0, || feed("lost")).await);
+    let next = free_port().await;
+    r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"port": next}))).await;
+    assert!(feed("never"));
+    r.module.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

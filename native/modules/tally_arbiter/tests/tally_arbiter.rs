@@ -140,6 +140,8 @@ struct Fake {
     sockets: Mutex<Vec<mpsc::UnboundedSender<String>>>,
     /// Fallen off the network: nothing more is answered, and the socket stays open.
     silent: std::sync::atomic::AtomicBool,
+    /// The devices it lists now, `(id, name)`; none is the usual two.
+    devices: Mutex<Option<Vec<(&'static str, &'static str)>>>,
 }
 
 fn state_for(fake: &Fake, device: &str) -> Value {
@@ -181,7 +183,7 @@ async fn serve(fake: Arc<Fake>) -> u16 {
                                         continue;
                                     }
                                     let reply = match name.as_str() {
-                                        "devices" => Some(encode_event("devices", &[json!([{"id": "d1", "name": "Wide"}, {"id": "d2", "name": "Pastor"}])])),
+                                        "devices" => Some(encode_event("devices", &[fake.listed()])),
                                         "bus_options" => Some(encode_event("bus_options", &[json!(buses())])),
                                         "listenerclient_connect" => Some(encode_event("device_states", &[state_for(&fake, args[0]["deviceId"].as_str().unwrap_or(""))])),
                                         _ => None,
@@ -202,6 +204,13 @@ async fn serve(fake: Arc<Fake>) -> u16 {
 }
 
 impl Fake {
+    fn listed(&self) -> Value {
+        let devices = self.devices.lock().unwrap().clone().unwrap_or_else(|| vec![("d1", "Wide"), ("d2", "Pastor")]);
+        devices.iter().map(|(id, name)| json!({"id": id, "name": name})).collect()
+    }
+    fn list(&self, devices: &[(&'static str, &'static str)]) {
+        *self.devices.lock().unwrap() = Some(devices.to_vec());
+    }
     fn push(&self, device: &str) {
         let frame = encode_event("device_states", &[state_for(self, device)]);
         for s in self.sockets.lock().unwrap().iter() {
@@ -351,6 +360,112 @@ async fn follows_a_server_and_publishes_into_the_tally() {
     assert_eq!(r.state()["connected"], json!(false));
 }
 
+/// What each number shows on the camera screens: `(number, name, program, preview)`.
+type Shown = Vec<(u64, String, bool, bool)>;
+
+impl Rig {
+    fn shown(&self) -> Shown {
+        self.screens.from("tally_arbiter").unwrap_or_default().iter().map(|c| (c["n"].as_u64().unwrap(), c["name"].as_str().unwrap().to_owned(), c["program"] == true, c["preview"] == true)).collect()
+    }
+    async fn shows(&self, step: &str, want: &[(u64, &str, bool, bool)]) {
+        let want: Shown = want.iter().map(|(n, name, pg, pv)| (*n, (*name).to_owned(), *pg, *pv)).collect();
+        assert!(until(4.0, || self.shown() == want).await, "{step}: {:?}", self.shown());
+    }
+    async fn pin(&self, n: u64, device: &str) -> (StatusCode, Value) {
+        self.send(Method::PUT, &format!("{A}/pins"), Some(json!({"n": n, "device": device}))).await
+    }
+}
+
+/// B is on program and A on preview throughout.
+async fn a_and_b() -> (Arc<Fake>, Rig) {
+    let fake = Arc::new(Fake::default());
+    fake.states.lock().unwrap().extend([("a".to_owned(), BTreeSet::from(["pv"])), ("b".to_owned(), BTreeSet::from(["pg"]))]);
+    fake.list(&[("b", "B")]);
+    let port = serve(Arc::clone(&fake)).await;
+    let r = rig(fast());
+    r.address(port);
+    r.start().await;
+    r.shows("only B", &[(1, "B", true, false)]).await;
+    (fake, r)
+}
+
+/// #1226: a number is a place in Tally Arbiter's list, so the link for camera 1 moves from B to A and back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpinned_number_follows_the_list() {
+    let (fake, r) = a_and_b().await;
+    fake.list(&[("a", "A"), ("b", "B")]);
+    r.shows("A put in ahead of B", &[(1, "A", false, true), (2, "B", true, false)]).await;
+    fake.list(&[("b", "B"), ("a", "A")]);
+    r.shows("the order reversed", &[(1, "B", true, false), (2, "A", false, true)]).await;
+    fake.hang_up();
+    assert!(until(4.0, || r.screens.from("tally_arbiter").is_none()).await);
+    r.shows("reconnected", &[(1, "B", true, false), (2, "A", false, true)]).await;
+    fake.list(&[("a", "A")]);
+    r.shows("B removed", &[(1, "A", false, true)]).await;
+    assert_eq!(r.store.read("tally_arbiter").unwrap().get("pins"), None, "nothing is stored for numbers nobody pinned");
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_number_shows_its_device_or_nothing() {
+    let (fake, r) = a_and_b().await;
+    let (status, state) = r.pin(1, "b").await;
+    assert_eq!((status, &state["pins"]), (StatusCode::OK, &json!([{"n": 1, "device": "b", "name": "B", "available": true}])));
+
+    fake.list(&[("a", "A"), ("b", "B")]);
+    // Number 2 is not pinned, so it is still the second place.
+    r.shows("A put in ahead of B", &[(1, "B", true, false), (2, "B", true, false)]).await;
+    fake.list(&[("b", "B"), ("a", "A")]);
+    r.shows("the order reversed", &[(1, "B", true, false), (2, "A", false, true)]).await;
+    fake.hang_up();
+    assert!(until(4.0, || r.screens.from("tally_arbiter").is_none()).await);
+    r.shows("reconnected", &[(1, "B", true, false), (2, "A", false, true)]).await;
+
+    // Gone, with another device of the same name in its place: number 1 is nobody's.
+    fake.list(&[("other", "B"), ("a", "A")]);
+    r.shows("B removed", &[(2, "A", false, true)]).await;
+    assert_eq!(r.state()["pins"], json!([{"n": 1, "device": "b", "name": "B", "available": false}]));
+    let h = r.module.health();
+    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Warn, "Connected, but the device pinned to camera 1 is not listed"));
+
+    // An admin gives the number to another device, and later lets it follow the list again.
+    assert_eq!(r.pin(1, "b").await, (StatusCode::BAD_REQUEST, json!({"error": "Tally Arbiter does not list that device now."})));
+    assert_eq!(r.pin(1, "a").await.0, StatusCode::OK);
+    r.shows("remapped", &[(1, "A", false, true), (2, "A", false, true)]).await;
+    assert_eq!(r.pin(1, "").await.1["pins"], json!([]));
+    r.shows("unpinned", &[(1, "B", false, false), (2, "A", false, true)]).await;
+    assert_eq!(r.module.health().state, HealthState::Ok);
+    let pins: Vec<String> = r.board.notes.lock().unwrap().iter().filter(|n| n.0 == "tally_arbiter.pin").map(|n| n.1.clone()).collect();
+    assert_eq!(pins, ["Camera 1: B", "Camera 1: A", "Camera 1"]);
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pins_are_an_admins_and_outlive_the_connection_and_a_changed_address() {
+    let (fake, r) = a_and_b().await;
+    r.board.refuse_manage.store(true, Ordering::SeqCst);
+    assert_eq!(r.pin(1, "b").await.0, StatusCode::FORBIDDEN);
+    r.board.refuse_manage.store(false, Ordering::SeqCst);
+    for bad in [json!({"n": 0, "device": "b"}), json!({"n": 65, "device": "b"}), json!({"device": "b"}), json!({"n": 1})] {
+        assert_eq!(r.send(Method::PUT, &format!("{A}/pins"), Some(bad.clone())).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(r.pin(7, "b").await.0, StatusCode::OK);
+    r.shows("a number past the end of the list", &[(1, "B", true, false), (7, "B", true, false)]).await;
+
+    let (_, off) = r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"host": "127.0.0.1", "port": 1}))).await;
+    assert_eq!(off["pins"], json!([{"n": 7, "device": "b", "name": "B", "available": null}]), "kept, and not called missing while nothing is known");
+    drop(fake);
+    r.module.stop().await;
+}
+
+#[test]
+fn stored_pins_are_cleaned() {
+    let raw = json!({"host": "10.0.0.5", "port": 4455, "pins": [{"n": 3, "device": "c", "name": 5}, {"n": 1, "device": "a", "name": "A"}, {"n": 1, "device": "b"}, {"n": 99, "device": "x"}, {"n": 2, "device": ""}, "junk"]});
+    let clean = clean_settings(&raw);
+    assert_eq!(clean["pins"], json!([{"n": 1, "device": "a", "name": "A"}, {"n": 3, "device": "c", "name": ""}]));
+    assert_eq!(clean_settings(&clean), clean);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_is_not_there_is_a_sentence() {
     let r = rig(fast());
@@ -369,7 +484,7 @@ async fn the_admin_routes() {
     r.start().await;
     let (status, state) = r.send(Method::GET, A, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(state, json!({"host": "", "port": 4455, "configured": false, "connected": false, "error": "", "cameras": []}));
+    assert_eq!(state, json!({"host": "", "port": 4455, "configured": false, "connected": false, "error": "", "cameras": [], "pins": [], "devices": []}));
     let h = r.module.health();
     assert_eq!((h.state, h.detail.as_ref()), (HealthState::Warn, "Not set up: enter Tally Arbiter's address"));
     assert_eq!(r.module.test().await, json!({"ok": false, "detail": "Enter Tally Arbiter's address first."}));

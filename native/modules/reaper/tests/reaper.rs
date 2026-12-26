@@ -861,6 +861,8 @@ async fn stop_is_sent_once_while_reaper_finishes_its_files() {
     assert!(until(4.0, || r.fake.sent("/stop") == 1).await);
     assert!(!until(0.2, || r.fake.sent("/stop") > 1).await);
     assert_eq!(m.run().stop_sent_at, now, "so the unconfirmed-stop warning comes on time");
+    let said = m.problems(now + 31.0);
+    assert!(said.iter().any(|(level, text)| *level == "warn" && text.starts_with("REAPER has not confirmed the stop.")), "{said:?}");
     r.stop().await;
 }
 

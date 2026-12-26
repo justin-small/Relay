@@ -114,7 +114,7 @@ with Live(config={"modules": {"open_sound_meter": {"enabled": True}, "prodmesh_r
         check("it connects and reads", wait_for(lambda: admin.get(PM).json()["connected"] and admin.get(PM).json()["messages"] >= 2), admin.get(PM).json())
         state = admin.get(PM).json()
         eq("the signal, and the message nobody can read", (state["signal"], state["unknown"], state["samples"]), ("ok", 1, ["not json"]))
-        eq("the test says connected", admin.post("/api/admin/modules/prodmesh_rta/test").json(), {"ok": True, "detail": "Connected."})
+        eq("the test says readings arrive", admin.post("/api/admin/modules/prodmesh_rta/test").json(), {"ok": True, "detail": "Readings are arriving."})
 
         async def hang_up():
             for ws in list(connections):

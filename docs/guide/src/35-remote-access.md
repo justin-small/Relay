@@ -29,6 +29,10 @@ After a few seconds the page shows your link, for example
 `https://k7m2p9qa.cloud.relaysystems.dev`, with a QR code. When it says
 **Connected**, the link works from anywhere.
 
+"Connected" means that this computer has reached Cloudflare. It does not prove
+that captions arrive on a phone. Before a service, do the short check in [The
+captions link from outside](#outside-link-check).
+
 Put the link or the QR code on a slide, in your livestream description or in
 your church app, just as you would a livestream link.
 
@@ -53,11 +57,22 @@ Your audio and your OpenAI key never leave this computer.
 | "That enrollment code isn't right" | Check the code and type it again. |
 | "That enrollment code has already been used" | Each code works once. Ask for a new one. |
 | "Couldn't reach Relay's cloud" | Check that this computer is online. |
-| "Lost the connection to Cloudflare. Trying again…" | Relay keeps trying on its own. If it lasts, check the internet connection and any firewall that blocks outgoing connections. |
-| "cloudflared is missing from this install" | Reinstall Relay. |
+| "Connecting to Cloudflare…" | Wait a few seconds. |
+| "Lost the connection to Cloudflare. Trying again…" | Wait. Relay keeps trying on its own, at most a minute apart, and your address is safe. If it lasts, check the internet connection and any firewall that blocks outgoing connections. |
+| "cloudflared is missing from this install of Relay" | Reinstall Relay. Your address is kept. |
+| "Relay's cloud no longer knows this install: its address was released." | This is the only one that needs a new code. Press **Release this address** to get the enrollment box back, then enroll with the new code. You get a **different** link, so change it everywhere you shared it. |
+
+::: warning
+Do not press **Release this address** to repair a connection. It gives your link
+up for good, and every slide, QR code and post with the old link stops working.
+:::
 
 While Remote access is off, or while the internet is down, the room's own link
-keeps working as normal.
+keeps working as normal. People in the building can use that one, on the
+venue's Wi-Fi. Captions that need the internet stop on both links.
+
+After the link comes back, someone with a phone on **mobile data** must open it
+and see a new sentence before you tell people that it works.
 
 ## Remote intercom (Intercom remote module)
 

@@ -1,9 +1,16 @@
-//! The settings (`listener.py` `clean_settings`): the server's address and port. Read from `config.json` unchanged.
+//! The settings (`listener.py` `clean_settings`): the server's address and port, and the camera numbers fixed to a device (#1226). Read from
+//! `config.json` unchanged.
 
 use serde_json::{json, Value};
 
+use crate::proto::{Pin, MAX_DEVICES};
+
 pub const DEFAULT_PORT: i64 = 4455;
 pub const HOST_MAX: usize = 253;
+/// The highest camera number that can be fixed: as many as Relay reads devices.
+pub const MAX_PIN: u64 = MAX_DEVICES as u64;
+pub const DEVICE_MAX: usize = 128;
+pub const NAME_MAX: usize = 80;
 
 pub fn defaults() -> Value {
     json!({"host": "", "port": DEFAULT_PORT})
@@ -28,5 +35,28 @@ pub fn clean_settings(raw: &Value) -> Value {
         Some(p) if (1..=65535).contains(&p) => p,
         _ => DEFAULT_PORT,
     };
-    json!({"host": host, "port": port})
+    let mut out = json!({"host": host, "port": port});
+    // Only when there are some, so settings that never used them are stored as they always were.
+    let pins = pins_of(raw);
+    if !pins.is_empty() {
+        out["pins"] = pins.iter().map(|p| json!({"n": p.n, "device": p.device, "name": p.name})).collect();
+    }
+    out
+}
+
+/// The camera numbers fixed to a device: at most one device per number, in number order.
+pub fn pins_of(raw: &Value) -> Vec<Pin> {
+    let mut out: Vec<Pin> = Vec::new();
+    for p in raw.get("pins").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(n), Some(device)) = (p["n"].as_u64().filter(|n| (1..=MAX_PIN).contains(n)), p["device"].as_str().filter(|d| device_ok(d))) else { continue };
+        if !out.iter().any(|have| have.n == n) {
+            out.push(Pin { n, device: device.to_owned(), name: p["name"].as_str().unwrap_or("").chars().take(NAME_MAX).collect() });
+        }
+    }
+    out.sort_by_key(|p| p.n);
+    out
+}
+
+pub fn device_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= DEVICE_MAX
 }

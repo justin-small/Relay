@@ -15,6 +15,8 @@ async fn a_refused_save_is_not_reported_as_saved() {
     host.set_authorizer(Arc::new(Gate::default()));
     let module = TallyArbiter::new();
     module.attach(&host);
-    let said = store.refuses(module.routes(), "PUT", "/api/admin/tally-arbiter/settings", &json!({"host": "10.0.0.5"})).await;
-    assert!(said.contains("The settings could not be saved."), "{said}");
+    for (path, body) in [("settings", json!({"host": "10.0.0.5"})), ("pins", json!({"n": 1, "device": ""}))] {
+        let said = store.refuses(module.routes(), "PUT", &format!("/api/admin/tally-arbiter/{path}"), &body).await;
+        assert!(said.contains("The settings could not be saved."), "{path}: {said}");
+    }
 }

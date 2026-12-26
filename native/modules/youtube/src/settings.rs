@@ -198,6 +198,16 @@ pub fn clean_created(raw: &Value) -> Value {
     Value::Object(out)
 }
 
+/// The stream the operator expects to go live and the encoder paired with it (#1224); without a stream, nothing.
+pub fn clean_expected(raw: &Value) -> Value {
+    let id = vid(&raw["id"]);
+    if id.is_empty() {
+        return json!({"id": "", "title": "", "start": 0.0, "encoder": ""});
+    }
+    let encoder = raw["encoder"].as_str().filter(|e| e.len() <= 60 && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).unwrap_or("");
+    json!({"id": id, "title": text(&raw["title"], 200), "start": number(&raw["start"]).filter(|s| *s > 0.0).unwrap_or(0.0), "encoder": encoder})
+}
+
 /// What the module keeps under `"youtube"`, cleaned: right types, in range, unknown keys dropped.
 pub fn clean_settings(raw: &Value) -> Value {
     let empty = Map::new();
@@ -212,13 +222,14 @@ pub fn clean_settings(raw: &Value) -> Value {
         "schedule": clean_schedule(get("schedule")),
         "links": clean_links(get("links")),
         "created": clean_created(get("created")),
+        "expected": clean_expected(get("expected")),
     })
 }
 
-/// The settings as the page may see them: no secret and no account (tokens), the schedule and links have their own read.
+/// The settings as the page may see them: no secret and no account (tokens); the schedule, the links and the expected stream have their own read.
 pub fn public(s: &Value) -> Value {
     let mut out = s.as_object().cloned().unwrap_or_default();
-    for k in ["account", "schedule", "links", "created"] {
+    for k in ["account", "schedule", "links", "created", "expected"] {
         out.remove(k);
     }
     let set = out.remove("client_secret").and_then(|v| v.as_str().map(|s| !s.is_empty())).unwrap_or(false);
