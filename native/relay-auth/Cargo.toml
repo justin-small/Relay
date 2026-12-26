@@ -10,6 +10,7 @@ description = "Relay's database, accounts and sessions in Rust (#655): users, ro
 argon2 = "0.5"
 base64 = "0.22"
 rand = "0.8"
+relay-core = { path = "../relay-core" }
 scrypt = { version = "0.11", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

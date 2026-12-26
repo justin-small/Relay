@@ -18,7 +18,7 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .await?;
     // Take the write lock at the start: the intercom is writing as this runs, and a transaction that reads first and writes later is refused with
     // "database is locked" at once, without waiting.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let done: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = 'intercom_remote'").fetch_all(&mut *tx).await?;
     for (version, sql) in MIGRATIONS {
         if done.iter().any(|d| d == version) {

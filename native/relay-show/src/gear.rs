@@ -384,7 +384,7 @@ impl Registry {
         }
         let (text, now) = (squeeze(name, NAME_MAX), relay_auth::now());
         let _one = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let mut ids = BTreeSet::new();
         for k in &wanted {
             for r in sqlx::query("select gear_id from gear_keys where key = ?").bind(k).fetch_all(&mut *tx).await? {
@@ -578,7 +578,7 @@ impl Registry {
     /// and gear that are not named are left alone.
     pub async fn save_closets(&self, closets: &[Closet], unplaced: &[i64], removed: &[String]) -> Result<()> {
         let _one = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         for &gid in unplaced {
             sqlx::query("update gear set rack_id = null, unit = null where id = ?").bind(gid).execute(&mut *tx).await?;
         }
@@ -653,7 +653,7 @@ impl Registry {
         }
         let now = relay_auth::now();
         let _one = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let id = match port_by_key_in(&mut tx, gear, key).await? {
             Some(p) => p.id,
             None => insert_port(&mut tx, gear, key, &now).await?,
@@ -678,7 +678,7 @@ impl Registry {
     pub async fn ports_sync(&self, gear: i64, reported: &[Reported]) -> Result<()> {
         let now = relay_auth::now();
         let _one = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if gear_by_id(&mut tx, gear).await?.is_none() {
             return Err(Error::Refused("no_gear"));
         }
@@ -789,7 +789,7 @@ impl Registry {
             return Err(Error::Refused("same"));
         }
         let _one = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if port_by_id(&mut tx, a).await?.is_none() || port_by_id(&mut tx, b).await?.is_none() {
             return Err(Error::Refused("no_port"));
         }
@@ -837,7 +837,7 @@ impl Registry {
     pub async fn cables_sync(&self, by: &str, reported: &[(i64, i64)]) -> Result<()> {
         let now: BTreeMap<(i64, i64), (i64, i64)> = reported.iter().filter(|(a, b)| a != b).map(|&(a, b)| ((a.min(b), a.max(b)), (a, b))).collect();
         let _one = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let mut have: BTreeMap<(i64, i64), (i64, bool)> = BTreeMap::new();
         for r in sqlx::query("select id, port_a, port_b, missing from cables where by = ?").bind(by).fetch_all(&mut *tx).await? {
             let (a, b): (i64, i64) = (r.get("port_a"), r.get("port_b"));

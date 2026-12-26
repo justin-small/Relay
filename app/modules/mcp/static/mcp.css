@@ -15,3 +15,4 @@
 .cc-tool .note { flex:1; margin:0; }
 #ccSteps li { margin-bottom:var(--sp-3); }
 #ccTools summary { min-height:var(--ctl-h-sm); cursor:pointer; }
+#ccModel a { color:var(--fg); }

@@ -321,7 +321,7 @@ impl Screens {
         }
         let text = name_of(name, NAME_MAX);
         let stamp = now();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let mut row = sqlx::query("select s.* from screens s join screen_keys k on k.screen_id = s.id where k.key = ?").bind(key).fetch_optional(&mut *tx).await?;
         if row.is_none() {
             row = if text.is_empty() { None } else { sqlx::query("select * from screens where name = ? collate nocase").bind(&text).fetch_optional(&mut *tx).await? };
@@ -369,7 +369,7 @@ impl Screens {
         if text.is_empty() {
             return Err(Error::Refused("name"));
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let Some(row) = sqlx::query("select * from screens where id = ?").bind(sid).fetch_optional(&mut *tx).await? else { return Err(Error::Refused("no_screen")) };
         if row.get::<String, _>("kind") == "panel" && !panel_ok {
             return Err(Error::Refused("panel_name"));
@@ -400,7 +400,7 @@ impl Screens {
         if text.is_empty() || same_name(row["name"].as_str().unwrap_or(""), &text) {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let free = Self::free_name(&mut tx, &text, Some(sid)).await?;
         sqlx::query("update screens set name = ? where id = ?").bind(free).bind(sid).execute(&mut *tx).await?;
         tx.commit().await?;

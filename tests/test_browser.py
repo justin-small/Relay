@@ -653,6 +653,87 @@ try:
             check("Sign out signs out", page.locator("input[type=password]").count() > 0, page.url)
             octx.close()
 
+        # A server of its own: its modules are switched off and on, and one account may not see the Network page.
+        with section("the palette and the tabs inside pages, and a phone's folded tabs (#1208)"), \
+                Live(config={"security": ROOMY, "modules": {m: {"enabled": True} for m in ("unifi", "signage", "signage_web")}}) as nav:
+            boss = nav.owner()
+
+            def panel(client, width=1440, height=900):
+                nctx = browser_context(browser, viewport={"width": width, "height": height})
+                nctx.add_cookies([{"name": c.name, "value": c.value, "url": nav.admin_url} for c in client.cookies.jar])
+                page = nctx.new_page()
+                seen = watch(page)
+                page.goto(nav.admin_url + "/admin", wait_until="load")
+                page.wait_for_selector(".page:not([hidden])")
+                return nctx, page, seen
+
+            def found(page, query):
+                page.keyboard.press("Control+k")
+                page.keyboard.type(query)
+                hits = page.locator("#res a").all_inner_texts()
+                page.keyboard.press("Escape")
+                return hits
+
+            for width, height in ((1440, 900), (390, 844)):
+                nctx, page, seen = panel(boss, width, height)
+                for query, tab, title in (("UniFi console", "unifi_console", "UniFi console"), ("Internet", "unifi", "Internet"),
+                                          ("Wi-Fi", "unifi_wifi", "Wi-Fi and who's on"), ("Web & YouTube", "signageweb", "Web & YouTube")):
+                    page.keyboard.press("Control+k")
+                    page.keyboard.type(query)
+                    page.keyboard.press("Enter")
+                    chosen = f".page:not([hidden]) [data-tab={tab}][aria-selected=true]"
+                    page.wait_for_selector(chosen, state="attached")
+                    eq(f"{width}px {query}: opens its tab", page.locator(chosen).text_content().strip(), title)
+                    page.reload(wait_until="load")
+                    page.wait_for_selector(chosen, state="attached")
+                    check(f"{width}px {query}: is still open after a reload", True)
+                hits = found(page, "UniFi")
+                eq(f"{width}px: the product's name finds each of its tabs", len(hits), 4)
+                eq(f"{width}px: no script or console error", (seen["errors"], seen["console"]), ([], []))
+                nctx.close()
+
+            racks = {t: h for t, h in ((t, boss.get("/admin").text.count(f">{t}</")) for t in ("Racks", "Rack layout"))}
+            check("the System page and the Network tab for racks have different names", all(racks.values()), racks)
+
+            # A viewer may look at every module's page (a member never opens the panel), but not at core's settings pages.
+            nctx, page, seen = panel(nav.user("viewer"))
+            eq("a viewer finds the tabs they may open", len(found(page, "UniFi")), page.locator("#nmTabs [data-tab^=unifi]").count())
+            eq("and none of the pages they may not", [found(page, q) for q in ("Credentials", "AI models", "Appearance")], [[], [], []])
+            nctx.close()
+            boss.post("/api/admin/modules/unifi", json={"enabled": False})
+            nctx, page, seen = panel(boss)
+            eq("a module that is off is not found", found(page, "UniFi"), [])
+            boss.post("/api/admin/modules/unifi", json={"enabled": True})
+            page.reload(wait_until="load")
+            page.wait_for_selector(".page:not([hidden])")
+            eq("and is once it is on again", len(found(page, "UniFi")), 4)
+            nctx.close()
+
+            nctx, page, seen = panel(boss, 320, 720)
+            page.evaluate("() => { location.hash = 'network/unifi_console' }")
+            page.wait_for_selector("#ufHost")
+            box = page.locator("#ufHost").bounding_box()
+            check("320x720: the console's first field is on the first screen", box["y"] + box["height"] <= 720, box)
+            now = page.locator("#page-network > .tabs-now")
+            eq("each bar is one button naming where you are", [t.strip() for t in now.all_inner_texts()], ["Network", "UniFi console"])
+            now.nth(1).focus()
+            page.keyboard.press("Enter")
+            eq("the page's button opens all of its tabs", page.locator("#nmTabs [role=tab]:visible").count(), page.locator("#nmTabs [role=tab]").count())
+            eq("on the chosen one", page.evaluate("() => document.activeElement.dataset.tab"), "unifi_console")
+            page.keyboard.press("Escape")
+            check("Escape shuts it and gives the focus back", page.locator("#nmTabs").is_hidden()
+                  and page.evaluate("() => document.activeElement === document.querySelectorAll('#page-network > .tabs-now')[1]"))
+            now.nth(0).click()
+            siblings = page.evaluate("() => JSON.parse(document.querySelector(\"#nav a[data-pages~=network]\").dataset.tabs).map(t => t[1])")
+            bar = page.locator("#page-network .pagetabs")
+            eq("the System button leads to every sibling page", bar.locator("[role=tab]:visible").all_inner_texts(), siblings)
+            bar.get_by_role("tab", name="Rack layout", exact=True).click()
+            page.wait_for_selector("#page-racks:not([hidden])")
+            eq("and the focus is on the new page's button", page.evaluate("() => document.activeElement.textContent"), "Rack layout")
+            check("no sideways scroll", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
+            eq("no script or console error", (seen["errors"], seen["console"]), ([], []))
+            nctx.close()
+
         # A server of its own, so what this section does to the talkback lanes is not seen by the others.
         with section("talkback: naming a speaker on the operator panel"), \
                 Live(config={"security": ROOMY, "modules": {"talkback": {"enabled": True}}}) as solo:
@@ -853,6 +934,270 @@ try:
             check("a layout with the clock in a pane has them", page.locator("h3:has-text('Timers')").is_visible())
             eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
             octx.close()
+
+        # Signage, the phone tables and Command Center (#1204, #1207, #1210).
+        SAVED = [{"id": f"link{i}", "name": f"Lobby welcome page {i}", "kind": "web",
+                  "url": f"http://192.0.2.10:8080/signage/lobby/welcome-and-notices/page?building=main&screen={i}",
+                  "check": {"state": "blocked", "note": "The site could not be reached from this computer. Check the address, then check it again."}}
+                 for i in range(1, 6)]
+        PHONES = [{"id": i, "user": f"Volunteer {i}", "name": "iPhone", "signed_in": "2026-12-01T10:00:00Z",
+                   "last_seen": "2026-12-20T10:00:00Z", "renews_at": "2027-12-20T10:00:00Z", "status": "active"} for i in range(1, 6)]
+        # Whether both elements are wholly inside the window's width, and nothing between the two and the page scrolls sideways.
+        FITS = """([a, b]) => [a, b].every(e => { const r = e.getBoundingClientRect(); if (r.left < 0 || r.right > innerWidth || !r.width) return false;
+            for (let p = e; p; p = p.parentElement) if (p.clientWidth && p.scrollWidth > p.clientWidth + 1 && getComputedStyle(p).display !== 'inline') return false;
+            return true; })"""
+        with Live(config={"security": ROOMY, "signage_web": {"links": SAVED},
+                          "modules": {m: {"enabled": True} for m in ("signage", "signage_web", "intercom", "mcp")}}) as lobby:
+            boss = lobby.owner()
+            loop = boss.post("/api/admin/signage/playlists", json={"name": "Lobby loop"}).json()
+            for i in range(1, 6):
+                boss.post("/api/admin/signage/screens", json={"name": f"Lobby TV {i}", "slug": f"lobby-{i}"})
+                boss.post("/api/admin/users", json={"username": f"volunteer{i}", "name": f"Volunteer {i}", "role": "operator", "password": PASSWORD})
+
+            def screens():
+                return {s["slug"]: s for s in boss.get("/api/admin/signage").json()["screens"]}
+
+            def panel(client, page_id, width, height, **kwargs):
+                pctx = browser_context(browser, viewport={"width": width, "height": height}, reduced_motion="reduce", **kwargs)
+                pctx.add_cookies([{"name": c.name, "value": c.value, "url": lobby.admin_url} for c in client.cookies.jar])
+                pctx.route("**/api/admin/intercom/phones", lambda route: route.fulfill(json={"phones": PHONES}))
+                page = pctx.new_page()
+                page.set_default_timeout(5000)
+                seen = watch(page)
+                page.goto(lobby.admin_url + "/admin#" + page_id, wait_until="load")
+                return pctx, page, seen
+
+            for width in (320, 390):
+                with section(f"records on a {width}px phone: the name stays with its action, by touch and by keyboard (#1204)"):
+                    pctx, page, seen = panel(boss, "signage", width, 844, has_touch=True)
+                    for page_id, rows, called, action in (
+                            ("signage", "#sgScreens tr", "Lobby TV {}", "Edit Lobby TV {}"),
+                            ("signage/signageweb", "#swList .lrow", "Lobby welcome page {}", "Check again: Lobby welcome page {}"),
+                            ("users", "#userList tr", "Volunteer {}", "Edit Volunteer {}"),
+                            ("intercom-phones", "#icPhones tr", "Volunteer {}", "Sign out iPhone of Volunteer {}")):
+                        page.evaluate("h => { location.hash = h; }", page_id)
+                        for i in range(1, 6):
+                            row = page.locator(rows).filter(has_text=called.format(i))
+                            act = row.get_by_role("button", name=action.format(i), exact=True)
+                            act.wait_for(state="visible")
+                            name = row.get_by_text(called.format(i), exact=True).first
+                            check(f"{page_id} {i}: name and action are both in view", page.evaluate(
+                                FITS, [name.element_handle(), act.element_handle()]))
+                    page.evaluate("location.hash = 'signage/signageweb'")
+                    third = page.locator("#swList .lrow").filter(has_text="Lobby welcome page 3")
+                    for said in ("screen=3", "The site could not be reached"):
+                        check(f"a saved link shows its {said}", third.get_by_text(said).evaluate(
+                            "e => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= innerWidth && getComputedStyle(e).textOverflow !== 'ellipsis'"))
+                    page.evaluate("location.hash = 'signage'")
+                    page.get_by_role("button", name="Edit Lobby TV 4", exact=True).tap()
+                    eq("a touch opens the screen it names", page.input_value("#sgScreenSlug"), "lobby-4")
+                    page.click("#sgScreenCancel")
+                    page.get_by_role("button", name="Delete Lobby TV 2", exact=True).focus()
+                    here = "document.activeElement.getAttribute('aria-label') || document.activeElement.textContent"
+                    stops = []
+                    while len(stops) < 6 and (not stops or stops[-1] != "Edit Lobby TV 3"):
+                        page.keyboard.press("Tab")
+                        stops.append(page.evaluate(here))
+                    # In the order they are seen: the addresses under screen 2 (one per network), then screen 3's own buttons.
+                    eq("Tab goes down the cards as they are drawn", [s for s in stops if not s.endswith("/lobby-2")],
+                       ["Preview Lobby TV 3", "Edit Lobby TV 3"])
+                    page.evaluate("() => { document.querySelector('#sgScreens tr').dataset.old = '1'; document.dispatchEvent(new Event('relay:config')); }")
+                    page.wait_for_function("() => { const r = document.querySelector('#sgScreens tr'); return r && !r.dataset.old; }")
+                    eq("the list drawn again keeps the place", page.evaluate(here), "Edit Lobby TV 3")
+                    page.keyboard.press("Enter")
+                    eq("the keyboard opens the screen it is on", page.input_value("#sgScreenSlug"), "lobby-3")
+                    page.fill("#sgScreenName", f"Lobby TV 3 at {width}")
+                    page.locator("#sgScreenName").press("Enter")
+                    page.locator("#sgScreenForm").wait_for(state="hidden")
+                    eq("only that screen changed", sorted(s["name"] for s in screens().values()),
+                       ["Lobby TV 1", "Lobby TV 2", f"Lobby TV 3 at {width}", "Lobby TV 4", "Lobby TV 5"])
+                    boss.put(f"/api/admin/signage/screens/{screens()['lobby-3']['id']}", json={"name": "Lobby TV 3", "slug": "lobby-3"})
+                    page.evaluate("location.hash = 'users'")
+                    page.get_by_role("button", name="Edit Volunteer 4", exact=True).tap()
+                    eq("a touch opens the person it names", page.input_value("#editUserName"), "Volunteer 4")
+                    eq("no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
+                    pctx.close()
+
+            for width in (768, 1440):
+                with section(f"records at {width}px are still tables to compare (#1204)"):
+                    pctx, page, seen = panel(boss, "signage", width, 900)
+                    for page_id, body in (("signage", "#sgScreens"), ("users", "#userList"), ("intercom-phones", "#icPhones")):
+                        page.evaluate("h => { location.hash = h; }", page_id)
+                        page.locator(body + " tr").first.wait_for(state="visible")
+                        eq(f"{page_id}: rows, cells and headings are laid out as a table", page.locator(body).evaluate(
+                            "b => { const t = b.closest('table'); return [t, t.tHead, b.rows[0], b.rows[0].cells[0]].map(e => getComputedStyle(e).display); }"),
+                           ["table", "table-header-group", "table-row", "table-cell"])
+                        check(f"{page_id}: the table fits its box", page.locator(body).evaluate(
+                            "b => { const box = b.closest('.tablescroll') || b.closest('section'); return box.scrollWidth <= box.clientWidth; }"))
+                    pctx.close()
+
+            for width, height in ((320, 720), (390, 844), (1440, 900)):
+                with section(f"signage: a screen saved without a name says so beside the field at {width}x{height} (#1207)"):
+                    pctx, page, seen = panel(boss, "signage", width, height)
+                    page.get_by_role("button", name="Edit Lobby TV 5", exact=True).click()
+                    page.select_option("#sgScreenPlaylist", label="Lobby loop")
+                    page.select_option("#sgScreenRotation", "90")
+                    page.fill("#sgScreenName", "")
+                    page.click("#sgScreenSave")
+                    said = page.locator("#sgScreenName-error")
+                    said.wait_for(state="visible")
+                    eq("the message is announced", said.get_attribute("role"), "alert")
+                    eq("the field is invalid and described by it", (page.get_attribute("#sgScreenName", "aria-invalid"),
+                       page.get_attribute("#sgScreenName", "aria-describedby")), ("true", "sgScreenName-error"))
+                    eq("the field has the focus", page.evaluate("document.activeElement.id"), "sgScreenName")
+                    check("the field and the message are on the screen, clear of the top bar", page.evaluate(
+                        "() => ['sgScreenName', 'sgScreenName-error'].every(id => { const e = document.getElementById(id), r = e.getBoundingClientRect(); "
+                        "return r.top >= 0 && r.bottom <= innerHeight && e.contains(document.elementFromPoint(r.left + 5, (r.top + r.bottom) / 2)); })"))
+                    eq("the rest of the draft is kept", (page.locator("#sgScreenPlaylist option:checked").inner_text(),
+                       page.input_value("#sgScreenRotation"), page.input_value("#sgScreenSlug")), ("Lobby loop", "90", "lobby-5"))
+                    page.keyboard.type("Lobby TV 5")
+                    eq("typing clears the message", (said.count(), page.get_attribute("#sgScreenName", "aria-invalid"),
+                       page.get_attribute("#sgScreenName", "aria-describedby")), (0, None, None))
+                    page.keyboard.press("Enter")
+                    page.locator("#sgScreenForm").wait_for(state="hidden")
+                    saved = screens()["lobby-5"]
+                    eq("the corrected screen is saved with the draft", (saved["name"], saved["playlist_id"], saved["rotation"], len(screens())),
+                       ("Lobby TV 5", loop["id"], 90, 5))
+                    boss.put(f"/api/admin/signage/screens/{saved['id']}", json={"name": "Lobby TV 5", "slug": "lobby-5", "playlist_id": None, "rotation": 0})
+                    eq("no script error on the page", seen["errors"], [])
+                    pctx.close()
+
+            with section("signage: the help under a child page names its own module (#1210)"):
+                pctx, page, seen = panel(boss, "signage/signageweb", 390, 844)
+                page.locator("#swList .lrow").first.wait_for(state="visible")
+                shown = page.locator("#page-signage a:visible").filter(has_text="Modules page")
+                eq("each way to switch a module off says which", shown.all_inner_texts(),
+                   ["Switch Web & YouTube off on the Modules page", "Switch it off on the Modules page"])
+                guides = page.locator("#page-signage a:visible").filter(has_text="etup guide")
+                eq("each guide is named", guides.all_inner_texts(), ["Web & YouTube setup guide", "Setup guide"])
+                goes = [g.partition("#")[2] for g in guides.evaluate_all("as => as.map(a => a.href)")]
+                eq("and leads to its own part of the readme", goes, ["signage-web-pages-and-youtube", "signage"])
+                page.get_by_role("link", name="Switch Web & YouTube off on the Modules page", exact=True).click()
+                page.locator("#page-modules").wait_for(state="visible")
+                pctx.close()
+
+            boss.post("/api/admin/automation/rehearsal", json={"on": True})
+            helper = lobby.user("admin")
+            for width in (320, 390, 1440):
+                with section(f"Command Center at {width}px: what it says without a key and with one (#1210)"):
+                    for who, client in (("owner", boss), ("admin", helper)):
+                        pctx, page, seen = panel(client, "commandcenter", width, 844)
+                        page.locator("#ccModel:has-text('needs a Vercel AI Gateway key')").wait_for(state="visible")
+                        check(f"{who}: nothing to type in or send without a key", not page.locator("#ccSay, #ccSend, #ccNew, #ccForget").locator("visible=true").count())
+                        eq(f"{who}: a link only where it can be used", page.locator("#ccModel a").count(), 1 if who == "owner" else 0)
+                        check(f"{who}: the rehearsal line is under the heading, not beside it", page.evaluate(
+                            "() => document.getElementById('ccRehearsal').getBoundingClientRect().top >= document.querySelector('#page-commandcenter h2').getBoundingClientRect().bottom"))
+                        eq(f"{who}: Chat is said once", page.locator("#page-commandcenter").get_by_text("Chat", exact=True).locator("visible=true").count(), 1)
+                        check(f"{who}: nothing scrolls sideways", page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                        if who == "owner":
+                            page.click("#ccModel a")
+                            page.locator("#page-credentials").wait_for(state="visible")
+                            ready = boss.get("/api/admin/mcp").json()
+                            ready["ai"]["ready"] = True      # the server's own answer, but for a key this test must not have
+                            page.route("**/api/admin/mcp", lambda route: route.fulfill(json=ready))
+                            page.go_back()
+                            page.locator("#ccSend").wait_for(state="visible")
+                            check("with a key the chat is there", page.locator("#ccSay").is_visible() and page.locator("#ccNew").is_visible()
+                                  and not page.locator("#ccModel a").count())
+                        eq(f"{who}: no script or console error", (seen["errors"], seen["console"]), ([], []))
+                        pctx.close()
+
+        with section("stage timer: every clock fits, the editor has the server's range, a Viewer is told why (#1206)"), \
+                Live(config={"security": ROOMY, "modules": {"stage_timer": {"enabled": True}}}) as stage:
+            boss = stage.owner()
+
+            def act(action, **body):
+                r = boss.post("/api/admin/stage-timer/do/" + action, json=body)
+                eq(f"{action} {body} is taken", r.status_code, 200)
+
+            # The text itself is measured, as well as its box: digits that run out of the box would be cropped.
+            measure = """() => ['label', 'clock', 'message'].flatMap(id => {
+                const el = document.getElementById(id), text = document.createRange();
+                text.selectNodeContents(el);
+                const t = text.getBoundingClientRect(), b = el.getBoundingClientRect();
+                return t.width > 0 && t.left >= 0 && t.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight ? []
+                    : [[id, t.left, t.right, b.top, b.bottom]]; })"""
+            sctx = browser.new_context()
+            page = sctx.new_page()
+            page.goto(stage.viewer_url + "/static/modules/stage_timer/screen.html", wait_until="load")
+            for text in ("Wrap up", "Please bring the band back on stage now and hold the last song until the video has finished"):
+                act("message", text=text)
+                for shows, seconds, over in (("9:59", 599, 0), ("1:00:00", 3600, 0), ("10:00:00", 36000, 0), ("+12:00", 0, 720),
+                                             ("+10:00:00", 0, 36000)):
+                    act("set", seconds=seconds, label="Sermon")
+                    if over:
+                        act("add", seconds=-over)
+                    page.wait_for_function("t => document.getElementById('clock').textContent === t", arg=shows)
+                    for w, h in ((320, 568), (390, 844), (768, 1024), (1024, 768), (1440, 900), (1920, 1080)):
+                        page.set_viewport_size({"width": w, "height": h})
+                        # the page fits itself again when the browser tells it of the new size, a moment after the change
+                        with contextlib.suppress(PlaywrightError):
+                            page.wait_for_function(f"w => innerWidth === w && !({measure})().length", arg=w, timeout=5000)
+                        eq(f"{shows} and {len(text)} letters fit at {w}", page.evaluate(measure), [])
+            sctx.close()
+
+            for role in ("operator", "viewer"):
+                client = stage.user(role)
+                octx = browser_context(browser, viewport={"width": 1280, "height": 900})
+                octx.add_cookies([{"name": c.name, "value": c.value, "url": stage.admin_url} for c in client.cookies.jar])
+                page = octx.new_page()
+                seen = watch(page)
+                page.goto(stage.admin_url + "/admin#stagetimer", wait_until="load")
+                # the first reading has been drawn; the note itself is on another of the page's tabs
+                page.wait_for_function("() => !document.getElementById('stTimesNote').hidden")
+                eq(f"{role}: told that it is read-only", page.is_visible("#stReadOnly"), role == "viewer")
+                eq(f"{role}: may set the clock", page.is_enabled("#stSet"), role == "operator")
+                check(f"{role}: may copy the display link", page.is_enabled("#stCopy"))
+                page.wait_for_function("base => document.getElementById('stScreen').href.startsWith(base)",
+                                       arg=boss.get("/api/admin/urls").json()["urls"][0])
+                if role == "operator":
+                    sets = []
+                    page.on("request", lambda r: sets.append(r.post_data_json) if r.url.endswith("/do/set") else None)
+                    for wrong in ("601", "", "-1", "600.5"):
+                        page.fill("#stMinutes", wrong)
+                        page.click("#stSet")
+                        eq(f"{wrong!r} minutes: refused beside the field", (page.text_content("#stErr"), page.get_attribute("#stMinutes", "aria-invalid")),
+                           ("Enter from 0 to 600 minutes. The clock was not changed.", "true"))
+                    eq("nothing was sent for those", sets, [])
+                    for right, seconds in (("600", 36000), ("1.5", 90)):
+                        page.fill("#stMinutes", right)
+                        with page.expect_response(lambda r: r.url.endswith("/do/set")) as answer:
+                            page.click("#stSet")
+                        eq(f"{right} minutes: taken", (answer.value.status, answer.value.json()["held"]), (200, seconds))
+                    page.wait_for_selector("#stErr", state="hidden")
+                eq(f"{role}: no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
+                octx.close()
+
+        with section("the stage view: LIVE only for a slide Relay has just said is up (#1209)"), \
+                Live(config={"security": ROOMY, "modules": {"propresenter": {"enabled": True}},
+                             "propresenter": {"enabled": True, "view": {"public": True},
+                                              "computers": [{"id": "p1", "name": "Main", "host": "127.0.0.1", "port": 1}]}}) as booth:
+            sctx = browser.new_context(viewport={"width": 390, "height": 844})
+            page = sctx.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(booth.viewer_url + "/stage", wait_until="load")
+
+            def says(what, label):
+                page.wait_for_function("t => document.querySelector('.sv-state strong').textContent === t", arg=what)
+                eq(f"{what or 'live'}: the pane's label and the state shown",
+                   (page.text_content(".sv-current .sv-label"), page.is_visible(".sv-state"), page.is_visible(".sv-next")),
+                   (label, bool(what), not what))
+
+            says("Waiting for ProPresenter", "Slide")       # the real server, with nothing at that address
+            unreachable = booth.viewer().get("/api/stage/live").json()
+            up = dict(unreachable, connected=True, live=True, title="Great Song", part="", slide_number=1, slide_count=3,
+                      current={"text": "line one", "image": ""}, next={"text": "line two", "image": ""})
+            answer = {}
+            page.route("**/api/stage/live", lambda route: route.abort() if answer["now"] is None else route.fulfill(
+                status=404 if answer["now"] == "off" else 200, json={} if answer["now"] == "off" else answer["now"]))
+            for now, what in ((dict(up, live=False), "No slide is up"), (up, ""), (unreachable, "Waiting for ProPresenter"), (up, ""),
+                              (None, "Not hearing from Relay"), (up, ""), ("off", "This view is switched off"),
+                              (dict(up, configured=False), "ProPresenter is not set up")):
+                answer["now"] = now
+                says(what, "Slide" if what else "Live")
+            eq("no script error on the stage view", errors, [])
+            sctx.close()
 
         # Every other module on, and each of its pages opened by the Owner and by a viewer. The modules the first server
         # runs are left off here: their pages were opened above, and two of them would fight over the same ports.

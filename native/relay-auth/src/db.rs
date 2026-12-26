@@ -115,7 +115,7 @@ impl Auth {
     async fn prepare(&self) -> Result<(), String> {
         let text = |e: sqlx::Error| e.to_string();
         // The write lock from the start: two programs opening one file do not both apply a migration.
-        let mut tx = self.pool.begin_with("begin immediate").await.map_err(text)?;
+        let mut tx = relay_core::db::write(&self.pool).await.map_err(text)?;
         let tables: Vec<String> =
             sqlx::query_scalar("select name from sqlite_master where type = 'table'").fetch_all(&mut *tx).await.map_err(text)?;
         if tables.is_empty() {

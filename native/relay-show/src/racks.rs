@@ -87,7 +87,7 @@ impl Registry {
             return Err(Error::Refused("height"));
         }
         let _one = self.lock_writes().await;
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(self.pool()).await?;
         if sqlx::query("select 1 from racks where name = ? collate nocase and id != ?").bind(&name).bind(id.unwrap_or(0)).fetch_optional(&mut *tx).await?.is_some() {
             return Err(Error::Refused("rack_exists"));
         }
@@ -124,7 +124,7 @@ impl Registry {
             return Err(Error::Refused("no_room"));
         }
         let _one = self.lock_writes().await;
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(self.pool()).await?;
         let height = height_of(&mut tx, rack).await?;
         let done = if let Some(unit) = unit {
             if !fits(height, unit, units, &others_in(&mut tx, rack, gear).await?) {

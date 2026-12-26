@@ -45,7 +45,7 @@ const state = (more) => ({ ai: { model: "anthropic/claude-sonnet-5.5", ready: tr
 const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
 
 /** The page, loaded: `answers` maps "METHOD path" to what the server says. */
-async function load(answers) {
+async function load(answers, relayCan) {
   const ids = new Map();
   const byId = (id) => { if (!ids.has(id)) ids.set(id, new Node_("div")); return ids.get(id); };
   const sent = [];
@@ -63,6 +63,7 @@ async function load(answers) {
       return { ok: true, status: 200, json: async () => out };
     },
     RelayAdmin: { $: byId },
+    relayCan,
   };
   win.window = win;
   vm.createContext(win);
@@ -81,6 +82,24 @@ describe("Command Center page", () => {
     assert.equal($("ccEndpoint").textContent, "https://relay.test:8443/api/mcp");
     assert.match($("ccTools").textContent, /OBS \(1\).*obs-machine_scene.*Asks first/);
     assert.match($("ccModel").textContent, /claude-sonnet/);
+  });
+
+  it("without a key offers no chat, and links to the key's page only for someone who may save one (#1210)", async () => {
+    const ai = { model: "anthropic/claude-sonnet-5.5", ready: false, warning: null };
+    for (const allowed of [true, false]) {
+      const { $ } = await load({ "GET /api/admin/mcp": state({ ai, rehearsal: true }) }, (key) => allowed || key !== "credentials.manage");
+      assert.equal($("ccCompose").hidden, true);
+      assert.equal($("ccNew").hidden, true);
+      assert.equal($("ccTalk").hidden, true);
+      assert.equal($("ccRehearsal").hidden, false);
+      assert.deepEqual($("ccModel").all("A").map((a) => a.href), allowed ? ["#credentials"] : []);
+      assert.equal(/Ask an Owner/.test($("ccModel").textContent), !allowed);
+    }
+    const old = await load({ "GET /api/admin/mcp": state({ ai, conversations: [{ id: 4, title: "Cut" }] }) });
+    assert.equal(old.$("ccTalk").hidden, false, "earlier conversations can still be read");
+    const ready = await load({ "GET /api/admin/mcp": state() });
+    assert.equal(ready.$("ccCompose").hidden, false);
+    assert.equal(ready.$("ccRehearsal").hidden, true);
   });
 
   it("sends what was typed, asks before the call, and posts the yes", async () => {

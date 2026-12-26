@@ -601,7 +601,7 @@ impl Service {
         };
         let pool = Arc::clone(&self.pool);
         let listen = Arc::new(move |source: &str, cb: crate::pool::OnAudio| -> Option<Guard> {
-            pool.acquire_audio(source, cb).map(|l| Box::new(l) as Guard)
+            pool.acquire_audio(source, cb).map(|l| -> Guard { Box::new(l) })
         });
         let driver = Driver::new(bus, Arc::clone(&self.maker), listen);
         if let Ok(mut d) = self.driver.lock() {

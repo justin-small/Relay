@@ -236,6 +236,7 @@
         if (t.user_id === ME.user.id && g('tokenList')) await loadMyTokens();
       }));
     });
+    relayUI.stackRows(tb);
   }
 
   /* ---- Users ---- */
@@ -682,6 +683,7 @@
       tr.appendChild(act);
       tb.appendChild(tr);
     });
+    relayUI.stackRows(tb);
   }
 
   /* ---- Phones (#528): one core device per phone, with sign-in, intercom, check-in and push as parts ---- */
@@ -695,6 +697,7 @@
     if (!phones.length) emptyRow(tb, cols, 'No phones yet.');
     const manage = base === '/api/admin/me/phones' || can('users.manage');
     phones.forEach(function (p) {
+      const called = (p.name || 'Phone') + (withPerson ? ' of ' + p.user : '');      // several people have an "iPhone"
       const tr = el('tr');
       const nameTd = el('td');
       nameTd.appendChild(el('strong', '', p.name || 'Phone'));
@@ -709,7 +712,7 @@
       if (manage) {
         const rn = el('button', '', 'Rename');
         rn.type = 'button';
-        rn.setAttribute('aria-label', 'Rename ' + p.name);
+        rn.setAttribute('aria-label', 'Rename ' + called);
         rn.addEventListener('click', function () { editPhoneName(nameTd, p, base, tb, withPerson); });
         act.appendChild(rn);
         const same = phones.filter(function (o) { return o.id !== p.id && o.user_id === p.user_id; });
@@ -722,7 +725,7 @@
         }
         const rm = el('button', '', 'Forget');
         rm.type = 'button';
-        rm.setAttribute('aria-label', 'Forget ' + p.name);
+        rm.setAttribute('aria-label', 'Forget ' + called);
         rm.addEventListener('click', async function () {
           if (!(await relayUI.confirm('Forget ' + p.name + '? It is signed out of everything it is set up for: ' + partsText(p) + '.'))) return;
           try {
@@ -737,6 +740,7 @@
       tr.appendChild(act);
       tb.appendChild(tr);
     });
+    if (withPerson) relayUI.stackRows(tb);
   }
 
   function paintPhones(tb, phones, base, withPerson) {
@@ -840,6 +844,7 @@
       tr.appendChild(act);
       tb.appendChild(tr);
     });
+    relayUI.stackRows(tb);
     const add = g('deviceAdd');
     if (add) add.hidden = thisDevice !== null && thisDevice !== undefined;
   }

@@ -16,7 +16,7 @@ use crate::access::Noted;
 use crate::config::Config;
 use crate::error::{AppError, ErrorCode};
 use crate::screens::{ListenerPorts, LISTENER_PORTS};
-use crate::module::{Health,Host, HealthState, Listener, Module, TAB_PAGES};
+use crate::module::{Health,Host, HealthState, Listener, Manifest, Module, TAB_PAGES};
 use serde_json::{json, Value};
 
 /// A listener of a module that is on.
@@ -414,6 +414,17 @@ impl Registry {
             }
         }
         out
+    }
+
+    /// The module whose routes `path` is under, by the longest of its prefixes, whether it is on or not.
+    pub fn owner_of(&self, path: &str) -> Option<&Manifest> {
+        let under = |prefix: &str| path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        self.modules
+            .iter()
+            .flat_map(|m| m.manifest().route_prefixes.iter().map(move |p| (*p, m.manifest())))
+            .filter(|(prefix, _)| under(prefix))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(_, manifest)| manifest)
     }
 
     /// Every path prefix a module serves only on a listener of its own, whether the module is on or not.

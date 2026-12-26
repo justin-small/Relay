@@ -644,6 +644,99 @@ async fn merging_moves_routes_and_presets_to_the_kept_channel() {
     }
 }
 
+// ------------------------------------------------------------------------------------------------- stress run (issues 1211, 1213)
+#[tokio::test]
+async fn channels_reported_while_another_part_writes_are_still_recorded() {
+    let (auth, _) = database().await;
+    let channels = Channels::new(auth.pool().clone());
+    let mut other = relay_core::db::write(auth.pool()).await.unwrap();
+    sqlx::query("update channels set name = name").execute(&mut *other).await.unwrap();
+    let found = [report("mic", "audio", "source", "Stage box", 1)];
+    let mut recording = Box::pin(channels.sync("portaudio", &found, None, ""));
+    // The sound card's channels are reported once, so being refused here would leave them out until the next change.
+    assert!(tokio::time::timeout(Duration::from_millis(300), &mut recording).await.is_err(), "it waits its turn");
+    other.commit().await.unwrap();
+    assert_eq!(recording.await.unwrap().len(), 1);
+    assert_eq!(channels.listing("audio").await.unwrap()[0].shown, "Stage box");
+}
+
+static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts the statements of a pool that logs them as errors ([`counted`]), which no other pool in these tests does.
+struct Statements;
+
+impl tracing::Subscriber for Statements {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        m.target() == "sqlx::query" && *m.level() == tracing::Level::ERROR
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        STATEMENTS.fetch_add(1, Ordering::SeqCst);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A second pool on `auth`'s database, of one connection, whose statements are counted.
+async fn counted(auth: &Auth) -> sqlx::SqlitePool {
+    use sqlx::ConnectOptions;
+    tracing::subscriber::set_global_default(Statements).unwrap();
+    let options = (*auth.pool().connect_options()).clone().log_statements("error".parse().unwrap());
+    sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_listing_asks_the_database_as_often_for_many_routes_as_for_one() {
+    let (auth, _) = database().await;
+    let pool = counted(&auth).await;
+    let channels = Channels::new(auth.pool().clone());
+    let mut found: Vec<Value> = (1..=20).map(|n| report(&format!("s{n}"), "audio", "source", &format!("Src {n}"), n)).collect();
+    found.extend((1..=20).map(|n| report(&format!("d{n}"), "audio", "destination", &format!("Mix {n}"), n)));
+    let refs = channels.sync("x", &found, None, "").await.unwrap();
+    let id = |key: &str| refs[key].rsplit(':').next().unwrap().parse::<i64>().unwrap();
+    let route = |to: i64, from: i64| sqlx::query("insert into routes (destination, source, gain_db, created_at, updated_at) values (?, ?, -6, '', '')").bind(to).bind(from).execute(auth.pool());
+    route(id("d1"), id("s1")).await.unwrap();
+
+    let read = Channels::new(pool.clone());
+    let routing = Routing::new(Arc::clone(&read), pool.clone());
+    let cost = || async {
+        // A statement is counted when the connection is done with it, so another one is run after what is measured.
+        sqlx::query("select 1").execute(&pool).await.unwrap();
+        let before = STATEMENTS.load(Ordering::SeqCst);
+        let listed = routing.listing("", None).await.unwrap();
+        read.names().await.unwrap();
+        sqlx::query("select 1").execute(&pool).await.unwrap();
+        (STATEMENTS.load(Ordering::SeqCst) - before, listed)
+    };
+    let (few, listed) = cost().await;
+    assert!(few > 1, "the statements are counted");
+    assert_eq!(listed.len(), 1);
+    for n in 2..=20 {
+        route(id(&format!("d{n}")), id(&format!("s{n}"))).await.unwrap();
+        route(id(&format!("d{n}")), id("s1")).await.unwrap();
+    }
+    // Source 2 becomes part of source 1, and source 3 is no longer reported.
+    channels.merge(id("s1"), id("s2")).await.unwrap();
+    found.retain(|f| f["key"] != "s3");
+    channels.sync("x", &found, None, "").await.unwrap();
+    let (many, listed) = cost().await;
+    assert_eq!(listed.len(), 20);
+    assert_eq!(many, few, "39 routes and a merge cost what one route did");
+
+    let sources = |mix: &str| listed.iter().find(|v| v["name"] == mix).unwrap()["wanted"].as_array().unwrap().iter().map(|w| (w["name"].as_str().unwrap().to_owned(), w["missing"] == true)).collect::<Vec<_>>();
+    assert_eq!(sources("Mix 2"), [("Src 1".to_owned(), false)], "both of its sources are one channel now");
+    let mut third = sources("Mix 3");
+    third.sort();
+    assert_eq!(third, [("Src 1".to_owned(), false), ("Src 3".to_owned(), true)], "a source that is gone is still shown");
+    for v in &listed {
+        assert_eq!(routing.status(&v["destination"]).await.unwrap().as_ref(), Some(v), "one destination on its own says the same");
+    }
+}
+
 // ------------------------------------------------------------------------------------------------- audit (issue 1072)
 #[tokio::test]
 async fn routes_that_cannot_be_read_leave_the_outputs_playing() {

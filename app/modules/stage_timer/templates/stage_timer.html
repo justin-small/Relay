@@ -1,8 +1,14 @@
 {# The stage timer's admin page, rendered inside admin.html only while the module is on. #}
     <h2 class="title">Stage timer <span class="sumstate" id="stSum"></span></h2>
-    <p class="sub">A clock and messages for the people on stage. Show it on a screen at
-      <a href="/static/modules/stage_timer/screen.html" target="_blank" rel="noopener"><code>/static/modules/stage_timer/screen.html</code></a>,
-      or on a touch panel by setting its feed to Stage timer.</p>
+    <p class="sub">A clock and messages for the people on stage. Open the stage display in a browser on the screen they see, or
+      set a touch panel's feed to Stage timer.</p>
+    <div class="ctl">
+      <a id="stScreen" href="/static/modules/stage_timer/screen.html" target="_blank" rel="noopener">Open stage display</a>
+      <button type="button" class="sm" id="stCopy">Copy display link</button>
+      <span class="note" id="stCopied" role="status"></span>
+    </div>
+    <p class="note" id="stReadOnly" hidden>You can watch the stage timer here. Running it and sending messages needs the Operator role or higher.</p>
+    <div class="note err" id="stErr" role="alert" hidden></div>
 
     <section data-task="Clock &amp; message">
       <h3>Clock</h3>
@@ -12,8 +18,8 @@
           <input id="stLabel" maxlength="40" autocomplete="off" placeholder="Sermon">
         </div>
         <div class="field">
-          <label for="stMinutes">Minutes</label>
-          <input id="stMinutes" type="number" min="0" max="600" value="5">
+          <label for="stMinutes">Minutes (0 to 600)</label>
+          <input id="stMinutes" type="number" min="0" max="600" step="any" value="5">
         </div>
         <div class="field">
           <label for="stUntil">Or count to</label>
@@ -74,5 +80,5 @@
         </div>
       </div>
       <div class="ctl"><button type="button" id="stTimes">Save</button></div>
+      <p class="note" id="stTimesNote" hidden>Changing these needs the Admin role or higher.</p>
     </section>
-    <div class="note err" id="stErr" hidden></div>

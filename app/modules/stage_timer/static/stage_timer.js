@@ -38,9 +38,14 @@
     const control = can('stage_timer.control');
     $('stFollowRow').hidden = !next.can_follow;
     $('stFollow').checked = !!next.follow;
-    $('stFollow').disabled = !control;
-    document.querySelectorAll('#page-stagetimer button').forEach(function (b) { b.disabled = !control; });
-    $('stTimes').disabled = !can('stage_timer.manage');
+    // Only what is in the sections: the tabs and the display link are for everyone who can see the page.
+    const manage = can('stage_timer.manage');
+    document.querySelectorAll('#page-stagetimer section').forEach(function (s) {
+      const may = s.contains($('stTimes')) ? manage : control;
+      s.querySelectorAll('button, input, select').forEach(function (b) { b.disabled = !may; });
+    });
+    $('stReadOnly').hidden = control;
+    $('stTimesNote').hidden = manage;
     draw();
   }
 
@@ -62,8 +67,19 @@
   $('stFollow').onchange = function () { act('follow', { on: $('stFollow').checked }); };
   $('stSet').onclick = function () {
     const label = $('stLabel').value;
-    const until = $('stUntil').value;
-    act('set', until ? { until: at(until), label: label } : { seconds: Math.round((+$('stMinutes').value || 0) * 60), label: label });
+    const until = $('stUntil'), minutes = $('stMinutes');
+    minutes.removeAttribute('aria-invalid');
+    if (until.validity.badInput) { showError('Finish the time to count to, or clear it.'); until.focus(); return; }
+    if (until.value) { act('set', { until: at(until.value), label: label }); return; }
+    // The server refuses these too; asking here names the field. Text that is not a number reads as blank.
+    const length = minutes.value === '' ? NaN : Number(minutes.value);
+    if (!(length >= 0 && length <= Number(minutes.max))) {
+      showError('Enter from 0 to ' + minutes.max + ' minutes. The clock was not changed.');
+      minutes.setAttribute('aria-invalid', 'true');
+      minutes.focus();
+      return;
+    }
+    act('set', { seconds: Math.round(length * 60), label: label });
   };
   $('stUp').onclick = function () { act('set', { kind: 'up', label: $('stLabel').value }); };
   $('stStart').onclick = function () { act('start'); };
@@ -81,6 +97,19 @@
       editingTimes = false;
       take(await send('PUT', base + '/times', { warn_s: +$('stWarn').value, alert_s: +$('stAlert').value }));
     } catch (e) { showError(e.message); }
+  };
+
+  // A stage screen opens the viewer address, which has no certificate to accept.
+  send('GET', '/api/admin/urls').then(function (r) {
+    const link = $('stScreen');
+    if (r.urls && r.urls[0]) link.href = new URL(link.getAttribute('href'), r.urls[0]).href;
+  }).catch(function () { /* the link stays on this page's own address, which works too */ });
+  $('stCopy').onclick = async function () {
+    const address = $('stScreen').href;
+    try {
+      await navigator.clipboard.writeText(address);
+      relayUI.say('stCopied', 'Copied', false, { ms: 2000 });
+    } catch (e) { relayUI.ask('Copy this link', address); }   // no clipboard, or not allowed to use it
   };
 
   async function refresh() {

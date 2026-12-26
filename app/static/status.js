@@ -6,6 +6,7 @@
   let state = null;
   let skew = 0;          // Relay's clock minus this browser's, in seconds
   let lastMsg = 0;
+  let hearing = false;   // is Relay still telling us? What it said last does not show that a stream is live now
   const STALE_MS = 20000; // a message comes at least every 5 s
 
   function elapsed(since) {
@@ -31,9 +32,14 @@
     const st = state;
     // Livestream
     const streams = st.streams || [];
-    if (!streams.length) {
+    if (!hearing) {
+      $('airText').textContent = 'Unknown';
+      $('airSub').textContent = 'Not hearing from Relay';
+      setCard($('airCard'), 'warn');
+    } else if (!streams.length) {
       $('airText').textContent = 'Not watched';
-      $('airSub').textContent = 'No livestream module is on';
+      // Relay says only that nothing reports a livestream, not why: a module may be off, or on and not set up yet.
+      $('airSub').textContent = 'No livestream is being monitored';
       setCard($('airCard'), '');
     } else if (st.on_air === true) {
       const live = streams.find(function (e) { return e.on_air; });
@@ -48,7 +54,7 @@
     }
     const list = $('streams');
     list.replaceChildren();
-    streams.forEach(function (e) {
+    (hearing ? streams : []).forEach(function (e) {
       const li = document.createElement('li');
       li.className = 'st-stream st-h-' + e.health;
       const name = document.createElement('span');
@@ -62,7 +68,7 @@
       list.appendChild(li);
     });
     // A recording is not on air: it is said beside whatever the stream is doing.
-    if (st.recording) {
+    if (st.recording && hearing) {
       const took = 'REC ' + elapsed(st.recording.since);
       $('airSub').textContent = $('airSub').textContent ? $('airSub').textContent + ' · ' + took : took;
     }
@@ -88,6 +94,7 @@
   }
 
   function connected(ok) {
+    hearing = ok;
     $('connDot').className = 'dot ' + (ok ? 'ok' : 'err');
     $('connText').textContent = ok ? 'Live from Relay' : 'Not hearing from Relay';
   }
@@ -104,7 +111,7 @@
         connected(true);
         paint();
       },
-      error: function () { connected(false); },
+      error: function () { connected(false); paint(); },
     });
   }
 

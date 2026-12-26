@@ -126,7 +126,8 @@ impl Connect for Socket {
             let flapping = self.flapping.load(Ordering::SeqCst) && !req.url.starts_with("offline://");
             tokio::spawn(async move {
                 for e in events {
-                    let _ = inc_tx.send(Incoming::Text(e.to_string())).await;
+                    // `true` or `false`: the offline engine fell behind, or caught up.
+                    let _ = inc_tx.send(e.as_bool().map_or_else(|| Incoming::Text(e.to_string()), Incoming::Behind)).await;
                 }
                 if flapping {
                     let _ = inc_tx.send(Incoming::Closed(None)).await;
@@ -737,6 +738,25 @@ async fn the_missing_language_and_key_warnings_follow_what_is_changed_while_runn
     assert_eq!(r.cap.last_error().as_deref(), Some(relay_captions::engine::NO_TARGET_WARNING));
     r.cap.stop().await;
     assert_eq!(r.cap.last_error(), None, "nothing is running to warn about");
+}
+
+#[tokio::test]
+async fn an_offline_engine_that_cannot_keep_up_is_told_to_the_operator_until_it_can() {
+    let slow = rig("behind", base_cfg(), vec![vec![json!(true)]]);
+    slow.cap.start().await.unwrap();
+    until("the warning", || slow.cap.last_error().as_deref() == Some(relay_captions::offline::BEHIND)).await;
+    let status = slow.cap.status();
+    assert_eq!((status["error"].as_str(), status["captions_running"].as_bool()), (Some(relay_captions::offline::BEHIND), Some(true)), "captions go on, late");
+    slow.cap.stop().await;
+    assert_eq!(slow.cap.last_error(), None);
+
+    let mut script = vec![json!(true), json!(false)];
+    script.extend(say("Good morning."));
+    let recovered = rig("caught-up", base_cfg(), vec![script]);
+    recovered.cap.start().await.unwrap();
+    until("the line after it", || recovered.model.calls.lock().unwrap().len() == 1).await;
+    assert_eq!(recovered.cap.last_error(), None);
+    recovered.cap.stop().await;
 }
 
 #[test]

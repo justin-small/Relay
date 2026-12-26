@@ -182,6 +182,36 @@ async fn a_module_adds_its_host_names_only_while_it_is_on() {
     assert!(registry.hosts().is_empty());
 }
 
+quickcheck::quickcheck! {
+    /// A path is a module's when it is one of its prefixes or continues one after a slash, and never otherwise.
+    fn a_path_belongs_to_the_module_it_is_under(tail: String) -> bool {
+        let config = Arc::new(Config::load(&std::env::temp_dir().join("relay-core-no-such-config.json")).expect("config"));
+        let mut registry = Registry::new(config, Host::new(Shutdown::new()));
+        registry.register(Arc::new(Demo::default())).expect("register");
+        let owner = |path: &str| registry.owner_of(path).map(|m| m.id);
+        owner("/api/demo") == Some("demo")
+            && owner(&format!("/api/demo/{tail}")) == Some("demo")
+            && owner(&format!("/api/demo{tail}")).is_some() == (tail.is_empty() || tail.starts_with('/'))
+            && owner(&format!("/api/other/{tail}")).is_none()
+    }
+}
+
+#[test]
+fn a_request_is_called_what_its_command_is_called() {
+    use relay_core::commands::{label_of, offer, Command, Risk};
+    let host = Host::new(Shutdown::new());
+    let make = |label, path| Command::post(label, "", "demo.manage", Risk::Safe, path);
+    offer(&host, "demo", "demo.cue", make("Fire a cue", "/api/demo/{list}/cues/{cue}"));
+    offer(&host, "demo", "demo.on", make("Turn it on", "/api/demo/power").with("on", true));
+    offer(&host, "demo", "demo.off", make("Turn it off", "/api/demo/power").with("on", false));
+
+    assert_eq!(label_of(&host, "POST", "/api/demo/7/cues/12"), Some("Fire a cue"));
+    for (method, path) in [("DELETE", "/api/demo/7/cues/12"), ("POST", "/api/demo/7/cues"), ("POST", "/api/demo/7/cues/"), ("POST", "/api/demo/7/cues/1/2")] {
+        assert_eq!(label_of(&host, method, path), None, "{method} {path}");
+    }
+    assert_eq!(label_of(&host, "POST", "/api/demo/power"), None, "two commands send it, so which one it was is not known");
+}
+
 #[test]
 fn a_registry_refuses_a_bad_or_repeated_id() {
     static BAD: Manifest = Manifest { id: "Bad-Id", ..MANIFEST_COPY };
@@ -534,6 +564,7 @@ impl Module for Changing {
         Router::new()
             .route("/api/admin/demo/quiet", axum::routing::post(|| async {}).put(|| async {}).delete(|| async {}).get(|| async {}))
             .route("/api/admin/demo/said", axum::routing::post(said))
+            .route("/api/admin/demo/look", axum::routing::post(|request: axum::extract::Request| async move { relay_core::access::Noted::only_read(&request.into_parts().0) }))
             .route("/api/admin/demo/refused", axum::routing::post(|| async { StatusCode::BAD_REQUEST }))
     }
     fn attach(&self, host: &Host) {
@@ -570,7 +601,7 @@ async fn changing(name: &str) -> (Arc<Registry>, Arc<Mutex<Vec<String>>>, Arc<At
 async fn every_successful_admin_change_leaves_one_audit_entry() {
     let (registry, entries, _) = changing("audit").await;
     let app = registry.routes();
-    for (method, path) in [("POST", "quiet"), ("PUT", "quiet"), ("DELETE", "quiet"), ("GET", "quiet"), ("POST", "said"), ("POST", "refused")] {
+    for (method, path) in [("POST", "quiet"), ("PUT", "quiet"), ("DELETE", "quiet"), ("GET", "quiet"), ("POST", "said"), ("POST", "look"), ("POST", "refused")] {
         let request = Request::builder().method(method).uri(format!("/api/admin/demo/{path}")).body(Body::empty()).expect("request");
         app.clone().oneshot(request).await.expect("response");
     }

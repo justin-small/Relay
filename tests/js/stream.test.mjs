@@ -128,6 +128,28 @@ describe("the status screen", () => {
     assert.equal(p.streams.length, 2);
     assert.equal(p.streams[1].url, "/stream?stream=status");
   });
+
+  const status = (more) => ({ type: "status", server_time: Date.now() / 1000, streams: [], on_air: null, running: false, languages: [],
+    input: { state: "off" }, viewers: 0, ...more });
+  const said = (p) => [p.$("airText").textContent, p.$("airSub").textContent, p.$("airCard").className];
+
+  it("does not guess why no livestream is watched (#1209)", () => {
+    const p = page("status.js");
+    p.streams[0].send(status());
+    assert.deepEqual(said(p), ["Not watched", "No livestream is being monitored", "st-card"]);
+  });
+
+  it("calls a stream live only while it hears from Relay (#1209)", () => {
+    const p = page("status.js");
+    const live = status({ on_air: true, recording: { since: 0 },
+      streams: [{ label: "Main", on_air: true, live_since: Date.now() / 1000, health: "ok" }] });
+    p.streams[0].send(live);
+    assert.deepEqual([said(p)[0], said(p)[2], p.$("streams").childNodes.length], ["On air", "st-card st-live", 1]);
+    p.streams[0].drop();
+    assert.deepEqual([...said(p), p.$("streams").childNodes.length], ["Unknown", "Not hearing from Relay", "st-card st-warn", 0]);
+    p.streams[0].send(live);
+    assert.equal(said(p)[0], "On air");
+  });
 });
 
 describe("the alert page", () => {

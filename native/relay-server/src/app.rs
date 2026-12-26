@@ -294,7 +294,8 @@ impl App {
                 let timeline = crate::timeline::Store::start(auth_pool.clone(), &host, shutdown.clone());
                 host.provide("core", crate::timeline::STORE, Arc::clone(&timeline));
                 let told = host.clone();
-                accounts.auth.on_recorded(move |written| crate::timeline::from_audit(&told, written));
+                let owners = Arc::clone(&registry);
+                accounts.auth.on_recorded(move |written| crate::timeline::from_audit(&told, &owners, written));
                 let cued = host.clone();
                 host.listen("core", relay_core::caps::CUE_HEARD, Arc::new(move |arg: &str| {
                     let cue: serde_json::Value = serde_json::from_str(arg).unwrap_or_default();
@@ -536,7 +537,8 @@ impl App {
                                 settings: Arc::clone(&settings_store),
                                 channels,
                                 routing,
-                                discovery: true,
+                                scan: Some(crate::network_routes::mdns()),
+                                ages: crate::network_routes::Ages::default(),
                                 serving: Arc::clone(&serving),
                             });
                             crate::netops_routes::offer(&sync);
@@ -857,8 +859,9 @@ impl App {
             }
         };
         let (viewer_port, admin_port) = (self.viewer_port(), self.admin_port());
-        let mut urls: Vec<String> = addresses("viewers").iter().map(|ip| crate::listen::link("http", ip, viewer_port, "")).collect();
-        urls.push(crate::listen::link("http", "127.0.0.1", viewer_port, ""));
+        // Each ends with "/", so "translation" can be added as it is; the address by itself is the chooser page.
+        let mut urls: Vec<String> = addresses("viewers").iter().map(|ip| crate::listen::link("http", ip, viewer_port, "/")).collect();
+        urls.push(crate::listen::link("http", "127.0.0.1", viewer_port, "/"));
         let mut hosts = addresses("crew");
         if !self.settings.admin_fqdn.is_empty() {
             hosts.insert(0, self.settings.admin_fqdn.clone());

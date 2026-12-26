@@ -33,7 +33,7 @@ pub const MANIFEST: Manifest = Manifest {
     version: "1.0.0",
     summary: "A countdown clock and messages to the stage, on confidence screens and panels.",
     settings_key: KEY,
-    guide: "/static/modules/stage_timer/screen.html",
+    guide: "https://github.com/justin-small/relay#stage-timer",
     uses: &[],
     route_prefixes: &["/api/admin/stage-timer"],
     renamed_from: "",

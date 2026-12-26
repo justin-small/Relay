@@ -233,7 +233,7 @@ async fn thresholds_save(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Re
     }
     if let Ok(pool) = pool(&ctx) {
         let who = actor(&ctx, &parts).await;
-        if let Ok(mut tx) = pool.begin().await {
+        if let Ok(mut tx) = relay_core::db::write(&pool).await {
             if store::log_event(&mut tx, "thresholds_changed", None, None, None, who, &json!({})).await.is_ok() {
                 tx.commit().await.ok();
             }
@@ -444,6 +444,8 @@ async fn channel_new(State(ctx): State<Ctx>, parts: Parts, body: Body) -> Respon
     let d = object(body, 65536).await;
     match store::new_channel(&pool, &d, actor(&ctx, &parts).await).await {
         Ok(row) => {
+            let name = row["name"].as_str().unwrap_or_default();
+            ctx.host.note(&parts, "intercom.channel_add", &format!("Added the intercom channel {name}"), &row["id"].to_string(), None).await;
             ctx.gear_changed(&pool).await;
             told(&ctx, Some(&[]));
             Json(json!({"channel": row})).into_response()

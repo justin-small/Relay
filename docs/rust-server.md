@@ -341,6 +341,10 @@ Not in this issue: routes that render a page. The page handlers (their contexts 
 `native/relay-auth` is `app/db.py`, `app/users.py`, `app/audit.py` and the sign-in rules of `app/main.py`, on the same `relay.db`.
 `sqlx` (SQLite, WAL, owner-only file) is the database layer; the crate is a library, so the tests open a real file.
 
+A transaction that writes starts with `relay_core::db::write(&pool)`, in core and in modules. It holds the write lock from its
+start, so it waits behind another writer; one started with `pool.begin()` that reads first is refused with "database is locked"
+(#1212). `tests/test_rust_modules.py` fails on any other start; mark one that never writes with `// read-only-tx: <reason>`.
+
 | Python | Rust |
 |---|---|
 | `db.py` open, pragmas, migrations | `Auth::open`: `schema.sql` for a new file, then the core migrations it has not had (see above) |

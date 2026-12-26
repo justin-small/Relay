@@ -91,7 +91,7 @@ impl IntercomSeam for Seam {
         let pool = self.pool.clone();
         Box::pin(async move {
             let written = async {
-                let mut tx = pool.begin().await?;
+                let mut tx = relay_core::db::write(&pool).await?;
                 store::log_event(&mut tx, kind, user, device, None, actor, &detail).await?;
                 tx.commit().await?;
                 Ok::<_, store::Invalid>(())

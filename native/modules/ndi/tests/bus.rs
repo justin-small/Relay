@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use relay_core::lanes::LaneBus;
-use relay_module_ndi::bus::{sink_name, Driver, Guard, Listen, Timing, LOST_SENTENCE};
+use relay_module_ndi::bus::{sink_name, Driver, Guard, Hold, Listen, Timing, LOST_SENTENCE};
 use relay_module_ndi::outputs::{AudioOut, Frames, Maker, Sink};
 use relay_module_ndi::pool::OnAudio;
 use relay_ndi::recv::Audio;
@@ -54,9 +54,18 @@ struct Sources {
     callbacks: Mutex<HashMap<String, OnAudio>>,
     dropped: AtomicUsize,
     refuse: AtomicBool,
+    /// How often a held source was asked whether it is connected.
+    asked: AtomicUsize,
 }
 
 struct Held(Arc<Sources>, String);
+
+impl Hold for Held {
+    fn connected(&self) -> Option<bool> {
+        self.0.asked.fetch_add(1, Ordering::SeqCst);
+        Some(true)
+    }
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
@@ -242,6 +251,7 @@ fn an_input_that_goes_quiet_is_lost_then_reconnected() {
     d.reconcile();
     let err = b.status.lock().expect("lock").as_ref().and_then(|x| x.0["ndi:s"]["error"].as_str().map(str::to_owned));
     assert_eq!((input_state(&b, "ndi:s").as_str(), err.as_deref()), ("waiting", Some(LOST_SENTENCE)));
+    assert_eq!((s.asked.load(Ordering::SeqCst), s.dropped.load(Ordering::SeqCst)), (1, 1), "NDI is asked about the connection at the loss, not at every tick");
     std::thread::sleep(Duration::from_millis(120)); // allow-sleep: lets the retry time pass
     open_with_sound(&d, &s, "S", &chunk(2, 2));
     assert_eq!(input_state(&b, "ndi:s"), "open");

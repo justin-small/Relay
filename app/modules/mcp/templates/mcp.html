@@ -1,5 +1,6 @@
 {# The Command Center admin page (#494), rendered inside admin.html only while the module is on. #}
-    <h2 class="title">Command Center <span class="sumstate" id="ccSum"></span></h2>
+    <h2 class="title">Command Center</h2>
+    <p class="note warn" id="ccRehearsal" hidden>Rehearsal: nothing that changes anything is run.</p>
     <p class="sub">Say what you want done. Anything that changes what the room sees or hears asks you first.</p>
     <div class="note err" id="ccErr" role="alert" hidden></div>
 
@@ -10,16 +11,17 @@
     </section>
 
     <section data-task="Chat">
-      <h3>Chat</h3>
       <div class="note" id="ccModel"></div>
-      <div class="row">
+      <div class="row" id="ccTalk">
         <div class="field"><label for="ccConversation">Conversation</label><select id="ccConversation"></select></div>
         <div class="ctl"><button type="button" class="quiet" id="ccNew">New</button><button type="button" class="quiet danger" id="ccForget">Delete</button></div>
       </div>
       <div class="cc-log" id="ccLog" aria-live="polite"></div>
       <div id="ccPending"></div>
-      <div class="field"><label for="ccSay">What should Relay do?</label><textarea id="ccSay" rows="2" maxlength="2000"></textarea></div>
-      <div class="ctl"><button type="button" class="primary" id="ccSend">Send</button></div>
+      <div id="ccCompose" hidden>
+        <div class="field"><label for="ccSay">What should Relay do?</label><textarea id="ccSay" rows="2" maxlength="2000"></textarea></div>
+        <div class="ctl"><button type="button" class="primary" id="ccSend">Send</button></div>
+      </div>
     </section>
 
     <section data-task="Tools">

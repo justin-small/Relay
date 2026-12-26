@@ -49,8 +49,20 @@
 
   /* The command palette's list: pages first (as the sidebar groups them), then actions; a query filters both. */
   function filterItems(items, query) {
-    var q = String(query || '').trim().toLowerCase();
-    return items.filter(function (i) { return !q || (i.t + ' ' + i.g).toLowerCase().indexOf(q) !== -1; });
+    var words = String(query || '').trim().toLowerCase().split(/\s+/);
+    return items.filter(function (i) {
+      var text = (i.t + ' ' + i.g).toLowerCase();
+      return words.every(function (w) { return text.indexOf(w) !== -1; });
+    });
+  }
+
+  /* The palette's items for the tabs that modules add to page `id`, each named after its product. `embedded` is the
+     server's list by page ({page: [{id, title, module}]}), already cut down to what this person may open. */
+  function embeddedItems(embedded, id, page, svg) {
+    return ((embedded && embedded[id]) || []).map(function (t) {
+      var said = t.title.indexOf(t.module) === 0 || t.module.indexOf(page) === 0;   // the title or the heading names the product
+      return { g: page, t: said ? t.title : t.module + ' / ' + t.title, svg: svg, go: '#' + id + '/' + t.id };
+    });
   }
 
   /* A table's page numbers: a window of three around the current page. */
@@ -75,7 +87,8 @@
     }).map(function (p) { return p[0]; });
   }
 
-  var api = { pageNums: pageNums, sortRows: sortRows, CHOICES: CHOICES, DEFAULTS: DEFAULTS, FONTS: FONTS, cleanLook: cleanLook, placePop: placePop, filterItems: filterItems };
+  var api = { pageNums: pageNums, sortRows: sortRows, CHOICES: CHOICES, DEFAULTS: DEFAULTS, FONTS: FONTS, cleanLook: cleanLook, placePop: placePop, filterItems: filterItems,
+              embeddedItems: embeddedItems };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
   if (!root.document) return;
 
@@ -322,14 +335,13 @@
   /* An entry whose pages are tabs (System, ProPresenter: data-pages, data-tabs) is one sidebar link; each of its pages
      gets the same bar of tabs under its title (#591). */
   function tabsOf(a) { try { return JSON.parse(a.dataset.tabs || '[]'); } catch (e) { return []; } }
-  function tabBar(name, tabs) {
+  function tabBar(name, tabs, entry) {
     var page = $('page-' + name);
-    if (!page) return;
-    var old = page.querySelector(':scope > .pagetabs');
-    if (old) old.remove();
-    if (tabs.length < 2) return;
+    if (!page || tabs.length < 2) return;
+    if (page.querySelector(':scope > .pagetabs')) return;   // its own tab is the chosen one, always
     var bar = el('div', 'tabs pagetabs');
     bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', entry);
     tabs.forEach(function (t) {
       var b = el('button', '', t[1]);
       b.type = 'button';
@@ -341,6 +353,49 @@
     var after = page.querySelector(':scope > .title');
     while (after && after.nextElementSibling && after.nextElementSibling.classList.contains('sub')) after = after.nextElementSibling;
     if (after) after.after(bar); else page.prepend(bar);
+    foldTabs(bar);
+  }
+
+  /* On a phone a long bar of tabs is one button naming the chosen tab; it opens the whole bar (admin.css .tabs-now).
+     On a wider window the button is not drawn and the bar always is. */
+  const FOLD_FROM = 5;
+  let refocus = false;   // a page was chosen from an opened bar: its own button takes the focus
+  function foldTabs(bar) {
+    if (bar.querySelectorAll('[role=tab]').length < FOLD_FROM) return;
+    const page = bar.closest('.page');
+    const text = el('span', 'nl'), now = el('button', 'tabs-now', text, icon('down'));
+    now.type = 'button';
+    if (!bar.id) bar.id = page.id + '-tabs';
+    now.setAttribute('aria-controls', bar.id);
+    function open(on) { now.setAttribute('aria-expanded', String(on)); }
+    function name() {
+      const chosen = bar.querySelector('[aria-selected=true]');
+      text.textContent = chosen ? chosen.textContent.trim() : '';
+      now.setAttribute('aria-label', text.textContent + ', show every tab of ' + (bar.getAttribute('aria-label') || 'this page'));
+    }
+    open(false);
+    name();
+    new root.MutationObserver(name).observe(bar, { subtree: true, attributes: true, attributeFilter: ['aria-selected'] });
+    now.onclick = function () {
+      const on = now.getAttribute('aria-expanded') !== 'true';
+      open(on);
+      if (on) (bar.querySelector('[aria-selected=true]') || bar.querySelector('[role=tab]')).focus();
+    };
+    bar.addEventListener('click', function (e) {
+      if (!e.target.closest('[role=tab]') || !now.getClientRects().length) return;
+      open(false);
+      now.focus();
+      refocus = bar.classList.contains('pagetabs');
+    });
+    function shut(e) {
+      if (e.key !== 'Escape' || now.getAttribute('aria-expanded') !== 'true') return;
+      e.stopPropagation();
+      open(false);
+      now.focus();
+    }
+    now.addEventListener('keydown', shut);
+    bar.addEventListener('keydown', shut);
+    bar.before(now);
   }
   /* The server already filters the sidebar by role and enabled modules. Keep those
      links as the icon rail and the palette source. Expand their tabs here only. */
@@ -533,7 +588,12 @@
         crumb.appendChild(el('b', '', mine ? mine[1] : link.textContent.trim()));
       } else if (name === 'account') crumb.appendChild(el('b', '', 'My account'));
     }
-    if (link) tabBar(name, tabs);
+    if (link) tabBar(name, tabs, link.textContent.trim());
+    if (refocus) {
+      refocus = false;
+      const now = $('page-' + name).querySelector(':scope > .tabs-now');
+      if (now) now.focus({ preventScroll: true });
+    }
     doc.querySelectorAll('#nav .has').forEach(function (p) {
       var on = !!p.querySelector('a[aria-current=page]');
       var nb = p.querySelector('.nb');
@@ -550,13 +610,15 @@
   /* ---- command palette (Ctrl/Cmd K), built from the sidebar so module pages appear and hidden ones do not ---- */
   var palIdx = 0, palItems = [];
   function pageItems() {
-    var out = [];
+    var out = [], inside = [], embedded = {};
+    try { embedded = JSON.parse($('nav').dataset.embedded || '{}'); } catch (e) {}
     navLinks().filter(function (a) { return !a.classList.contains('dis'); }).forEach(function (a) {
-      var ic = a.querySelector('svg'), tabs = tabsOf(a), svg = ic ? ic.innerHTML : ICONS.page;
-      if (tabs.length) tabs.forEach(function (t) { out.push({ g: a.textContent.trim(), t: t[1], svg: svg, go: '#' + t[0] }); });
-      else out.push({ g: groupOf(a) || 'Pages', t: a.textContent.trim(), svg: svg, go: '#' + a.dataset.page });
+      var ic = a.querySelector('svg'), tabs = tabsOf(a), svg = ic ? ic.innerHTML : ICONS.page, name = a.textContent.trim();
+      if (!tabs.length) out.push({ g: groupOf(a) || 'Pages', t: name, svg: svg, go: '#' + a.dataset.page });
+      tabs.forEach(function (t) { out.push({ g: name, t: t[1], svg: svg, go: '#' + t[0] }); });
+      (tabs.length ? tabs : [[a.dataset.page, name]]).forEach(function (t) { inside = inside.concat(embeddedItems(embedded, t[0], t[1], svg)); });
     });
-    return out;
+    return out.concat(inside);
   }
   function actionItems() {
     var acts = [], go = $('goBtn');
@@ -634,6 +696,7 @@
     syncGo();
     var nav = $('nav');
     if (nav) buildDirectory(nav);
+    doc.querySelectorAll('.page > .tabs[role=tablist]:not(.pagetabs,.task-tabs)').forEach(foldTabs);
     if (nav) nav.addEventListener('click', function (e) {
       var nb = e.target.closest('.has > .nb');
       if (!nb) return;

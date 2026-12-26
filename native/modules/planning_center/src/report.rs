@@ -108,7 +108,7 @@ pub struct Report {
 impl Report {
     /// Apply the migrations that have not run and keep the report in `pool`.
     pub async fn open(&self, pool: SqlitePool) -> Result<(), sqlx::Error> {
-        let mut tx = pool.begin().await?;
+        let mut tx = relay_core::db::write(&pool).await?;
         sqlx::query("create table if not exists schema_migrations (namespace text not null, version text not null, applied_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), primary key (namespace, version))")
             .execute(&mut *tx)
             .await?;
@@ -149,7 +149,7 @@ impl Report {
 }
 
 async fn save(pool: &SqlitePool, st: &str, name: &str, services: &[Service]) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     for service in services {
         let id: i64 = sqlx::query_scalar(
             "insert into pc_services (service_type, service_name, plan_id, plan_time, plan_title, starts_at) values (?, ?, ?, ?, ?, ?) \

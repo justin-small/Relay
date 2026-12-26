@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -109,6 +109,8 @@ struct Entry {
     stop: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
     error: Mutex<String>,
+    /// Set once it is open. Weak: the pool thread owns the receiver, whose pixel gate holds this entry.
+    receiver: OnceLock<Weak<Receiver>>,
 }
 
 impl Entry {
@@ -140,6 +142,11 @@ fn receiver_with_sound(entries: &Entries, source: &str) -> Option<Bandwidth> {
     keys_of(source).iter().filter_map(|k| entries.get(k)).find(|e| !e.failed()).map(|e| e.bandwidth)
 }
 
+/// The receiver of `source` that listener `id` is on.
+fn held_by(entries: &Entries, source: &str, id: u64) -> Option<Arc<Entry>> {
+    keys_of(source).iter().filter_map(|k| entries.get(k)).find(|e| e.listeners().iter().any(|x| x.id == id)).cloned()
+}
+
 /// How a receiver is opened: the real one connects through the NDI runtime; a test gives its own.
 pub type Opener = Arc<dyn Fn(&str, Bandwidth) -> Result<Receiver, String> + Send + Sync>;
 
@@ -168,6 +175,13 @@ impl Lease {
         if !self.done.swap(true, Ordering::SeqCst) {
             self.pool.release(&self.source, self.id);
         }
+    }
+
+    /// Whether the NDI library has the source connected now; `None` while its receiver is not open. It asks the library, so it is
+    /// not for the frame path.
+    pub fn connected(&self) -> Option<bool> {
+        let entry = held_by(&*self.pool.entries.lock().ok()?, &self.source, self.id)?;
+        Some(entry.receiver.get()?.upgrade()?.connected())
     }
 }
 
@@ -232,6 +246,7 @@ impl Pool {
             stop: AtomicBool::new(false),
             thread: Mutex::default(),
             error: Mutex::default(),
+            receiver: OnceLock::new(),
         });
         let (pool, e2) = (Arc::clone(self), Arc::clone(&entry));
         let handle = std::thread::Builder::new().name("relay-ndi-pool".into()).spawn(move || pool.run(&e2)).ok()?;
@@ -242,8 +257,7 @@ impl Pool {
     fn release(&self, source: &str, id: u64) {
         let gone = {
             let Ok(mut entries) = self.entries.lock() else { return };
-            let held = keys_of(source).into_iter().filter_map(|k| entries.get(&k)).find(|e| e.listeners().iter().any(|x| x.id == id)).cloned();
-            let Some(held) = held else { return };
+            let Some(held) = held_by(&entries, source, id) else { return };
             if let Ok(mut l) = held.listeners.lock() {
                 Arc::make_mut(&mut l).retain(|x| x.id != id);
             }
@@ -306,7 +320,8 @@ impl Pool {
     }
 
     fn run(&self, e: &Arc<Entry>) {
-        let Some(rx) = self.open_until_stopped(e) else { return };
+        let Some(rx) = self.open_until_stopped(e).map(Arc::new) else { return };
+        let _ = e.receiver.set(Arc::downgrade(&rx));
         // An audio-only receiver measures nothing: the analyzer's numbers are about the picture receivers.
         let analyzer = self.analyzer.as_ref().filter(|_| e.bandwidth != Bandwidth::AudioOnly);
         let low = e.bandwidth == Bandwidth::Lowest;

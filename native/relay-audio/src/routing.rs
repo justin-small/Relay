@@ -14,7 +14,7 @@ use relay_auth::now;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 
-use crate::channels::{channel_id, reference, Channel, Channels, End, Fut};
+use crate::channels::{channel_id, reference, root_in, Channel, Channels, End, Fut};
 use crate::error::{Error, Result};
 
 pub const MAX_SALVOS: i64 = 200;
@@ -59,6 +59,47 @@ pub trait Provider: Send + Sync {
 }
 
 type World = BTreeMap<i64, Channel>;
+
+/// The routes asked of one destination as stored: `(route id, source, gain)`, the oldest first.
+type Rows = Vec<(i64, i64, Option<f64>)>;
+
+/// What a view of any number of destinations needs, read once: asking the database again for each route made a listing take longer
+/// with every route (#1213).
+struct Loaded {
+    world: World,
+    /// Every route asked for, by the destination stored with it.
+    routes: BTreeMap<i64, Rows>,
+    merges: HashMap<i64, Option<i64>>,
+    /// Which channel holds the end `(provider, key)`.
+    ends: HashMap<(String, String), i64>,
+}
+
+impl Loaded {
+    fn wanted(&self, dest_id: i64) -> Vec<(i64, Option<f64>)> {
+        let rows = self.routes.get(&dest_id).map_or(&[][..], Vec::as_slice);
+        wanted_of(dest_id, rows, &self.merges).into_iter().map(|(_, s, g)| (s, g)).collect()
+    }
+
+    /// Every destination with a route asked for, followed through any merge.
+    fn destinations(&self) -> Vec<i64> {
+        let mut ids = Vec::new();
+        for root in self.routes.keys().filter_map(|&d| root_in(&self.merges, d)) {
+            if !ids.contains(&root) {
+                ids.push(root);
+            }
+        }
+        ids
+    }
+}
+
+/// `rows` with each source followed through any merge, one per source: a source that is gone or is the destination itself is left out.
+fn wanted_of(dest_id: i64, rows: &[(i64, i64, Option<f64>)], merges: &HashMap<i64, Option<i64>>) -> Rows {
+    let mut seen = HashSet::new();
+    rows.iter()
+        .filter_map(|&(id, source, gain)| Some((id, root_in(merges, source)?, gain)))
+        .filter(|&(_, src, _)| src != dest_id && seen.insert(src))
+        .collect()
+}
 
 /// A salvo's route as stored.
 struct SalvoRow {
@@ -207,22 +248,28 @@ impl Routing {
 
     // -- reading ------------------------------------------------------------------------------------------------
     /// `[(route id, source root, gain)]` for what was asked of a destination, one per source.
-    async fn wanted_rows(&self, dest_id: i64) -> Result<Vec<(i64, i64, Option<f64>)>> {
+    async fn wanted_rows(&self, dest_id: i64) -> Result<Rows> {
         let rows = sqlx::query("select id, source, gain_db from routes where destination = ? order by id").bind(dest_id).fetch_all(&self.pool).await?;
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for r in rows {
-            if let Some(src) = self.channels.root_id(r.get("source")).await? {
-                if src != dest_id && seen.insert(src) {
-                    out.push((r.get("id"), src, r.get("gain_db")));
-                }
-            }
+        if rows.is_empty() {
+            return Ok(Rows::new());
         }
-        Ok(out)
+        let rows: Rows = rows.iter().map(|r| (r.get("id"), r.get("source"), r.get("gain_db"))).collect();
+        Ok(wanted_of(dest_id, &rows, &self.channels.merges().await?))
     }
 
     async fn world(&self) -> Result<World> {
         Ok(self.channels.listing("").await?.into_iter().map(|c| (c.id, c)).collect())
+    }
+
+    async fn load(&self) -> Result<Loaded> {
+        let world = self.world().await?;
+        let mut routes: BTreeMap<i64, Rows> = BTreeMap::new();
+        for r in sqlx::query("select id, destination, source, gain_db from routes order by id").fetch_all(&self.pool).await? {
+            routes.entry(r.get("destination")).or_default().push((r.get("id"), r.get("source"), r.get("gain_db")));
+        }
+        let merges = self.channels.merges().await?;
+        let ends = world.values().flat_map(|c| c.ends.iter().map(move |e| ((e.provider.clone(), e.key.clone()), c.id))).collect();
+        Ok(Loaded { world, routes, merges, ends })
     }
 
     /// What was asked for `destination`: the source channels' ends and the gain. For a module that rebuilds its own state from the
@@ -231,18 +278,6 @@ impl Routing {
         let world = self.world().await?;
         let Some(cid) = self.cid(destination).await?.filter(|c| world.contains_key(c)) else { return Ok(Vec::new()) };
         Ok(self.wanted_rows(cid).await?.into_iter().filter_map(|(_, s, g)| world.get(&s).map(|c| Wanted { ends: c.ends.clone(), gain_db: g })).collect())
-    }
-
-    async fn dest_ids(&self) -> Result<Vec<i64>> {
-        let mut ids = Vec::new();
-        for r in sqlx::query("select distinct destination d from routes order by d").fetch_all(&self.pool).await? {
-            if let Some(root) = self.channels.root_id(r.get("d")).await? {
-                if !ids.contains(&root) {
-                    ids.push(root);
-                }
-            }
-        }
-        Ok(ids)
     }
 
     fn sources_of(sources: &[(i64, Option<f64>)], world: &World) -> Vec<Value> {
@@ -255,8 +290,7 @@ impl Routing {
     }
 
     /// What the gear does for `dest`, or `None` when no module that is on can say.
-    async fn actual(&self, dest: &Channel, world: &World) -> Option<Vec<(i64, Option<f64>)>> {
-        let ends: HashMap<(String, String), i64> = world.values().flat_map(|c| c.ends.iter().map(move |e| ((e.provider.clone(), e.key.clone()), c.id))).collect();
+    async fn actual(&self, dest: &Channel, ends: &HashMap<(String, String), i64>) -> Option<Vec<(i64, Option<f64>)>> {
         let mut found: BTreeMap<i64, Option<f64>> = BTreeMap::new();
         let mut said = false;
         for (end, api) in self.appliers(dest) {
@@ -272,9 +306,10 @@ impl Routing {
         said.then(|| found.into_iter().collect())
     }
 
-    async fn view(&self, dest: &Channel, world: &World) -> Result<Value> {
-        let wanted: Vec<(i64, Option<f64>)> = self.wanted_rows(dest.id).await?.into_iter().map(|(_, s, g)| (s, g)).collect();
-        let actual = self.actual(dest, world).await;
+    async fn view(&self, dest: &Channel, loaded: &Loaded) -> Value {
+        let world = &loaded.world;
+        let wanted = loaded.wanted(dest.id);
+        let actual = self.actual(dest, &loaded.ends).await;
         let gain = self.has_gain(dest);
         let key = |v: &[(i64, Option<f64>)]| {
             let mut k: Vec<(i64, Option<i64>)> = v.iter().map(|(s, g)| (*s, if gain { gain_key(*g) } else { None })).collect();
@@ -290,26 +325,26 @@ impl Routing {
             (Some(a), "actual" | "differs" | "same") => a.clone(),
             _ => wanted.clone(),
         };
-        Ok(json!({"destination": dest.reference(), "name": dest.shown, "kind": dest.kind, "state": state, "gain": gain,
-                  "exclusive": self.exclusive(dest), "providers": dest.providers,
-                  "wanted": Self::sources_of(&wanted, world),
-                  "actual": actual.as_ref().map(|a| Self::sources_of(a, world)),
-                  "sources": Self::sources_of(&shown, world)}))
+        json!({"destination": dest.reference(), "name": dest.shown, "kind": dest.kind, "state": state, "gain": gain,
+               "exclusive": self.exclusive(dest), "providers": dest.providers,
+               "wanted": Self::sources_of(&wanted, world),
+               "actual": actual.as_ref().map(|a| Self::sources_of(a, world)),
+               "sources": Self::sources_of(&shown, world)})
     }
 
     /// One destination's route: what was asked for, what the gear does, and whether they agree.
     pub async fn status(&self, destination: &Value) -> Result<Option<Value>> {
-        let world = self.world().await?;
-        let Some(dest) = self.cid(destination).await?.and_then(|c| world.get(&c)) else { return Ok(None) };
-        Ok(Some(self.view(dest, &world).await?))
+        let loaded = self.load().await?;
+        let Some(dest) = self.cid(destination).await?.and_then(|c| loaded.world.get(&c)) else { return Ok(None) };
+        Ok(Some(self.view(dest, &loaded).await))
     }
 
     /// Every destination that has a route, wanted or on the gear, shown with the sources it takes. `provider` and `gear_id` keep the
     /// destinations with an end there.
     pub async fn listing(&self, provider: &str, gear_id: Option<i64>) -> Result<Vec<Value>> {
-        let world = self.world().await?;
+        let loaded = self.load().await?;
         let mut out = Vec::new();
-        for dest in world.values() {
+        for dest in loaded.world.values() {
             if !dest.ends.iter().any(|e| e.direction == "destination") {
                 continue;
             }
@@ -319,7 +354,7 @@ impl Routing {
             if gear_id.is_some() && !dest.ends.iter().any(|e| e.gear == gear_id) {
                 continue;
             }
-            let v = self.view(dest, &world).await?;
+            let v = self.view(dest, &loaded).await;
             if v["state"] != "none" {
                 out.push(v);
             }
@@ -428,7 +463,7 @@ impl Routing {
         }
         let gains = self.has_gain(&dest) || self.appliers(&dest).is_empty();
         let stamp = now();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("delete from routes where destination = ?").bind(dest.id).execute(&mut *tx).await?;
         for (src, gain) in &pairs {
             sqlx::query("insert into routes (destination, source, gain_db, created_at, updated_at) values (?, ?, ?, ?, ?)")
@@ -491,11 +526,11 @@ impl Routing {
 
     /// Apply every route asked for on a destination of `provider` again: for a module whose gear forgets its routes when it restarts.
     pub async fn reapply(&self, provider: &str) -> Result<Vec<String>> {
-        let world = self.world().await?;
+        let loaded = self.load().await?;
         let mut problems = Vec::new();
-        for did in self.dest_ids().await? {
-            let Some(dest) = world.get(&did).filter(|d| d.providers.iter().any(|p| p == provider)) else { continue };
-            if self.view(dest, &world).await?["state"] == "same" {
+        for did in loaded.destinations() {
+            let Some(dest) = loaded.world.get(&did).filter(|d| d.providers.iter().any(|p| p == provider)) else { continue };
+            if self.view(dest, &loaded).await["state"] == "same" {
                 continue;
             }
             problems.extend(self.push(dest).await?);
@@ -550,12 +585,12 @@ impl Routing {
             return Err(Error::Refused("salvo_name"));
         }
         let scope = Self::scope(scope);
-        let world = self.world().await?;
+        let loaded = self.load().await?;
         let mut cells: Vec<(i64, Option<i64>, Option<f64>)> = Vec::new();
         for d in destinations {
             let did = self.cid(d).await?;
-            let Some((did, dest)) = did.and_then(|i| world.get(&i).map(|c| (i, c))) else { return Err(Error::Refused("no_channel")) };
-            let got = self.view(dest, &world).await?["sources"].as_array().cloned().unwrap_or_default();
+            let Some((did, dest)) = did.and_then(|i| loaded.world.get(&i).map(|c| (i, c))) else { return Err(Error::Refused("no_channel")) };
+            let got = self.view(dest, &loaded).await["sources"].as_array().cloned().unwrap_or_default();
             if got.is_empty() {
                 cells.push((did, None, None));
             }
@@ -563,7 +598,7 @@ impl Routing {
                 cells.push((did, channel_id(&s["ref"]), s["gain_db"].as_f64()));
             }
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let old = match sid {
             Some(id) => sqlx::query("select id from salvos where id = ?").bind(id).fetch_optional(&mut *tx).await?,
             None => None,
@@ -611,7 +646,7 @@ impl Routing {
                 _ => {}
             }
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let all = sqlx::query("select name, scope from salvos").fetch_all(&mut *tx).await?;
         if all.iter().any(|r| r.get::<String, _>("scope") == scope && r.get::<String, _>("name").to_lowercase() == name.to_lowercase()) {
             return Ok(None);
@@ -626,7 +661,7 @@ impl Routing {
     }
 
     pub async fn delete_salvo(&self, sid: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if sqlx::query("select 1 x from salvos where id = ?").bind(sid).fetch_optional(&mut *tx).await?.is_none() {
             return Err(Error::Refused("no_salvo"));
         }

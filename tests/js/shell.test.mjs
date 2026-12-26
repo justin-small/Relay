@@ -58,6 +58,25 @@ describe("filterItems", () => {
     assert.deepEqual(S.filterItems(items, "settings").map(i => i.t), ["Network"]);
   });
   it("finds nothing for nonsense", () => assert.equal(S.filterItems(items, "zzz").length, 0));
+  it("needs every word, in any order", () => {
+    assert.deepEqual(S.filterItems(items, "network settings").map(i => i.t), ["Network"]);
+    assert.equal(S.filterItems(items, "network live").length, 0);
+  });
+});
+
+describe("embeddedItems (#1208)", () => {
+  const embedded = { network: [{ id: "gear", title: "Internet", module: "Acme" }, { id: "gear_c", title: "Acme console", module: "Acme" }],
+                     show: [{ id: "web", title: "Web pages", module: "Show: web pages" }] };
+  it("names a tab after its product, once, and leads to the tab on its page", () => {
+    assert.deepEqual(S.embeddedItems(embedded, "network", "Network", "<x>"), [
+      { g: "Network", t: "Acme / Internet", svg: "<x>", go: "#network/gear" },
+      { g: "Network", t: "Acme console", svg: "<x>", go: "#network/gear_c" }]);
+    assert.deepEqual(S.embeddedItems(embedded, "show", "Show", "").map(i => i.t), ["Web pages"]);
+  });
+  it("gives nothing for a page with no such tabs", () => {
+    assert.deepEqual(S.embeddedItems(embedded, "users", "Users", ""), []);
+    assert.deepEqual(S.embeddedItems(null, "network", "Network", ""), []);
+  });
 });
 
 describe("pageNums", () => {

@@ -136,7 +136,7 @@ loaded only for a user who can see at least one of its pages.
 **Tabs on a core page.** An `AdminPage` with `tab_of: "network"` is not a sidebar entry: it is a tab on
 the Network page, after core's own tabs (Racks, Map, Ports and notes, This computer, Find and add),
 with the same permission rule. Core renders its template in the tab's panel (`data-pane="<page id>"`),
-and `#<page id>` or `#network/<page id>` opens it. The UniFi module's Internet, Wi-Fi and who's on,
+and `#<page id>` or `#network/<page id>` opens it. The command palette lists it by the module's name and the tab's title. The UniFi module's Internet, Wi-Fi and who's on,
 NDI and Dante, and UniFi console are tabs this way. `relay_core::module::TAB_PAGES` names the core pages that take tabs
 (`"network"`, `"signage"`): Signage web's Web & YouTube is a tab on Signage (`#signage/signageweb`). A module that
 knows devices adds them to the map itself through `gear.<id>` (see Gear, ports and channels), not through a tab.
@@ -839,6 +839,9 @@ with the person or API token that made it, once it succeeded: core's middleware 
 host.note(&parts, "mixer.scene_recall", "Recalled a mixer scene", &name, None).await;
 ```
 
+A `POST` that only reads (it asks the other side again and saves and sends nothing) calls `Noted::only_read(&parts)`, and leaves
+no entry. The route keeps its permission.
+
 For the module's own work with no request behind it (an overnight sync, a schedule firing), call
 `host.record("mixer.sync", "Synced the scene list", "").await`; with no request actor it is entered as Relay itself.
 
@@ -865,6 +868,8 @@ relay_core::timeline::add(&host, "my_module", Kind::Connection, Level::Warning, 
   `timeline::scrub` hides what looks like one, as a second line of defence only.
 - The call never blocks or fails: a full queue drops the entry and says how many were dropped. Entries are kept for
   14 days, at most 20,000.
+- A change with no `Host::note` is told by the name of the command that sends the same request, and otherwise by the module's name
+  and the words of the path ("Removed from Intercom: channels").
 - An audit entry with no person behind it (`Host::record`) reaches the timeline only for captions and automation.
 
 ## Per-user preferences
@@ -1079,6 +1084,8 @@ every standalone page whose script uses it load it first; a new page that uses i
 | `button(text, fn, opts)` | A `type=button` button. `opts` is a class (`'primary'`, `'danger'`, `'quiet'`, `'sm'`) or `{ cls, error }`; with `error` a click clears it, disables the button while `fn` runs and shows what `fn` threw. |
 | `buttons(error)` | `button` with the error line fixed: `const button = relayUI.buttons(showError);`. |
 | `field(label, control, id)` | A `.field`: the label above the control, joined to it. |
+| `fieldError(control, text)` | Says what is wrong right under a field (which needs an id): marks it invalid, joins and announces the message, moves the focus and the page to it. The next edit clears it, or an empty `text`. |
+| `stackRows(body, id)` | Call after drawing the rows of a `<table class="stack">`: on a phone each row becomes a card with the record's name (column `id`, 0 by default) beside its buttons and every other cell labelled with its heading. A heading that only a screen reader reads (`.sr`) or an empty one marks the column of buttons. |
 | `pill(text, cls)` | A status pill with its dot (`'on'`, `'warn'`, `'err'`, `'idle'`). |
 | `link(text, href)` | A link that opens in a new tab without handing the page to it. |
 | `kv(dl, term, value)` | A `dt`/`dd` pair added to a `<dl>`, skipped when the value is empty. |

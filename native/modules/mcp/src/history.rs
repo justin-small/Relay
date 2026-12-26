@@ -18,7 +18,7 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     // The write lock at the start: a transaction that reads and then writes is refused with "database is locked" at once.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let done: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = 'mcp'").fetch_all(&mut *tx).await?;
     for (version, sql) in MIGRATIONS {
         if done.iter().any(|d| d == version) {

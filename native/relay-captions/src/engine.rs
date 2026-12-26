@@ -328,7 +328,8 @@ impl Captions {
     pub fn last_error(&self) -> Option<String> {
         let v = lock(&self.view);
         if v.attached {
-            v.last_error.clone().or_else(|| Self::missing(&v))
+            let slow = || v.session.as_ref().filter(|_| v.running).and_then(|s| s.warning()).map(str::to_owned);
+            v.last_error.clone().or_else(slow).or_else(|| Self::missing(&v))
         } else {
             None
         }

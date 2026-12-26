@@ -173,7 +173,7 @@ network, what nobody receives and what cannot resolve. Without Dante on, the lis
 
 ### Racks and the network's paperwork
 
-- **Racks** (under System): lay gear out in each rack to scale, front and back, and cable port to port.
+- **Rack layout** (under System): lay gear out in each rack to scale, front and back, and cable port to port.
 - **Network → Print and labels:** patch sheet, cable list and cable labels, on screen, as CSV or on label sheets.
 - **Network → Alerts and snapshots:** choose which problems flash an alert button; save a known-good snapshot and see
   what differs from it.
@@ -297,6 +297,12 @@ Puts your own buttons on a caption panel. Each one presses a Bitfocus Companion 
 
 Sends a webhook or an OSC message when an alert or stage message is sent or an alert is acknowledged, and shows alert
 state to Bitfocus Companion. See the [user guide](docs/guide/src/53-alerts.md).
+
+### Stage timer
+
+A countdown or count-up clock and short messages for the people on stage, on any screen with a browser and on touch
+panels. To set it up, switch it on, open its page, press **Copy display link** and open that address on the stage screen.
+More is in the [user guide](docs/guide/src/51-panels.md).
 
 ### Signage
 

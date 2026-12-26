@@ -287,7 +287,7 @@ pub fn next_for(rules: &[Value], person: Option<&str>, tracks: &[LinkTrack], now
 /// Claim this occasion and store its notifications, all or nothing, so a failure never looks like a rule that was sent to nobody. A team past
 /// [`MAX_RECIPIENTS`](notifications::MAX_RECIPIENTS) gets several. Returns how many people, or `None` when the occasion had already fired.
 async fn fire(pool: &SqlitePool, rule: i64, key: &str, message: &Value, ids: &[i64], now: f64) -> Result<Option<usize>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let claimed = sqlx::query("insert into crew_calltime_runs (rule_id, occasion, fired_at) values (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')) on conflict do nothing")
         .bind(rule)
         .bind(key)

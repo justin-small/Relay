@@ -281,6 +281,70 @@ if sys.argv[1] == "--diarize" and sys.stdin.buffer.read(2):
     assert_eq!((turn.speaker.as_str(), turn.start, turn.end), ("speaker_0", 100.25, 100.75));
 }
 
+/// Every engine and diarizer running is told its share of the computer, and a closed session gives its share back (#1216).
+#[cfg(unix)]
+#[tokio::test]
+async fn sessions_side_by_side_divide_the_threads() {
+    // Both write the threads they were given to a file named after their process.
+    const ENGINE: &str = r#"#!/usr/bin/env python3
+import os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+    def log_message(self, *a):
+        pass
+root = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
+with open(os.path.join(root, "engine-threads"), "a") as f:
+    f.write(sys.argv[sys.argv.index("--threads") + 1] + "\n")
+HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+"#;
+    const DIARIZER: &str = r#"#!/usr/bin/env python3
+import os, sys
+with open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "diarizer-threads"), "a") as f:
+    f.write(sys.argv[4] + "\n")
+sys.stdin.buffer.read()
+"#;
+    let dir = tmp("threads");
+    let script = |path: &std::path::Path, body: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    script(&install::engine_path(&dir), ENGINE);
+    script(&dir.join("diarizer"), DIARIZER);
+    sized(&install::model_path(&dir, &MODELS[0]), MODELS[0].size);
+    sized(&install::diar_model_path(&dir), install::DIAR_MODEL_SIZE);
+    std::fs::write(install::library_path(&dir), b"stand-in").unwrap();
+    let given = |file: &str| -> Vec<usize> { std::fs::read_to_string(dir.join(file)).unwrap_or_default().lines().map(|l| l.parse().unwrap()).collect() };
+    let offline = Offline::new(Net::unrouted(), dir.clone(), Arc::new(NoRemote)).with_diarizer(dir.join("diarizer"));
+
+    let computer = std::thread::available_parallelism().unwrap().get();
+    let alone = computer.min(4);
+    let first = offline.open(&request("offline://parakeet-redux")).await.unwrap();
+    assert_eq!(given("engine-threads"), [alone], "one feed keeps what it always had");
+    let second = offline.open(&request("offline://parakeet-redux?speakers")).await.unwrap();
+    until("the diarizer started", || given("diarizer-threads").len() == 1).await;
+    let beside = (computer / 2).saturating_sub(alone).clamp(2.min(computer), 4);
+    assert_eq!(given("engine-threads"), [alone, beside]);
+    assert_eq!(given("diarizer-threads"), [(computer / 2).saturating_sub(alone + beside).clamp(1, 4)]);
+
+    drop((first, second));
+    let waiting = async {
+        loop {
+            drop(offline.open(&request("offline://parakeet-redux")).await.unwrap());
+            if given("engine-threads").last() == Some(&alone) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: closed sessions end on their own tasks, a moment later
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("the threads came back");
+}
+
 /// The real engine on real speech, run by hand. `RELAY_OFFLINE_DIR` holds the release archive (`engine.archive`) and the models
 /// that are there; `RELAY_OFFLINE_CLIP` is a 16 kHz mono 16-bit WAV.
 #[tokio::test]
@@ -307,6 +371,10 @@ async fn a_real_engine_reads_real_speech() {
             let event = match got {
                 Some(Incoming::Text(event)) => event,
                 Some(Incoming::Closed(why)) => panic!("{} closed: {why:?}", model.id),
+                Some(Incoming::Behind(behind)) => {
+                    println!("{}: behind {behind}", model.id);
+                    continue;
+                }
                 None => break,
             };
             println!("{}: {event}", model.id);

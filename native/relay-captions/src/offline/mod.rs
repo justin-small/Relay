@@ -2,6 +2,7 @@
 //! behind the same [`Connect`] seam the cloud sockets use, so the engine treats it like any other backend.
 
 pub mod install;
+mod load;
 mod pins;
 pub mod segment;
 mod speakers;
@@ -37,13 +38,14 @@ pub fn ask_speakers(url: &mut String) {
 pub const NOT_DOWNLOADED: &str = "The offline model is not downloaded. Download it on the AI models page.";
 const NOT_STARTED: &str = "The offline engine could not be started.";
 const STOPPED: &str = "The offline engine stopped answering.";
+/// What the operator is told while [`Incoming::Behind`] stands.
+pub const BEHIND: &str = "This computer is too busy to keep up with offline speech, so lines come late. Run fewer offline feeds, or choose the smaller offline model.";
 
 const LOAD_WAIT: Duration = Duration::from_secs(60);
 const READ_WAIT: Duration = Duration::from_secs(60);
 /// No audio for this long ends the line: the capture holds silent frames back.
 const GAP: Duration = Duration::from_millis(600);
 const MAX_REPLY: usize = 64 * 1024;
-const MAX_THREADS: usize = 4;
 
 #[derive(Default)]
 struct Fetching {
@@ -61,6 +63,8 @@ pub struct Offline {
     fetching: Arc<Mutex<Fetching>>,
     /// The program started as the diarizer: this one.
     diarizer: Option<PathBuf>,
+    /// Shared by every session's processes: captions, other buildings and Talkback.
+    threads: load::Threads,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -70,7 +74,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Offline {
     /// `net` carries the downloads; `dir` holds the engine and models.
     pub fn new(net: Net, dir: PathBuf, remote: Arc<dyn Connect>) -> Self {
-        Self { net, dir, remote, fetching: Arc::default(), diarizer: std::env::current_exe().ok() }
+        Self { net, dir, remote, fetching: Arc::default(), diarizer: std::env::current_exe().ok(), threads: load::Threads::of_this_computer() }
     }
 
     /// Run `program` as the diarizer instead of this one (a test).
@@ -132,11 +136,11 @@ impl Offline {
     async fn session(&self, id: &str) -> Result<Conn, String> {
         let (id, asked) = id.strip_suffix(SPEAKERS).map_or((id, false), |id| (id, true));
         let model = install::model(id).filter(|m| self.installed(m.id)).ok_or_else(|| NOT_DOWNLOADED.to_owned())?;
-        let engine = Engine::start(&self.dir, model).await?;
+        let engine = Engine::start(&self.dir, model, self.threads.take(load::LEAST_SPEECH)).await?;
         let (out, audio) = mpsc::channel(64);
         let (events, inc) = mpsc::channel(64);
         let speakers = match &self.diarizer {
-            Some(program) if asked && self.speakers_installed() => speakers::Speakers::start(program, &self.dir, events.clone()),
+            Some(program) if asked && self.speakers_installed() => speakers::Speakers::start(program, &self.dir, self.threads.take(load::LEAST_SPEAKERS), events.clone()),
             _ => speakers::Speakers::off(),
         };
         tokio::spawn(run(engine, speakers, audio, events));
@@ -224,6 +228,7 @@ struct Engine {
     base: String,
     net: Net,
     _child: Child,
+    _threads: load::Share,
     #[cfg(windows)]
     _job: Option<win32job::Job>,
 }
@@ -243,15 +248,14 @@ fn free_port() -> Option<u16> {
 }
 
 impl Engine {
-    async fn start(dir: &std::path::Path, model: &Model) -> Result<Self, String> {
+    async fn start(dir: &std::path::Path, model: &Model, threads: load::Share) -> Result<Self, String> {
         let failed = || NOT_STARTED.to_owned();
         let port = free_port().ok_or_else(failed)?;
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_THREADS);
         let mut command = tied(install::engine_path(dir));
         command
             .arg("--model")
             .arg(install::model_path(dir, model))
-            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--threads", &threads.to_string()])
+            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--threads", &threads.threads.to_string()])
             // The packed models run on the CPU only, and captions must not compete for the video graphics.
             .env("PARAKEET_DEVICE", "cpu")
             .stdout(Stdio::null())
@@ -284,6 +288,7 @@ impl Engine {
             base,
             net,
             _child: child,
+            _threads: threads,
             #[cfg(windows)]
             _job: job,
         })
@@ -311,6 +316,7 @@ impl Engine {
 async fn run(engine: Engine, mut speakers: speakers::Speakers, mut audio: mpsc::Receiver<Outgoing>, events: mpsc::Sender<Incoming>) {
     let mut segmenter = Segmenter::default();
     let mut carry = Vec::new();
+    let mut pace = load::Pace::default();
     let mut ended = false;
     while !ended {
         let cuts = tokio::select! {
@@ -330,17 +336,27 @@ async fn run(engine: Engine, mut speakers: speakers::Speakers, mut audio: mpsc::
             () = tokio::time::sleep(GAP), if segmenter.pending() => segmenter.finish().into_iter().collect(),
         };
         for cut in cuts {
-            let (kind, samples) = match cut {
+            let (kind, whole, samples) = match cut {
                 // Behind on the audio: skip the open line's preview and keep up.
                 Cut::Partial(_) if !audio.is_empty() || audio.is_closed() => continue,
-                Cut::Partial(samples) => ("transcript-partial", samples),
-                Cut::Final(samples) => ("transcript-final", samples),
+                Cut::Partial(samples) => ("transcript-partial", false, samples),
+                Cut::Final(samples) => ("transcript-final", true, samples),
             };
             // Nobody is listening any more: there is no one to read it for.
             if events.is_closed() {
                 return;
             }
-            let event = match engine.read(&samples).await {
+            let began = std::time::Instant::now();
+            let read = engine.read(&samples).await;
+            if whole && read.is_ok() {
+                let spoken = Duration::from_secs_f64(samples.len() as f64 / segment::RATE as f64);
+                if let Some(behind) = pace.read(spoken, began.elapsed()) {
+                    if events.send(Incoming::Behind(behind)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            let event = match read {
                 Ok(text) => Incoming::Text(json!({"type": kind, "text": text}).to_string()),
                 Err(why) => Incoming::Closed(Some(why.to_owned())),
             };

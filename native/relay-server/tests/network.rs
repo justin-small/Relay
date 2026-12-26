@@ -4,7 +4,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -17,7 +19,8 @@ use relay_core::future::BoxFuture;
 use relay_core::{AppError, Registry};
 use relay_server::accounts::Accounts;
 use relay_server::connections_routes::{self, Connections};
-use relay_server::network_routes::{self, Network};
+use relay_server::mdnsscan::Found;
+use relay_server::network_routes::{self, Ages, Network, Scan};
 use relay_server::pages::Pages;
 use relay_server::serve::{Conn as Peer, LocalIp};
 use serde_json::{json, Value};
@@ -97,6 +100,11 @@ async fn site(tag: &str) -> Site {
 
 /// A site whose module reports whatever `feed` holds, with core's channels when `channels` is set.
 async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
+    site_searching(tag, feed, channels, None, Ages::default()).await
+}
+
+/// A site that looks for announced devices with `scan` and reads again what is older than `ages`.
+async fn site_searching(tag: &str, feed: Arc<Mutex<Value>>, channels: bool, scan: Option<Scan>, ages: Ages) -> Site {
     let dir = std::env::temp_dir().join(format!("relay-network-{tag}-{}-{:x}", std::process::id(), rand::random::<u32>()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.json");
@@ -133,7 +141,8 @@ async fn site_with(tag: &str, feed: Arc<Mutex<Value>>, channels: bool) -> Site {
         settings: Arc::clone(&settings),
         channels: core.clone(),
         routing: core.map(|c| relay_audio::routing::Routing::new(c, pool.clone())),
-        discovery: false,
+        scan,
+        ages,
         serving: Arc::default(),
     });
     let connections = connections_routes::routes(Connections { acc, pool, net: host.net().clone(), modules: registry, settings });
@@ -841,4 +850,167 @@ async fn a_snapshot_is_rolled_back_to_without_touching_secrets() {
     assert_eq!(checks["ready"][0]["rows"][0]["detail"], "Battery 8%", "{checks}");
     let crew = (s.host.using::<relay_core::caps::PreService>(relay_core::caps::PRE_SERVICE).unwrap().0)().await;
     assert_eq!(crew["ready"], checks["ready"], "{crew}");
+}
+
+#[tokio::test]
+async fn people_who_open_the_crew_page_together_share_one_check() {
+    let s = site_with("shared-check", Arc::new(Mutex::new(devices())), true).await;
+    relay_server::netops_routes::offer(&s.sync);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&runs);
+    s.host.provide("fakegear", "ready.fakegear", Arc::new(relay_core::caps::Readiness {
+        label: "Wireless mics",
+        check: Box::new(move || vec![json!({"name": "Pastor", "ok": true, "detail": format!("read {}", counted.fetch_add(1, Ordering::SeqCst))})]),
+    }));
+    let check = s.host.using::<relay_core::caps::PreService>(relay_core::caps::PRE_SERVICE).unwrap();
+    let said = futures_util::future::join_all((0..8).map(|_| (check.0)())).await;
+    assert!(said.iter().all(|v| v["ready"][0]["rows"][0]["name"] == "Pastor"), "{said:?}");
+    // The first is under way when the others ask, so they share the one after it.
+    let shared = runs.load(Ordering::SeqCst);
+    assert!(shared <= 2, "eight people cost {shared} checks");
+    (check.0)().await;
+    assert_eq!(runs.load(Ordering::SeqCst), shared + 1, "who asks later gets a new check");
+}
+
+// ------------------------------------------------------------------------------------------ the search and the page (#1218)
+/// Wait up to five seconds for `what`.
+async fn within<F: std::future::Future>(what: &str, f: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(5), f).await.unwrap_or_else(|_| panic!("{what} took over five seconds"))
+}
+
+#[tokio::test]
+async fn the_page_never_waits_for_a_search_once_there_is_a_map() {
+    // The search ends when the test lets it: the real one takes at least two seconds. Each one finds a device named by its number.
+    let (gate, begun) = (Arc::new(tokio::sync::Semaphore::new(0)), Arc::new(tokio::sync::watch::Sender::new(0_usize)));
+    let (held, count) = (Arc::clone(&gate), Arc::clone(&begun));
+    let scan: Scan = Arc::new(move |_| {
+        let held = Arc::clone(&held);
+        count.send_modify(|n| *n += 1);
+        let n = *count.borrow();
+        Box::pin(async move {
+            held.acquire().await.unwrap().forget();
+            let service = "_ndi._tcp.local".to_owned();
+            vec![Found { instance: format!("SEARCH {n}.{service}"), service, host: format!("search{n}.local"), port: None, ips: vec![format!("10.9.0.{}", 100 + n)] }]
+        })
+    });
+    let searches = || *begun.borrow();
+    let feed = Arc::new(Mutex::new(devices()));
+    // Everything is old at once, so each request asks for a new map and a new search.
+    let s = site_searching("search", Arc::clone(&feed), false, Some(scan), Ages { map: Duration::ZERO, scan: Duration::ZERO }).await;
+    let admin = s.cookie("pat", "admin").await;
+    let page = || s.get("/api/admin/network/map", &admin);
+    let has = |map: &Value, name: &str| map["devices"].as_array().unwrap().iter().any(|d| d["name"] == name);
+
+    // The very first has nothing to show yet, so it waits for the search and is complete.
+    let mut first = Box::pin(page());
+    tokio::select! {
+        early = &mut first => panic!("answered before the search ended: {early}"),
+        n = within("the first search", async { begun.subscribe().wait_for(|n| *n == 1).await.map(|n| *n).unwrap() }) => assert_eq!(n, 1),
+    }
+    gate.add_permits(1);
+    let map = within("the first map", first).await;
+    assert!(has(&map, "SEARCH 1") && has(&map, "camera"), "{map}");
+
+    // From here the search hangs. The page is answered, by many at once, and only one search runs.
+    let maps = within("the page", futures_util::future::join_all((0..6).map(|_| page()))).await;
+    assert!(maps.iter().all(|m| has(m, "SEARCH 1")), "what the last search found stays");
+    within("the second search", async { begun.subscribe().wait_for(|n| *n == 2).await.unwrap(); }).await;
+
+    // What an operator typed shows in the next answer.
+    let id = named(&map["devices"], "name", "camera")["id"].as_str().unwrap().to_owned();
+    let (status, _) = s.post("/api/admin/network/map/labels", &admin, json!({"names": {&id: "Balcony cam"}})).await;
+    assert_eq!(status, StatusCode::OK);
+    let map = within("the page", page()).await;
+    assert_eq!(named(&map["devices"], "id", &id)["name"], "Balcony cam");
+    assert_eq!(searches(), 2, "one search at a time");
+
+    // The search ends: what it found joins the map with nobody waiting for it.
+    gate.add_permits(1);
+    within("what the second search found", async { while !has(&page().await, "SEARCH 2") {} }).await;
+
+    // Asking for a refresh does wait, for a search that began after it was asked for.
+    gate.add_permits(100);
+    let before = searches();
+    let map = within("a refresh", s.get("/api/admin/network/map?refresh=1", &admin)).await;
+    assert!(searches() > before && !has(&map, "SEARCH 2"), "{map}");
+}
+
+#[tokio::test]
+async fn a_module_change_reaches_the_page_while_a_search_runs() {
+    let begun = Arc::new(tokio::sync::watch::Sender::new(0_usize));
+    let count = Arc::clone(&begun);
+    // The first search ends at once and the next never does.
+    let scan: Scan = Arc::new(move |_| {
+        let first = *count.borrow() == 0;
+        count.send_modify(|n| *n += 1);
+        Box::pin(async move { if first { Vec::new() } else { std::future::pending().await } })
+    });
+    let feed = Arc::new(Mutex::new(devices()));
+    let s = site_searching("search-module", Arc::clone(&feed), false, Some(scan), Ages { map: Duration::ZERO, scan: Duration::from_secs(60) }).await;
+    let admin = s.cookie("pat", "admin").await;
+    named(&s.get("/api/admin/network/map", &admin).await["devices"], "name", "camera");
+    let search = tokio::spawn({
+        let router = s.router.clone();
+        let mut req = Request::get("/api/admin/network/map?refresh=1").header("cookie", &admin).body(Body::empty()).unwrap();
+        req.extensions_mut().insert(Peer { peer: "192.168.1.50:5000".parse::<SocketAddr>().unwrap(), local_port: 8443, secure: true });
+        async move { router.oneshot(req).await }
+    });
+    within("the refresh's search", async { begun.subscribe().wait_for(|n| *n == 2).await.unwrap(); }).await;
+    feed.lock().unwrap()["devices"].as_array_mut().unwrap().pop();
+    within("the camera to leave the map", async {
+        while s.get("/api/admin/network/map", &admin).await["devices"].as_array().unwrap().iter().any(|d| d["name"] == "camera") {}
+    })
+    .await;
+    search.abort();
+}
+
+// ------------------------------------------------------------------------------------------------- many writers (#1212)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_phones_sign_in_while_channels_and_gear_are_recorded() {
+    let s = site("signins").await;
+    let mut people = Vec::new();
+    for n in 0..6 {
+        let username = format!("crew{n}");
+        people.push(s.auth.create_user(NewUser { username: &username, name: &username, role: "member", password: password(), temporary: false }, None).await.unwrap());
+    }
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gear = relay_show::gear::Registry::new(s.auth.pool().clone());
+    let channels = relay_audio::Channels::new(s.auth.pool().clone());
+    let recorder = tokio::spawn({
+        let busy = Arc::clone(&busy);
+        async move {
+            let mut rounds = 0_usize;
+            while busy.load(Ordering::SeqCst) || rounds < 5 {
+                // Another name each round, so each one writes.
+                let items: Vec<Value> = (0..20).map(|n| json!({"key": format!("in{n}"), "kind": "audio", "direction": "source", "gear_name": format!("Input {n} {rounds}"), "number": n})).collect();
+                channels.sync("fakegear", &items, None, "").await.map_err(|e| format!("channels: {e:?}"))?;
+                let id = gear.adopt(&["fake:desk".to_owned()], &format!("Desk {rounds}"), "mixer", "", true).await.map_err(|e| format!("gear: {e:?}"))?.id;
+                let ports: Vec<relay_show::gear::Reported> = (0..20).map(|n| relay_show::gear::Reported { key: format!("p{n}"), kind: "eth".into(), direction: "both".into(), gear_name: format!("Port {n} {rounds}"), ..Default::default() }).collect();
+                gear.ports_sync(id, &ports).await.map_err(|e| format!("ports: {e:?}"))?;
+                rounds += 1;
+            }
+            Ok::<_, String>(rounds)
+        }
+    });
+    let phones: Vec<_> = people
+        .iter()
+        .flat_map(|u| (0..10).map(move |n| (u.clone(), format!("RelayCrew phone {n}"))))
+        .map(|(user, agent)| {
+            let auth = s.auth.clone();
+            tokio::spawn(async move {
+                auth.start_session(&user, "password", None, &agent).await.map_err(|e| format!("session: {e:?}"))?;
+                auth.trust_device("Phone", &user, &agent).await.map_err(|e| format!("phone: {e:?}"))?;
+                Ok::<_, String>(())
+            })
+        })
+        .collect();
+    let mut refused = Vec::new();
+    for phone in phones {
+        refused.extend(phone.await.unwrap().err());
+    }
+    busy.store(false, Ordering::SeqCst);
+    let recorded = recorder.await.unwrap();
+    assert!(refused.is_empty(), "{} of 60 phones were refused: {:?}", refused.len(), refused.first());
+    assert!(recorded.is_ok(), "{recorded:?}");
+    assert_eq!(s.auth.list_phones(None).await.unwrap().len(), 60);
 }

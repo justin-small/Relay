@@ -920,6 +920,12 @@ buildings. The larger models, speaker labels and smaller computers were not
 measured: try your own computer with every building running before you rely on
 it.
 
+Talkback lanes that use the offline model run a copy each too. The copies that
+start after the first get fewer of the computer's processor threads, so that
+together they do not ask for more than it has. If one still reads slower than
+people speak, the admin panel says that this computer is too busy to keep up:
+run fewer offline feeds, or choose the smaller model.
+
 Each model list comes from Vercel's own catalogue, with each model's price
 from Vercel: **free** models first, then priced ones, then any Vercel lists no
 price for. The list is read once an hour.
