@@ -24,7 +24,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 <div class="app">
 <aside id="aside"><div class="sbin">
   <div class="sbhead"><h1 class="brand" translate="no"><span class="lk">{% include "_lockup.svg" %}</span><span class="mk">{% include "_mark.svg" %}</span></h1></div>
-  <nav id="nav" class="nav sbscroll" aria-label="Settings areas">
+  <nav id="nav" class="nav sbscroll" aria-label="Settings areas" data-embedded='{{ module_tabs|tojson }}'>
     {% if 'session.control' in perms %}<div class="qc"><button type="button" class="go" id="goBtn" data-tip="Start stream"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3l8 5-8 5z"/></svg><span class="nl">Start stream</span></button>{% if 'alerts.view' in perms %}<a class="inb" href="#alerts" data-tip="Alerts" aria-label="Alerts"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14h3"/></svg></a>{% endif %}</div>{% endif %}
     {% if 'session.view' in perms or 'audio.manage' in perms or 'targets.manage' in perms or 'blocklist.manage' in perms or 'overlays.view' in perms or 'recordings.view' in perms %}
     <div class="has" data-group="translation"><button type="button" class="nb" data-tip="Transcription &amp; translation" aria-expanded="false"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h7M5.5 2v2M3.5 4c.5 3 2.5 5 5 6M8 4c-.5 3-2.5 5-5.5 6.5M9 14l3-7 3 7M10 12h4"/></svg><span class="nl">Transcription &amp; translation</span>{{ chev }}</button><div class="subm"><div><ul>
@@ -59,7 +59,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       ["credentials", "Credentials"] if 'credentials.manage' in perms else none,
       ["aimodels", "AI models"] if 'settings.manage' in perms else none,
       ["network", "Network"] if 'network.view' in perms else none,
-      ["racks", "Racks"] if 'network.view' in perms else none,
+      ["racks", "Rack layout"] if 'network.view' in perms else none,
       ["connections", "Connections"] if 'connections.view' in perms else none,
       ["appearance", "Appearance & tuning"] if 'settings.manage' in perms else none,
       ["helpers", "Helpers"] if 'helpers.view' in perms else none,
@@ -1025,7 +1025,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% endif %}
 {% if 'network.view' in perms %}
   <div class="page" id="page-racks" data-page="racks" hidden>
-    <h2 class="title">Racks</h2>
+    <h2 class="title">Rack layout</h2>
     <p class="sub">Draw each rack to scale, fill it and record the cables. The same gear and cables show on <a href="#network">Network</a>.</p>
     {{ viewonly('network.manage') }}
     <div class="ctl">
@@ -1278,7 +1278,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <h3>People</h3>
       <div class="dtbar"><input type="search" id="userFilter" placeholder="Filter people&hellip;" aria-label="Filter people" autocomplete="off" style="max-width:260px"></div>
       <div class="tablescroll">
-        <table class="dt">
+        <table class="dt stack">
           <thead><tr><th><button type="button" class="sort" data-sort="name">Name</button></th><th><button type="button" class="sort" data-sort="username">Username</button></th><th><button type="button" class="sort" data-sort="role">Role</button></th><th><button type="button" class="sort" data-sort="status">Status</button></th><th>PIN</th><th><button type="button" class="sort" data-sort="last_login">Last sign-in</button></th><th><span class="sr">Actions</span></th></tr></thead>
           <tbody id="userList"><tr><td colspan="7" class="muted">Loading&hellip;</td></tr></tbody>
         </table>
@@ -1298,7 +1298,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
         page alerts. Forgetting a phone ends all of them: it is signed out of the intercom, stops getting pages, is taken off check-in
         and loses its PIN. If one phone shows up twice, join the two.</div>
       <div class="tablescroll">
-        <table>
+        <table class="stack">
           <thead><tr><th>Phone</th><th>Person</th><th>Set up for</th><th>Last seen</th><th><span class="sr">Actions</span></th></tr></thead>
           <tbody id="phoneList"><tr><td colspan="5" class="muted">Loading&hellip;</td></tr></tbody>
         </table>
@@ -1309,7 +1309,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div class="note" style="margin:0 0 12px">People who have set a PIN can sign in with it on a trusted device only,
         such as the sound booth iPad. Everywhere else they use their password.</div>
       <div class="tablescroll">
-        <table>
+        <table class="stack">
           <thead><tr><th>Device</th><th>Added by</th><th>Added</th><th>Last used</th><th><span class="sr">Actions</span></th></tr></thead>
           <tbody id="deviceList"><tr><td colspan="5" class="muted">Loading&hellip;</td></tr></tbody>
         </table>
@@ -1324,7 +1324,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div class="note" style="margin:0 0 12px">Every API token anyone has made. Revoking one stops the script that uses it at once.
         Turning a person off stops their tokens too.</div>
       <div class="tablescroll">
-        <table>
+        <table class="stack">
           <thead><tr><th>Token</th><th>Person</th><th>Starts with</th><th>Expires</th><th>Last used</th><th><span class="sr">Actions</span></th></tr></thead>
           <tbody id="allTokenList"><tr><td colspan="6" class="muted">Loading&hellip;</td></tr></tbody>
         </table>

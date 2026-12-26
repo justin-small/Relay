@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use relay_show::alerts::{Alerts, OUTCOME_KEEP_S};
+use relay_show::alerts::{Alerts, Refused, MAX_PAGE_STREAMS, OUTCOME_KEEP_S};
 use serde_json::{json, Value};
 
 struct Rig {
@@ -117,7 +117,7 @@ use relay_show::alerts::Store;
 fn sending_and_acknowledging() {
     let r = rig();
     let (foh, stage) = saved(&r);
-    let mut sender = r.alerts.subscribe_sender();
+    let mut sender = r.alerts.subscribe_sender().unwrap();
     let first = drain(&mut sender);
     assert_eq!(first[0]["buttons"].as_array().unwrap().iter().map(|b| b["state"].clone()).collect::<Vec<_>>(), vec![json!("idle"), json!("idle")]);
     let mut screen = r.alerts.subscribe_screen("booth TV").unwrap();
@@ -186,7 +186,7 @@ fn cancel_double_tap_and_auto_stop() {
     assert_eq!(row(&r.alerts.cancel(id).unwrap(), "FOH booth")["state"], "cancelled");
 
     r.env.take(&pid(1));
-    let mut sender = r.alerts.subscribe_sender();
+    let mut sender = r.alerts.subscribe_sender().unwrap();
     drain(&mut sender);
     r.alerts.press(id, "Bass", None).unwrap();
     r.clock.advance(59.0);
@@ -287,7 +287,7 @@ fn stage_messages() {
     let ms = r.alerts.message_state();
     assert_eq!(ms["free"], true);
     assert_eq!(ms["presets"].as_array().unwrap().len(), 2);
-    let mut feed = r.alerts.subscribe_messages();
+    let mut feed = r.alerts.subscribe_messages().unwrap();
     assert_eq!(drain(&mut feed)[0]["type"], "messages");
     let shown = r.alerts.send_message("Pat", Some(&json!("0a0a0a0a")), None, None, None).unwrap();
     assert_eq!(shown["live"][0]["text"], "Wrap up");
@@ -343,7 +343,7 @@ fn test_message_and_streams_are_bounded() {
     assert!(matches!(oldest.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)));
     drop(same);
     // a reader that stops reading is cut: its frames end instead of piling up
-    let mut slow = r.alerts.subscribe_sender();
+    let mut slow = r.alerts.subscribe_sender().unwrap();
     for n in 0..40 {
         r.clock.advance(1.0);
         let id = button(&r, "A")["id"].as_str().unwrap().to_owned();
@@ -354,6 +354,32 @@ fn test_message_and_streams_are_bounded() {
         got += 1;
     }
     assert!(got <= 17, "a stalled reader holds at most its queue: {got}");
+}
+
+/// #1215: past the limit the new page is refused and the open ones stay open; one that leaves makes room at once.
+#[test]
+fn one_page_too_many_is_refused_and_closes_no_other() {
+    type Open = fn(&Alerts) -> Result<tokio::sync::mpsc::Receiver<bytes::Bytes>, Refused>;
+    let streams: [Open; 2] = [Alerts::subscribe_sender, Alerts::subscribe_messages];
+    for open in streams {
+        let r = rig();
+        r.alerts.save(&json!({"auto_stop_s": 60, "buttons": [{"name": "A", "panels": [pid(1)]}], "messages": {"free": {"panels": [pid(1)]}}})).unwrap();
+        let mut pages: Vec<_> = (0..MAX_PAGE_STREAMS).map(|_| open(&r.alerts).unwrap()).collect();
+        for _ in 0..3 {
+            let refused = open(&r.alerts).unwrap_err();
+            assert_eq!((refused.status, refused.key), (429, "too_many_pages"));
+        }
+        for page in &mut pages {
+            assert_eq!(drain(page).len(), 1, "opened with the state");
+        }
+        r.alerts.press(button(&r, "A")["id"].as_str().unwrap(), "Pat", None).unwrap();
+        r.alerts.send_message("Pat", None, Some(&json!("Hello")), None, None).unwrap();
+        assert!(pages.iter_mut().all(|p| !drain(p).is_empty()), "every page that was open still hears what happens");
+        // Nothing is sent in between: the page that left is noticed when the next one asks.
+        drop(pages.swap_remove(0));
+        pages.push(open(&r.alerts).unwrap());
+        assert!(open(&r.alerts).is_err());
+    }
 }
 
 #[test]
@@ -382,7 +408,7 @@ fn targets_changed_while_flashing_are_told() {
 fn an_expiry_found_by_a_read_is_told_to_every_reader() {
     let r = rig();
     r.alerts.save(&json!({"auto_stop_s": 60, "buttons": [{"name": "A", "panels": [pid(1)]}]})).unwrap();
-    let mut sender = r.alerts.subscribe_sender();
+    let mut sender = r.alerts.subscribe_sender().unwrap();
     r.alerts.press(button(&r, "A")["id"].as_str().unwrap(),"Pat", None).unwrap();
     drain(&mut sender);
     r.clock.advance(60.0);

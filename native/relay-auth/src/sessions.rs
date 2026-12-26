@@ -37,7 +37,7 @@ impl Auth {
         assert!(!pin || device_id.is_some(), "a pin session needs a device");
         let max_age = if pin { PIN_SESSION_SECONDS } else { PASSWORD_SESSION_SECONDS };
         let token = random_token();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("delete from sessions where expires_at < ?").bind(now()).execute(&mut *tx).await?;
         sqlx::query(
             "insert into sessions (user_id, token_hash, via, device_id, user_agent, expires_at) values (?, ?, ?, ?, ?, ?)",
@@ -83,7 +83,7 @@ impl Auth {
 
     /// End every session of a user, except the one making this request when `except_token` is given.
     pub async fn end_sessions(&self, user_id: i64, except_token: Option<&str>) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         end_sessions_in(&mut tx, user_id, except_token).await?;
         tx.commit().await?;
         self.signed_out(user_id);

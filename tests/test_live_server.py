@@ -22,6 +22,15 @@ with Live(config={"modules": {"crew": {"enabled": True}}}) as relay:
         eq("the panel refuses a signed-out request to the API", signed_out.status_code, 401)
         check("and a signed-out page is the sign-in form", "password" in relay.anonymous().get("/admin").text.lower())
 
+    with section("a viewer address and a view's path make a working link (#1211)"):
+        urls = relay.owner().get("/api/admin/urls").json()["urls"]
+        eq("the panel's first load gives the same ones", relay.owner().get("/api/admin/state").json()["urls"], urls)
+        check("there is one for this computer", any("127.0.0.1" in u for u in urls), urls)
+        eq("each ends with a slash, so a path can follow it", [u for u in urls if not u.endswith("/")], [])
+        here = next(u for u in urls if "127.0.0.1" in u)
+        for path in ("", "translation", "transcription", "both", "overlay"):     # as admin.js joins them; "" is the chooser
+            eq(f"{path or 'the chooser'} opens", relay.anonymous().get(here + path).status_code, 200)
+
     with section("an Owner, an Operator and a Viewer sign in as they do in a browser"):
         owner = relay.owner()
         eq("the Owner is signed in", owner.get("/api/admin/me").json()["user"]["role"], "owner")

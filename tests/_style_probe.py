@@ -1,5 +1,5 @@
-"""The computed-style check of #463, run in the browser on an operator page (tests/test_browser.py, and the demo
-sweep in docs/ui-audit/demo). It reads what the browser drew, not the stylesheets, so a page that styles a control
+"""The computed-style check of #463, run in the browser on an operator page
+(tests/test_browser.py). It reads what the browser drew, not the stylesheets, so a page that styles a control
 its own way is caught however it did it.
 
 On the page that is showing:

@@ -254,7 +254,7 @@ impl Connections {
             }
         }
         // Taking the write lock first keeps two operators from both passing the name check.
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if cid.is_none() && sqlx::query("select count(*) n from connections").fetch_one(&mut *tx).await?.get::<i64, _>("n") >= MAX_CONNECTIONS {
             return Err(refuse("too_many"));
         }

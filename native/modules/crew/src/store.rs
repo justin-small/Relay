@@ -68,7 +68,7 @@ async fn apply(pool: &SqlitePool, namespace: &str, list: &[(&'static str, &'stat
         .execute(pool)
         .await?;
     // The write lock at the start: a transaction that reads and then writes is refused with "database is locked" at once.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let done: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = ?").bind(namespace).fetch_all(&mut *tx).await?;
     for (version, sql) in list {
         if done.iter().any(|d| d == version) {
@@ -115,7 +115,7 @@ pub async fn unlink(pool: &SqlitePool, user_id: i64) -> Result<()> {
     let Some(name) = sqlx::query_scalar::<_, String>("select name from person_links where user_id = ? and provider = 'pco'").bind(user_id).fetch_optional(pool).await? else {
         return Ok(());
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     // The person too, so the next scan does not link the same two again.
     sqlx::query("insert into crew_unlinked (user_id, external_id) select user_id, external_id from person_links where user_id = ? and provider = 'pco' on conflict do nothing")
         .bind(user_id)
@@ -141,7 +141,7 @@ pub async fn dismiss_name(pool: &SqlitePool, user_id: i64) -> Result<()> {
     else {
         return Ok(());
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     sqlx::query("update person_links set suggested_name = null, at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') where user_id = ? and provider = 'pco'").bind(user_id).execute(&mut *tx).await?;
     sqlx::query("insert into person_link_dismissed (user_id, provider, name) values (?, 'pco', ?) on conflict (user_id, provider) do update set name = excluded.name")
         .bind(user_id)

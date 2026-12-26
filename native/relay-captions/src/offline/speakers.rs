@@ -10,6 +10,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use super::install;
+use super::load::Share;
 use crate::session::Incoming;
 
 /// Pieces of audio waiting to be written; the diarizer works many times faster than speech.
@@ -24,13 +25,14 @@ impl Speakers {
         Self(None)
     }
 
-    /// Start `program` as the diarizer, sending its turns to `events`.
-    pub(super) fn start(program: &Path, dir: &Path, events: mpsc::Sender<Incoming>) -> Self {
+    /// Start `program` as the diarizer on `threads`, sending its turns to `events`.
+    pub(super) fn start(program: &Path, dir: &Path, threads: Share, events: mpsc::Sender<Incoming>) -> Self {
         let mut command = Command::new(program);
         command
             .arg(relay_diar::ARG)
             .arg(install::library_path(dir))
             .arg(install::diar_model_path(dir))
+            .arg(threads.threads.to_string())
             .env("PARAKEET_DEVICE", "cpu")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -58,6 +60,7 @@ impl Speakers {
         tokio::spawn(async move {
             // Held until the last turn is read: dropping the child kills it.
             let _child = child;
+            let _threads = threads;
             #[cfg(windows)]
             let _job = job;
             let mut lines = BufReader::new(stdout);

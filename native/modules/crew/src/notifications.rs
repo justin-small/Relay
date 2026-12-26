@@ -186,7 +186,7 @@ pub async fn resolve(pool: &SqlitePool, user_ids: &Value, teams: &Value, tracks:
 
 /// Store a notification and one recipient row (with its own confirm token) per person. Returns its id.
 pub async fn create(pool: &SqlitePool, message: &Value, sender_id: Option<i64>, user_ids: &[i64], now: f64) -> Result<i64> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let id = create_in(&mut tx, message, sender_id, user_ids, now).await?;
     tx.commit().await?;
     Ok(id)
@@ -372,7 +372,7 @@ pub async fn subscribe(pool: &SqlitePool, user_id: i64, sub: &Value, user_agent:
     if count >= 10 && again.is_none() {
         sqlx::query("delete from crew_push_subs where id = (select min(id) from crew_push_subs where user_id = ?)").bind(user_id).execute(pool).await?;
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let held = sqlx::query("select user_id, device_id from crew_push_subs where endpoint = ?").bind(endpoint).fetch_optional(&mut *tx).await?;
     let own = held.and_then(|h| (h.get::<i64, _>("user_id") == user_id).then(|| h.get::<Option<i64>, _>("device_id")).flatten());
     let core = match own {

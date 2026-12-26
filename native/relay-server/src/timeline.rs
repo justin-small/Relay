@@ -15,7 +15,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use relay_auth::{later, now, Written};
 use relay_core::timeline::{self, Event, Kind, Level, Timeline};
-use relay_core::Host;
+use relay_core::{Host, Manifest, Registry};
 use serde_json::{json, Value};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use tokio::sync::mpsc;
@@ -219,19 +219,26 @@ fn csv(newest_first: &[Entry]) -> String {
 }
 
 /// Put an audit entry that was just written on the timeline, when it is something that changed the show.
-pub fn from_audit(host: &Host, written: &Written<'_>) {
+pub fn from_audit(host: &Host, modules: &Registry, written: &Written<'_>) {
     let (action, actor) = (written.action, written.actor);
     let area = action.split('.').next().unwrap_or_default();
     if PRIVATE.contains(&area) || (actor.is_empty() && !UNATTENDED.contains(&area)) {
         return;
     }
+    let mut summary = std::borrow::Cow::Borrowed(written.summary);
     let (kind, source) = match action {
         // The target is the module's id.
         "module.switch" => (Kind::Module, written.target),
         // The route says whose it is: `POST /api/admin/<area>/...`.
         "api.change" => {
-            let route = written.summary.split_once("/api/admin/").map_or("", |(_, rest)| rest);
-            (Kind::Action, route.split('/').next().unwrap_or_default())
+            let (method, path) = written.summary.split_once(' ').unwrap_or_default();
+            let area = path.strip_prefix("/api/admin/").unwrap_or_default().split('/').next().unwrap_or_default();
+            if PRIVATE.contains(&area) {
+                return;
+            }
+            let module = modules.owner_of(path);
+            summary = change_in_words(host, module, method, path).into();
+            (Kind::Action, module.map_or(area, |m| m.id))
         }
         "automation.fire" => (Kind::Cue, area),
         _ => (Kind::Action, area),
@@ -241,7 +248,33 @@ pub fn from_audit(host: &Host, written: &Written<'_>) {
         return;
     }
     let level = if action == "captions.no_sound" { Level::Warning } else { Level::Info };
-    timeline::add_by(host, source, kind, level, actor, written.summary);
+    timeline::add_by(host, source, kind, level, actor, &summary);
+}
+
+/// A change known only by its request, for a person: the name of the command that sends that request, and otherwise the module (or
+/// the part of core) and the words of the path. An id in the path (anything with a digit or an escape in it) is left out.
+fn change_in_words(host: &Host, module: Option<&Manifest>, method: &str, path: &str) -> String {
+    let label = relay_core::commands::label_of(host, method, path);
+    let plain = |part: &str| part.replace(['-', '_'], " ");
+    let (name, rest) = if let Some(m) = module {
+        let rest = m.route_prefixes.iter().filter_map(|p| path.strip_prefix(p)).min_by_key(|rest| rest.len()).unwrap_or_default();
+        (m.name.to_owned(), rest)
+    } else {
+        let rest = path.strip_prefix("/api/admin/").unwrap_or_default();
+        let (area, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        (plain(area), rest)
+    };
+    if let Some(label) = label {
+        return if module.is_some() { format!("{name}: {label}") } else { label.to_owned() };
+    }
+    let word = |part: &&str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_');
+    let what = rest.split('/').filter(word).map(plain).collect::<Vec<_>>().join(", ");
+    match (method, what.as_str()) {
+        (_, "") if name.is_empty() => "Changed a setting".to_owned(),
+        (_, "") => format!("Changed {name}"),
+        ("DELETE", _) => format!("Removed from {name}: {what}"),
+        _ => format!("Changed {name}: {what}"),
+    }
 }
 
 /// A trigger core or a module reported (the automation engine hears them all), as an entry. Alerts and single streams are

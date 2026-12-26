@@ -19,7 +19,7 @@
       <section>
         <h3>Screens</h3>
         <div class="tablescroll">
-          <table>
+          <table class="stack">
             <thead><tr><th>Now</th><th>Screen</th><th>Playing</th><th>Address</th><th></th></tr></thead>
             <tbody id="sgScreens"></tbody>
           </table>
@@ -49,7 +49,7 @@
       <section>
         <h3>Devices with the Relay Signage app</h3>
         <div class="tablescroll">
-          <table>
+          <table class="stack">
             <thead><tr><th>Device</th><th>Shows</th><th>State</th><th></th></tr></thead>
             <tbody id="sgDevices"></tbody>
           </table>
@@ -65,7 +65,7 @@
       <section>
         <h3>Screen groups</h3>
         <div class="tablescroll">
-          <table>
+          <table class="stack">
             <thead><tr><th>Group</th><th>Playlist for the whole group</th><th>Screens</th><th></th></tr></thead>
             <tbody id="sgGroups"></tbody>
           </table>
@@ -262,12 +262,12 @@
       </section>
     </div>
 
-    <div class="note err" id="sgErr" hidden></div>
+    <div class="note err" id="sgErr" role="alert" hidden></div>
 
     {% for t in module_tabs.get('signage', []) %}
     <div data-sgpane="{{ t.id }}" data-pane="{{ t.id }}" id="page-{{ t.id }}" hidden>
 {% include t.template %}
-      <p class="note modfoot">{{ t.module }} module v{{ t.version }}{% if t.guide %} &middot; <a href="{{ t.guide }}" target="_blank" rel="noopener">Setup guide</a>{% endif %} &middot; <a href="#modules">Switch it off on the Modules page</a></p>
+      <p class="note modfoot">{{ t.title }} is a module of its own: {% if t.guide %}<a href="{{ t.guide }}" target="_blank" rel="noopener">{{ t.title }} setup guide</a> &middot; {% endif %}<a href="#modules">Switch {{ t.title }} off on the Modules page</a></p>
     </div>
     {% endfor %}
 

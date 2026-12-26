@@ -343,6 +343,53 @@ async fn stage_messages_and_signed_in_sending() {
     assert_eq!(s.router.clone().oneshot(own).await.unwrap().status(), StatusCode::OK);
 }
 
+/// #1215: the page backs off only from an error status, so the one too many gets one, until a page that is open leaves.
+#[tokio::test]
+async fn an_alert_page_past_the_limit_is_answered_429_until_one_closes() {
+    let s = site("full").await;
+    for uri in ["/stream?stream=alert", "/api/alerts/messages/stream"] {
+        let mut open = Vec::new();
+        for _ in 0..relay_show::alerts::MAX_PAGE_STREAMS {
+            let resp = s.raw(Method::GET, uri, "", false, None).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            open.push(resp.into_body());
+        }
+        let r = s.viewer(Method::GET, uri, None).await;
+        assert_eq!((r.status, r.json()["error"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("Too many alert pages are open. Close one and try again.")), "{uri}");
+        drop(open.pop());
+        let again = async {
+            while s.raw(Method::GET, uri, "", false, None).await.status() != StatusCode::OK {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), again).await.expect("the page that left made room");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_alert_history_keeps_the_order_things_happened_in() {
+    let s = site("order").await;
+    s.checkin(1, "Booth").await;
+    let op = s.cookie("pat", "admin").await;
+    s.admin(Method::POST, "/api/admin/alerts", &op, Some(json!({"auto_stop_s": 60, "buttons": [], "messages": {"presets": [], "free": {"panels": [pid(1)]}}}))).await;
+    let sent: Vec<String> = (0..60).map(|n| format!("message {n}")).collect();
+    for text in &sent {
+        s.api.alerts.send_message("Pat", None, Some(&json!(text)), None, None).unwrap();
+    }
+    let history = || async { s.admin(Method::GET, "/api/admin/alerts/history", &op, None).await.json()["entries"].as_array().unwrap().clone() };
+    let mut rows = history().await;
+    for _ in 0..200 {
+        if rows.len() >= sent.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: the rows are written by a task after the answer
+        rows = history().await;
+    }
+    let mut written: Vec<&str> = rows.iter().map(|r| r["text"].as_str().unwrap()).collect();
+    written.reverse();
+    assert_eq!(written, sent, "the page lists the newest first");
+}
+
 #[tokio::test]
 async fn the_flash_page_is_for_those_who_manage_panels() {
     let s = site("flashpage").await;

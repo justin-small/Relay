@@ -235,8 +235,9 @@ The **Status** feed is for the sound desk and the booth. It shows, at a
 glance:
 
 - **Livestream**: a red **ON AIR** band with how long it has been live, or
-  **OFF AIR**. It says **NOT WATCHED** until a livestream module (such as OBS)
-  is switched on, on the **Modules** page.
+  **OFF AIR**. It says **NOT WATCHED** while Relay is monitoring no livestream:
+  switch a livestream module (such as OBS) on, on the **Modules** page, and set
+  it up.
 - **Captions**: running or stopped, and for how long.
 - **Input**: OK, silent, clipping or lost, with the level in dB.
 - **Languages**: the translations that are live.
@@ -365,6 +366,12 @@ the layout.
 Switch **Stage timer** on in **Modules**, then set a panel's feed to **Stage
 timer**. It counts down (or up) as the operator runs it, turns amber and red,
 and shows the message sent to the stage.
+
+A screen with a web browser can show it too: on the Stage timer page, press
+**Copy display link** and open that address on the screen. It needs no sign-in.
+
+To run the clock, type the **Minutes** (0 to 600) or a time to **count to**,
+press **Set countdown**, then **Start**. This needs the Operator role or higher.
 
 With **Planning Center** on, tick **Follow Planning Center LIVE** on the Stage
 timer page and the clock shows the time left on the item that is live. Running

@@ -792,6 +792,13 @@ html.cl #nav .directory{display:none}
   .page-find{float:none;width:100%;margin:0 0 var(--sp-3)}
 }
 
+/* A long bar of tabs on a phone: one button naming the chosen tab, which opens the bar (shell.js foldTabs). */
+.tabs-now{display:none}
+@media(max-width:780px){
+  .tabs-now{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);width:100%;margin:0 0 var(--sp-2);min-height:var(--ctl-h);text-align:left}
+  .page>.tabs-now[aria-expanded=false]+.tabs{display:none}
+}
+
 .page:has(.pagetabs)>.page-index{display:none}
 .console-tools{margin-bottom:var(--sp-4)}
 .console-tools :is(select,input),#languageSearch{width:auto;max-width:100%;flex:1 1 auto}

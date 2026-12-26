@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use relay_ndi::recv::Audio;
 use serde_json::{json, Value};
 
 use crate::outputs::{AudioOut, Maker};
-use crate::pool::OnAudio;
+use crate::pool::{Lease, OnAudio};
 use crate::settings::squeeze;
 use crate::sync::Mutex;
 
@@ -42,7 +42,19 @@ pub const LOST_SENTENCE: &str = "The audio input stopped. Check the device is pl
 pub const OUT_LOST_SENTENCE: &str = "The audio output stopped. Check the device is plugged in; Relay reconnects on its own.";
 
 /// What holds a source's receiver open: letting go of it gives the receiver back.
-pub type Guard = Box<dyn Send + Sync>;
+pub type Guard = Box<dyn Hold>;
+
+pub trait Hold: Send + Sync {
+    /// Whether the NDI library has the source connected now; `None` when that is not known.
+    fn connected(&self) -> Option<bool>;
+}
+
+impl Hold for Lease {
+    fn connected(&self) -> Option<bool> {
+        Lease::connected(self)
+    }
+}
+
 /// Hold `source`'s sound: call the callback with each chunk until the guard is dropped. `None` when it cannot be received.
 pub type Listen = dyn Fn(&str, OnAudio) -> Option<Guard> + Send + Sync;
 
@@ -58,6 +70,7 @@ struct Flow {
     channels: AtomicUsize,
     rate: AtomicU32,
     blocks: AtomicU64,
+    first: OnceLock<Instant>,
     last: Mutex<Option<Instant>>,
     /// The first chunk has come.
     heard: AtomicBool,
@@ -75,6 +88,37 @@ struct Intake {
     /// When the receiver was taken: its first sound is waited for from here.
     since: Instant,
     lanes: Vec<i64>,
+    /// Its sound was lost and has not come back yet.
+    lost: Option<Lost>,
+}
+
+/// What is known about a loss, for the log (#1217): a source that goes quiet while connected is a different fault from one whose
+/// connection drops.
+#[derive(Clone, Copy)]
+struct Lost {
+    /// The last sound before it.
+    heard: Instant,
+    connected: Option<bool>,
+}
+
+impl Lost {
+    fn ndi(self) -> &'static str {
+        match self.connected {
+            Some(true) => "NDI still had the source connected",
+            Some(false) => "NDI had lost the connection to the source",
+            None => "whether NDI had the source connected is not known",
+        }
+    }
+
+    /// The log's line when the loss is noticed.
+    fn gone(self, device: &str, now: Instant) -> String {
+        format!("Audio input {device} lost: no sound for {:.1} s, and {}; waiting for it to come back", now.duration_since(self.heard).as_secs_f64(), self.ndi())
+    }
+
+    /// The log's line when it is heard again, from `first` on.
+    fn back(self, device: &str, first: Instant) -> String {
+        format!("Audio input {device} is back after {:.1} s without sound; when it was lost, {}", first.duration_since(self.heard).as_secs_f64(), self.ndi())
+    }
 }
 
 impl Intake {
@@ -184,7 +228,7 @@ impl Driver {
         for (id, (device, lanes)) in wanted {
             let mut intake = {
                 let Ok(mut intakes) = self.intakes.lock() else { return };
-                intakes.remove(&id).unwrap_or_else(|| Intake { id: id.clone(), device: device.clone(), guard: None, flow: Arc::new(Flow::default()), error: None, next_try: now, since: now, lanes: vec![] })
+                intakes.remove(&id).unwrap_or_else(|| Intake { id: id.clone(), device: device.clone(), guard: None, flow: Arc::new(Flow::default()), error: None, next_try: now, since: now, lanes: vec![], lost: None })
             };
             intake.lanes = lanes;
             if intake.guard.is_some() && !intake.flow.heard.load(Ordering::SeqCst) {
@@ -199,9 +243,16 @@ impl Driver {
                 }
             } else if intake.guard.is_some() {
                 intake.error = None;
+                if let (Some(lost), Some(first)) = (intake.lost, intake.flow.first.get()) {
+                    tracing::info!("{}", lost.back(&intake.device, *first));
+                    intake.lost = None;
+                }
                 let last = intake.flow.last.lock().ok().and_then(|l| *l);
-                if last.is_some_and(|l| now.duration_since(l) > self.timing.lost_after) {
-                    tracing::warn!("Audio input {} lost; waiting for it to come back", intake.device);
+                if let Some(heard) = last.filter(|l| now.duration_since(*l) > self.timing.lost_after) {
+                    // Asked before the receiver is given back.
+                    let lost = Lost { heard, connected: intake.guard.as_ref().and_then(|g| g.connected()) };
+                    tracing::warn!("{}", lost.gone(&intake.device, now));
+                    intake.lost = Some(lost);
                     intake.guard = None;
                     intake.flow = Arc::new(Flow::default());
                     intake.error = Some(LOST_SENTENCE.to_owned());
@@ -236,6 +287,7 @@ impl Driver {
                 return;
             }
             if f2.channels.load(Ordering::SeqCst) == 0 {
+                let _ = f2.first.set(Instant::now());
                 f2.channels.store(a.channels.min(MAX_CHANNELS), Ordering::SeqCst);
                 f2.rate.store(if a.rate == 0 { RATE } else { a.rate }, Ordering::SeqCst);
             }
@@ -408,5 +460,20 @@ fn pump(bus: &dyn LaneBus, id: &str, channels: usize, latency_ms: usize, st: &Ou
         if took < n {
             pending = block[took * channels..].to_vec();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loss_says_how_long_and_whether_ndi_was_connected() {
+        let heard = Instant::now();
+        let after = |ms| heard + Duration::from_millis(ms);
+        let lost = |connected| Lost { heard, connected };
+        assert_eq!(lost(Some(true)).gone("MIC (Desk)", after(2300)), "Audio input MIC (Desk) lost: no sound for 2.3 s, and NDI still had the source connected; waiting for it to come back");
+        assert_eq!(lost(Some(false)).back("MIC (Desk)", after(7000)), "Audio input MIC (Desk) is back after 7.0 s without sound; when it was lost, NDI had lost the connection to the source");
+        assert!(lost(None).gone("S", heard).contains("is not known"));
     }
 }

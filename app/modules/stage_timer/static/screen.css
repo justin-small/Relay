@@ -1,12 +1,15 @@
-/* The confidence screen: read from across a room, so the digits fill the width. */
+/* The confidence screen: read from across a room, so the digits fill the width. Nobody can scroll it, so screen.js sets
+   --wide (how many digits wide the clock is, a colon counting as half) and --fit (how far the words shrink so that all of
+   it shows). 0.66em is wider than a digit in any of the fonts of --font. */
 body.stage { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font); }
-body.stage main { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); text-align: center; }
-.stage-label { font-size: 5vw; color: var(--muted); }
-.stage-clock { font-size: 28vw; line-height: 1; font-variant-numeric: tabular-nums; }
+body.stage main { box-sizing: border-box; height: 100vh; height: 100dvh; padding: 0 2vw; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: var(--sp-4); text-align: center; }
+body.stage main > * { flex: none; box-sizing: border-box; max-width: 100%; overflow-wrap: anywhere; }
+.stage-label { font-size: calc(5vw * var(--fit, 1)); color: var(--muted); }
+.stage-clock { font-size: min(28vw, 50vh, calc(96vw / (0.66 * var(--wide, 3.5)))); line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .stage-clock[data-tone="warn"] { color: var(--warn); }
 .stage-clock[data-tone="alert"], .stage-clock[data-tone="over"] { color: var(--err); }
 .stage-clock[data-tone="over"] { animation: stage-over 1s steps(2, start) infinite; }
-.stage-message { font-size: 7vw; padding: var(--sp-4); border: var(--sp-1) solid var(--warn); border-radius: var(--r); }
+.stage-message { font-size: calc(7vw * var(--fit, 1)); padding: var(--sp-4); border: var(--sp-1) solid var(--warn); border-radius: var(--r); }
 .stage-link { font-size: var(--fs-lg); color: var(--muted); }
 @keyframes stage-over { to { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { .stage-clock[data-tone="over"] { animation: none; } }

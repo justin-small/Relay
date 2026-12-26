@@ -4,6 +4,10 @@ use serde_json::{json, Value};
 
 /// The longest a clock counts either way.
 pub const MAX_S: i64 = 100 * 3600;
+/// The longest countdown that can be set. The admin page's Minutes field has the same limit.
+pub const SET_MAX_S: i64 = 600 * 60;
+/// The furthest off a time to count to may be: the same time tomorrow, on the day the clocks go back.
+pub const UNTIL_MAX_S: f64 = 25.0 * 3600.0;
 pub const LABEL_MAX: usize = 40;
 pub const MESSAGE_MAX: usize = 120;
 /// The longest a message may be set to stay.

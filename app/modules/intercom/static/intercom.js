@@ -50,6 +50,7 @@
         const out = document.createElement('button');
         out.type = 'button';
         out.textContent = 'Sign out';
+        out.setAttribute('aria-label', 'Sign out ' + p.name + ' of ' + p.user);
         out.addEventListener('click', async function () {
           try { await R.api('/api/admin/intercom/phones/' + p.id, { method: 'DELETE' }); } catch (e) { fail(e); }
           refreshPhones();
@@ -62,6 +63,7 @@
     $('icPhonesTable').hidden = !list.length;
     $('icPhonesEmpty').hidden = !!list.length;
     $('icSignOutAll').hidden = !list.length || !can('intercom.manage');
+    relayUI.stackRows(body);
   }
 
   function fail(e) {

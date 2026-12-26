@@ -141,6 +141,7 @@ api! {
     recv_free_audio: "NDIlib_recv_free_audio_v3" = fn(Handle, *const AudioFrame);
     recv_free_metadata: "NDIlib_recv_free_metadata" = fn(Handle, *const MetadataFrame);
     recv_performance: "NDIlib_recv_get_performance" = fn(Handle, *mut Performance, *mut Performance);
+    recv_connections: "NDIlib_recv_get_no_connections" = fn(Handle) -> c_int;
     ptz_recall: "NDIlib_recv_ptz_recall_preset" = fn(Handle, c_int, f32) -> bool;
     ptz_store: "NDIlib_recv_ptz_store_preset" = fn(Handle, c_int) -> bool;
     ptz_pan_tilt: "NDIlib_recv_ptz_pan_tilt_speed" = fn(Handle, f32, f32) -> bool;

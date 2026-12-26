@@ -21,7 +21,11 @@ use crate::Clock;
 pub const PRESS_GAP_S: f64 = 0.8;
 pub const OUTCOME_KEEP_S: f64 = 600.0;
 pub const BODY_MAX_BYTES: usize = 512;
-pub const MAX_SENDER_STREAMS: usize = 64;
+/// Readers of the alert buttons at once, and as many of the stage messages: an open `/alert` page is one of each, and a panel with
+/// an alert pane is one of the first. One more is refused (429); one that is working is never closed to make room.
+pub const MAX_PAGE_STREAMS: usize = 512;
+/// Streams refused for that are logged at most this often, with how many there were.
+const REFUSED_LOG_GAP_S: f64 = 60.0;
 pub const MAX_SCREEN_STREAMS: usize = 32;
 pub const QUEUE_MAX: usize = 16;
 pub const FLASH_HZ: i64 = 1;
@@ -58,6 +62,7 @@ pub fn sentence(key: &str) -> &'static str {
         "not_this_panel" => "this panel is not flashed by that alert",
         "not_this_screen" => "this screen is not flashed by that alert",
         "who_saw" => "say which panel or screen saw it",
+        "too_many_pages" => "Too many alert pages are open. Close one and try again.",
         "too_many_screens" => "too many alert screens are open",
         "too_many_same_screen" => "Too many browsers are open under this screen name. Close one, or give this one its own name.",
         "no_preset" => "no such message",
@@ -180,13 +185,50 @@ struct Message {
 
 type Sub = mpsc::Sender<Bytes>;
 
+/// The pages reading one kind of stream.
+#[derive(Default)]
+struct Readers {
+    subs: Vec<Sub>,
+    /// Refused since the log last said so, and when that was.
+    refused: u64,
+    logged_at: Option<f64>,
+}
+
+impl Readers {
+    /// Take one more, told `first`, unless [`MAX_PAGE_STREAMS`] are being read. Those whose reader has gone make room before that
+    /// is counted.
+    fn admit(&mut self, first: Bytes, now: f64, what: &str) -> Result<mpsc::Receiver<Bytes>, Refused> {
+        self.subs.retain(|s| !s.is_closed());
+        if self.subs.len() >= MAX_PAGE_STREAMS {
+            if let Some(n) = self.refuse(now) {
+                tracing::warn!("{MAX_PAGE_STREAMS} {what} streams are open, the most Relay allows: refused {n} more");
+            }
+            return Err(Refused::new(429, "too_many_pages"));
+        }
+        let (tx, rx) = mpsc::channel(QUEUE_MAX);
+        let _ = tx.try_send(first);
+        self.subs.push(tx);
+        Ok(rx)
+    }
+
+    /// Count a refusal. `Some(how many)` when the log is due a line.
+    fn refuse(&mut self, now: f64) -> Option<u64> {
+        self.refused += 1;
+        if self.logged_at.is_some_and(|at| now - at < REFUSED_LOG_GAP_S) {
+            return None;
+        }
+        self.logged_at = Some(now);
+        Some(std::mem::take(&mut self.refused))
+    }
+}
+
 #[derive(Default)]
 struct State {
     latest: HashMap<String, Alert>,
-    senders: Vec<Sub>,
+    senders: Readers,
     /// Showing now, oldest first (`live` is an ordered dict in Python: the oldest is the first to make room).
     live: Vec<Message>,
-    msg_senders: Vec<Sub>,
+    msg_senders: Readers,
     screens: HashMap<String, Vec<Sub>>,
     screen_names: HashMap<String, String>,
 }
@@ -716,9 +758,9 @@ impl Alerts {
         if changed {
             let cfg = self.settings();
             let alerts = frame(&self.state_with(st, &cfg));
-            st.senders.retain(|q| offer(q, &alerts));
+            st.senders.subs.retain(|q| offer(q, &alerts));
             let messages = frame(&self.message_json(st, &cfg));
-            st.msg_senders.retain(|q| offer(q, &messages));
+            st.msg_senders.subs.retain(|q| offer(q, &messages));
             self.admin_changed();
         }
         changed
@@ -981,36 +1023,24 @@ impl Alerts {
     }
 
     // ------------------------------------------------------------- streams
-    /// A new reader of the stage messages, started with the state.
-    pub fn subscribe_messages(&self) -> mpsc::Receiver<Bytes> {
-        let (tx, rx) = mpsc::channel(QUEUE_MAX);
+    /// A new reader of the stage messages, started with the state. Refused (429) past [`MAX_PAGE_STREAMS`].
+    pub fn subscribe_messages(&self) -> Result<mpsc::Receiver<Bytes>, Refused> {
         let mut st = self.lock();
-        while st.msg_senders.len() >= MAX_SENDER_STREAMS {
-            st.msg_senders.remove(0);
-        }
         let first = frame(&self.message_state_in(&mut st));
-        let _ = tx.try_send(first);
-        st.msg_senders.push(tx);
-        rx
+        st.msg_senders.admit(first, self.clock.now(), "stage message")
     }
 
     fn broadcast_messages(&self, st: &mut State) {
         let f = frame(&self.message_state_in(st));
-        st.msg_senders.retain(|q| offer(q, &f));
+        st.msg_senders.subs.retain(|q| offer(q, &f));
         self.admin_changed();
     }
 
-    /// A new sender page (or panel) reading every button's state, started with it.
-    pub fn subscribe_sender(&self) -> mpsc::Receiver<Bytes> {
-        let (tx, rx) = mpsc::channel(QUEUE_MAX);
+    /// A new sender page (or panel) reading every button's state, started with it. Refused (429) past [`MAX_PAGE_STREAMS`].
+    pub fn subscribe_sender(&self) -> Result<mpsc::Receiver<Bytes>, Refused> {
         let mut st = self.lock();
-        while st.senders.len() >= MAX_SENDER_STREAMS {
-            st.senders.remove(0);
-        }
         let first = frame(&self.state_json(&mut st));
-        let _ = tx.try_send(first);
-        st.senders.push(tx);
-        rx
+        st.senders.admit(first, self.clock.now(), "alert button")
     }
 
     /// A browser screen's stream, started with what is on it: first `screen_sync`, the ids of everything on, so a screen that
@@ -1074,7 +1104,7 @@ impl Alerts {
 
     fn broadcast_state(&self, st: &mut State) {
         let f = frame(&self.state_json(st));
-        st.senders.retain(|q| offer(q, &f));
+        st.senders.subs.retain(|q| offer(q, &f));
         self.admin_changed();
     }
 
@@ -1121,5 +1151,17 @@ pub fn round(x: f64) -> i64 {
         (r - x.signum()) as i64
     } else {
         r as i64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Readers, REFUSED_LOG_GAP_S};
+
+    #[test]
+    fn refusals_are_logged_once_a_minute_with_how_many_there_were() {
+        let mut pages = Readers::default();
+        let logged = [100.0, 101.0, 102.0, 100.0 + REFUSED_LOG_GAP_S, 101.0 + REFUSED_LOG_GAP_S].map(|now| pages.refuse(now));
+        assert_eq!(logged, [Some(1), None, None, Some(3), None]);
     }
 }

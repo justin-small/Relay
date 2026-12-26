@@ -53,10 +53,14 @@
     $('ccLog').replaceChildren.apply($('ccLog'), log.map(line));
     $('ccLog').scrollTop = $('ccLog').scrollHeight;
     answers = {};
-    const pending = conversation ? conversation.pending : [];
+    const ready = !!(state && state.ai.ready);
+    // With no key nothing can be sent or answered: earlier conversations can still be read and deleted.
+    const pending = conversation && ready ? conversation.pending : [];
     $('ccPending').replaceChildren.apply($('ccPending'), pending.map(ask));
-    $('ccSend').disabled = busy || pending.length > 0 || !(state && state.ai.ready);
-    $('ccForget').disabled = !(conversation && conversation.id);
+    $('ccSend').disabled = busy || pending.length > 0;
+    $('ccCompose').hidden = $('ccNew').hidden = !ready;
+    $('ccTalk').hidden = !ready && !(state && state.conversations.length);
+    $('ccForget').hidden = !(conversation && conversation.id);
   }
 
   function drawConversations() {
@@ -167,9 +171,12 @@
 
   function show(s) {
     state = s;
-    $('ccSum').textContent = s.rehearsal ? 'Rehearsal: nothing that changes anything is run' : '';
-    $('ccModel').textContent = !s.ai.ready ? 'Add a Vercel AI Gateway key on the AI models page to use the chat.'
-      : 'Model: ' + s.ai.model + (s.ai.warning ? '. ' + s.ai.warning : '');
+    $('ccRehearsal').hidden = !s.rehearsal;
+    if (s.ai.ready) $('ccModel').textContent = 'Model: ' + s.ai.model + (s.ai.warning ? '. ' + s.ai.warning : '');
+    else {
+      $('ccModel').replaceChildren(el('span', '', 'The chat needs a Vercel AI Gateway key. '), can('credentials.manage')
+        ? el('a', { href: '#credentials' }, 'Save one on the Credentials page') : el('span', '', 'Ask an Owner to save one on the Credentials page.'));
+    }
     drawApprovals(s.approvals);
     drawConversations();
     drawChat();
@@ -231,6 +238,8 @@
   });
 
   refresh();
+  // Back from saving a key, the chat is offered without a reload.
+  $('page-commandcenter').addEventListener('relay:tab', function () { if (state && !state.ai.ready) refresh(); });
   // Calls from AI apps wait at most a minute, so look often while the page is in front.
   setInterval(async function () {
     if (!relayUI.shown($('page-commandcenter'))) return;

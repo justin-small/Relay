@@ -178,7 +178,7 @@ pub struct Store {
 impl Store {
     /// Open signage's tables on `pool`: apply the migrations that have not run.
     pub async fn open(pool: SqlitePool, screens: Arc<dyn ScreenDirectory>, live: Arc<Live>, host: Host, media: Media) -> Result<Self> {
-        let mut tx = pool.begin().await?;
+        let mut tx = relay_core::db::write(&pool).await?;
         sqlx::query("create table if not exists schema_migrations (namespace text not null, version text not null, applied_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), primary key (namespace, version))")
             .execute(&mut *tx)
             .await?;
@@ -490,7 +490,7 @@ impl Store {
     pub async fn playlist_create(&self, name: &Value) -> Result<Value> {
         let name = clean_name(name, "playlist")?;
         let now = now_iso();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("insert into signage_playlists (name, created_at, updated_at) values (?, ?, ?)").bind(name).bind(&now).bind(&now).execute(&mut *tx).await?;
         let row = sqlx::query("select * from signage_playlists where id = last_insert_rowid()").fetch_one(&mut *tx).await?;
         tx.commit().await?;
@@ -511,7 +511,7 @@ impl Store {
         let Some(src) = self.playlist_get(pid).await? else { return gone("That playlist does not exist.") };
         let now = now_iso();
         let label = if name.is_empty() { format!("{} (copy)", src["name"].as_str().unwrap_or("")) } else { name.to_owned() };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("insert into signage_playlists (name, created_at, updated_at) values (?, ?, ?)").bind(clean_name(&json!(label), "playlist")?).bind(&now).bind(&now).execute(&mut *tx).await?;
         let new = row_json(&sqlx::query("select * from signage_playlists where id = last_insert_rowid()").fetch_one(&mut *tx).await?);
         sqlx::query("insert into signage_items (playlist_id, position, source, ref, duration_s, start_date, end_date, transition, fit, schedule_ref, heading, zero_text, window_min) select ?, position, source, ref, duration_s, start_date, end_date, transition, fit, schedule_ref, heading, zero_text, window_min from signage_items where playlist_id = ? order by position")
@@ -540,7 +540,7 @@ impl Store {
         let Some(items) = items.as_array().filter(|a| a.len() <= ITEMS_MAX) else { return invalid(&format!("A playlist holds up to {ITEMS_MAX} items.")) };
         let media_ids: Vec<String> = sqlx::query_scalar("select id from signage_media").fetch_all(&self.pool).await?;
         let rows: Vec<Item> = items.iter().map(|raw| item::clean(raw, &media_ids)).collect::<Result<_>>()?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("delete from signage_items where playlist_id = ?").bind(pid).execute(&mut *tx).await?;
         for (position, r) in (0_i64..).zip(rows) {
             sqlx::query("insert into signage_items (playlist_id, position, source, ref, duration_s, start_date, end_date, transition, fit, schedule_ref, heading, zero_text, window_min) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -590,7 +590,7 @@ impl Store {
     pub async fn group_save(&self, gid: Option<i64>, raw: &Value) -> Result<Value> {
         let name = clean_name(raw.get("name").unwrap_or(&Value::Null), "group")?;
         let pid = self.playlist_ref(raw.get("playlist_id").unwrap_or(&Value::Null)).await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let row = match gid {
             None => {
                 sqlx::query("insert into signage_groups (name, playlist_id) values (?, ?)").bind(&name).bind(pid).execute(&mut *tx).await?;
@@ -725,7 +725,7 @@ impl Store {
             Some(s) => sqlx::query_scalar("select slug from signage_screens where id = ?").bind(s).fetch_optional(&self.pool).await?,
             None => None,
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let row = match sid {
             None => {
                 sqlx::query("insert into signage_screens (slug, name, sound, playlist_id, group_id, created_at, rotation) values (?, ?, ?, ?, ?, ?, ?)")
@@ -864,7 +864,7 @@ impl Store {
             return gone("That schedule does not exist.");
         }
         const COLS: [&str; 9] = ["target", "target_id", "playlist_id", "days", "start_time", "end_time", "start_date", "end_date", "schedule_ref"];
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let out = match sid {
             None => {
                 let mut q = sqlx::query("insert into signage_slots (target, target_id, playlist_id, days, start_time, end_time, start_date, end_date, schedule_ref) values (?, ?, ?, ?, ?, ?, ?, ?, ?)");
@@ -939,7 +939,7 @@ impl Store {
                 }
             }
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("delete from signage_overrides where target = ? and target_id = ?").bind(target).bind(target_id).execute(&mut *tx).await?;
         sqlx::query("insert into signage_overrides (target, target_id, playlist_id, set_at, expires_at) values (?, ?, ?, ?, ?)").bind(target).bind(target_id).bind(playlist_id).bind(now_iso()).bind(&expires).execute(&mut *tx).await?;
         tx.commit().await?;

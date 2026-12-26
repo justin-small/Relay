@@ -178,6 +178,18 @@ fn end_of(r: &sqlx::sqlite::SqliteRow) -> End {
     }
 }
 
+/// [`Channels::root_id`] on what [`Channels::merges`] read: for a caller that asks about many channels at once.
+pub(crate) fn root_in(merges: &HashMap<i64, Option<i64>>, mut cid: i64) -> Option<i64> {
+    let mut seen = HashSet::new();
+    while seen.insert(cid) {
+        match merges.get(&cid)? {
+            None => return Some(cid),
+            Some(next) => cid = *next,
+        }
+    }
+    None
+}
+
 impl Channels {
     pub fn new(pool: SqlitePool) -> Arc<Self> {
         Arc::new(Self { pool, generation: AtomicU64::new(0), gear: RwLock::new(None) })
@@ -307,16 +319,8 @@ impl Channels {
     /// `{channel ref: name shown}` for every channel, a merged-away ref included (it shows its new channel's name).
     pub async fn names(&self) -> Result<HashMap<String, String>> {
         let roots: HashMap<i64, String> = self.listing("").await?.into_iter().map(|c| (c.id, c.shown)).collect();
-        let mut out = HashMap::new();
-        for r in sqlx::query("select id from channels").fetch_all(&self.pool).await? {
-            let id: i64 = r.get("id");
-            if let Some(root) = self.root_id(id).await? {
-                if let Some(name) = roots.get(&root) {
-                    out.insert(reference(id), name.clone());
-                }
-            }
-        }
-        Ok(out)
+        let merges = self.merges().await?;
+        Ok(merges.keys().filter_map(|&id| Some((reference(id), roots.get(&root_in(&merges, id)?)?.clone()))).collect())
     }
 
     async fn follow(tx: &mut sqlx::SqliteConnection, mut cid: i64) -> Result<i64> {
@@ -340,7 +344,7 @@ impl Channels {
             return Ok(out);
         }
         let stamp = now();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if let Some(g) = gear_id {
             if sqlx::query("select 1 x from gear where id = ?").bind(g).fetch_optional(&mut *tx).await?.is_none() {
                 return Ok(out);
@@ -431,7 +435,7 @@ impl Channels {
         if !valid_provider(provider) {
             return Ok(None);
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if let Some(old) = sqlx::query("select channel_id from channel_ends where provider = ? and key = ?").bind(provider).bind(key).fetch_optional(&mut *tx).await? {
             let root = Self::follow(&mut tx, old.get("channel_id")).await?;
             return Ok(Some(reference(root)));
@@ -491,7 +495,7 @@ impl Channels {
                 return Err(Error::Refused("device"));
             }
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         for e in &ends {
             sqlx::query("update channel_ends set gear_name = ? where id = ?").bind(&name).bind(e.id).execute(&mut *tx).await?;
         }
@@ -513,7 +517,7 @@ impl Channels {
     /// Make `other` part of `keep`: its ends move over, and its ref follows to `keep`. The name an operator typed on `keep` stays;
     /// `other`'s is used only when `keep` has none.
     pub async fn merge(&self, keep: i64, other: i64) -> Result<Channel> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let (a, b) = (Self::follow(&mut tx, keep).await?, Self::follow(&mut tx, other).await?);
         let ra = sqlx::query("select * from channels where id = ?").bind(a).fetch_optional(&mut *tx).await?;
         let rb = sqlx::query("select * from channels where id = ?").bind(b).fetch_optional(&mut *tx).await?;
@@ -557,7 +561,7 @@ impl Channels {
 
     /// Take one end out of its channel into a channel of its own. Returns the new channel.
     pub async fn split(&self, end_id: i64) -> Result<Channel> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let e = sqlx::query("select * from channel_ends where id = ?").bind(end_id).fetch_optional(&mut *tx).await?.ok_or(Error::Refused("no_end"))?;
         let from: i64 = e.get("channel_id");
         let n: i64 = sqlx::query("select count(*) n from channel_ends where channel_id = ?").bind(from).fetch_one(&mut *tx).await?.get("n");

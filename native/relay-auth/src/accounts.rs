@@ -166,7 +166,7 @@ impl Auth {
             }
         }
         let before = self.building_roles().await?.remove(&id).unwrap_or_default();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         target(&mut tx, id, actor).await?;
         sqlx::query("delete from building_roles where user_id = ?").bind(id).execute(&mut *tx).await?;
         for (building, role) in wanted {
@@ -236,7 +236,7 @@ impl Auth {
             check_role(r)?;
         }
         // Immediate wherever a transaction reads before it writes: a deferred one fails at once with "busy" when another writes between.
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let cur = target(&mut tx, id, actor).await?;
         if let Some(a) = actor {
             if changes.role.is_some_and(|r| rank(r) > rank(&a.role)) {
@@ -275,7 +275,7 @@ impl Auth {
     }
 
     pub async fn delete_user(&self, id: i64, actor: Option<&User>) -> Result<()> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let cur = target(&mut tx, id, actor).await?;
         if actor.is_some_and(|a| a.id == cur.id) {
             return Err(Refusal::SelfAction.into());
@@ -294,7 +294,7 @@ impl Auth {
     pub async fn set_password(&self, id: i64, new: &str, temporary: bool, actor: Option<&User>) -> Result<()> {
         check_password(new)?;
         let pw = self.hash(new).await;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let cur = target(&mut tx, id, actor).await?;
         let t =i64::from(temporary);
         sqlx::query(
@@ -329,7 +329,7 @@ impl Auth {
             return Err(Refusal::SamePassword.into());
         }
         let pw = self.hash(new).await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         // Only over the password that was just proved: an admin's reset made meanwhile wins.
         let changed = sqlx::query("update users set password_hash = ?, must_change_password = 0, updated_at = ? where id = ? and password_hash = ?")
             .bind(pw)
@@ -373,7 +373,7 @@ impl Auth {
     }
 
     pub async fn clear_pin(&self, id: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("update users set pin_hash = null, pin_failures = 0, updated_at = ? where id = ?")
             .bind(now())
             .bind(id)
@@ -468,7 +468,7 @@ impl Auth {
         if tries < PIN_ATTEMPTS {
             return Err(Refusal::WrongPin.into());
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("update users set pin_hash = null, pin_failures = 0 where id = ? and pin_hash = ?")
             .bind(user.id)
             .bind(&stored)

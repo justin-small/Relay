@@ -109,7 +109,7 @@ pub async fn add_app(pool: &SqlitePool, user_id: i64, user_agent: &str) -> Resul
     if ua.is_empty() {
         return Err(Invalid::new("That request is not valid."));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let known: Option<i64> = sqlx::query_scalar("select p.id from crew_app_phones p join devices d on d.id = p.device_id where p.user_id = ? and d.user_agent = ?")
         .bind(user_id)
         .bind(&ua)
@@ -228,7 +228,7 @@ pub async fn add(pool: &SqlitePool, user_id: i64, kind: &Value, value: &Value, l
         return Err(Invalid { status: 400, text: format!("You can add {PER_PERSON} devices. Remove one first.") });
     }
     let shown = label(label_raw);
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let core = for_part(&mut tx, user_id, Part::CheckIn, &shown, user_agent).await?;
     sqlx::query(
         "insert into crew_devices (user_id, kind, value, label, added_at, added_by, device_id) values (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?)",

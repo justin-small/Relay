@@ -149,7 +149,7 @@ pub async fn get(pool: &SqlitePool, dir: Dir<'_>, list_id: i64) -> Result<Option
 
 /// Create a template, or replace one. An item whose text is unchanged keeps its id, so a person's tick for this service survives an edit.
 pub async fn save(pool: &SqlitePool, data: &Value, list_id: Option<i64>) -> Result<i64> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let (title, position, reference) = (data["title"].as_str().unwrap_or(""), data["position"].as_str().unwrap_or(""), data["position_ref"].as_str().unwrap_or(""));
     let (id, old): (i64, Vec<(i64, String)>) = match list_id {
         None => {

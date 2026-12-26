@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue};
@@ -694,22 +695,36 @@ fn readiness(ctx: &Ctx) -> Vec<Value> {
     ctx.n.host.using_all::<Readiness>(READINESS_PREFIX).iter().map(|(_, r)| json!({"label": r.label, "rows": (r.check)()})).filter(|r| r["rows"].as_array().is_some_and(|a| !a.is_empty())).collect()
 }
 
-/// Offer the check to modules that show it to the crew ([`PRE_SERVICE`]).
+/// Offer the check to modules that show it to the crew ([`PRE_SERVICE`]). It says the same to everyone, so people who ask while one
+/// check runs share the next (#1213): nobody gets an answer older than their question.
 pub fn offer(ctx: &Arc<Ctx>) {
     // Weak: the host would otherwise keep the context that keeps the host.
     let weak = Arc::downgrade(ctx);
+    let last: Arc<tokio::sync::Mutex<Option<(Instant, Value)>>> = Arc::default();
     ctx.n.host.provide("core", PRE_SERVICE, Arc::new(PreService(Box::new(move || {
-        let weak = std::sync::Weak::clone(&weak);
+        let (weak, last) = (std::sync::Weak::clone(&weak), Arc::clone(&last));
         Box::pin(async move {
+            let asked = Instant::now();
+            let mut last = last.lock().await;
+            if let Some((_, said)) = last.as_ref().filter(|(began, _)| *began >= asked) {
+                return said.clone();
+            }
             let Some(ctx) = weak.upgrade() else { return Value::Null };
-            let Ok(all) = checks(&ctx).await else { return Value::Null };
-            // Only what the crew can act on: no preset lists, gear addresses or health detail.
-            let list = |k: &str| all[k].as_array().cloned().unwrap_or_default();
-            let routes: Vec<Value> = list("routes").iter().filter(|r| r["state"] != "unset" && r["state"] != "off").map(|r| json!({"label": r["label"], "state": r["state"]})).collect();
-            let modules: Vec<Value> = list("modules").iter().filter(|m| m["health"] == "error").map(|m| json!({"name": m["name"], "health": m["health"]})).collect();
-            json!({"routes": routes, "ready": list("ready"), "modules": modules})
+            let began = Instant::now();
+            let said = crew_checks(&ctx).await;
+            *last = Some((began, said.clone()));
+            said
         })
     }))));
+}
+
+/// Only what the crew can act on: no preset lists, gear addresses or health detail.
+async fn crew_checks(ctx: &Ctx) -> Value {
+    let Ok(all) = checks(ctx).await else { return Value::Null };
+    let list = |k: &str| all[k].as_array().cloned().unwrap_or_default();
+    let routes: Vec<Value> = list("routes").iter().filter(|r| r["state"] != "unset" && r["state"] != "off").map(|r| json!({"label": r["label"], "state": r["state"]})).collect();
+    let modules: Vec<Value> = list("modules").iter().filter(|m| m["health"] == "error").map(|m| json!({"name": m["name"], "health": m["health"]})).collect();
+    json!({"routes": routes, "ready": list("ready"), "modules": modules})
 }
 
 async fn checks(ctx: &Ctx) -> Result<Value, Response> {

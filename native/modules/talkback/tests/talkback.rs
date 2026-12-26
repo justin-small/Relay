@@ -127,6 +127,8 @@ struct FakeSession {
     phase: Mutex<Option<&'static str>>,
     /// It has given up and will not try again.
     fatal: AtomicBool,
+    /// It works, but has something to warn of.
+    warning: Mutex<Option<&'static str>>,
 }
 
 impl FakeSession {
@@ -150,7 +152,7 @@ impl FakeSession {
 impl Session for FakeSession {
     fn health(&self) -> Value {
         let s = *self.audio_s.lock().unwrap();
-        json!({"name": "talkback", "state": "connected", "reconnects": self.reconnects.load(Ordering::SeqCst), "audio_s": s, "price_per_hour": 3600.0, "cost_usd": s, "fatal": self.fatal.load(Ordering::SeqCst)})
+        json!({"name": "talkback", "state": "connected", "reconnects": self.reconnects.load(Ordering::SeqCst), "audio_s": s, "price_per_hour": 3600.0, "cost_usd": s, "fatal": self.fatal.load(Ordering::SeqCst), "warning": *self.warning.lock().unwrap()})
     }
     fn state(&self) -> (&'static str, Option<String>) {
         if self.failed.load(Ordering::SeqCst) {
@@ -243,6 +245,7 @@ impl Transcription for Service {
                 failed: AtomicBool::new(false),
                 phase: Mutex::new(None),
                 fatal: AtomicBool::new(false),
+                warning: Mutex::new(None),
             });
             self.sessions.lock().unwrap().push(Arc::clone(&s));
             Ok(s as Arc<dyn Session>)
@@ -982,6 +985,13 @@ async fn two_lanes_run_apart_each_with_its_own_text_cost_and_health() {
     r.service.on(4).say("Still here.");
     assert_eq!(text(audio.recent(50)), ["Mic five is hot.", "Still here."], "and it still hears");
     assert_eq!(r.all().totals()["audio_s"], json!(3.0), "stopping keeps the billing");
+
+    // one that listens but cannot keep up is a warning, until it can
+    *r.service.on(4).warning.lock().unwrap() = Some("Too busy.");
+    let h = r.module.health();
+    assert_eq!((h.state, h.detail.as_ref()), (HealthState::Warn, "Audio: Too busy."));
+    *r.service.on(4).warning.lock().unwrap() = None;
+    assert_eq!(audio.health().state, HealthState::Ok);
 
     // failing one leaves the other running, and the module's health names it
     r.all().lane("production").unwrap().start().await.unwrap();

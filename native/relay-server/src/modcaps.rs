@@ -101,7 +101,7 @@ impl DirectoryStore {
             }
         }
         // Immediate: what is read here decides what is written, so no other writer may come between.
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         let old: BTreeMap<String, (String, bool)> = sqlx::query("select ref, name, missing_at from directory_items where provider = ?")
             .bind(provider)
             .fetch_all(&mut *tx)

@@ -9,11 +9,13 @@ use http_body_util::{BodyExt, Limited};
 use relay_core::gate::gate;
 use serde_json::{json, Value};
 
-use crate::timer::Kind;
+use crate::timer::{Kind, SET_MAX_S, UNTIL_MAX_S};
 use crate::{clean, now, Ctx, KEY};
 
 /// The largest body any action needs.
 const BODY_MAX: usize = 4096;
+/// Says [`SET_MAX_S`] in minutes, as the admin page does.
+const OUT_OF_RANGE: &str = "Set a countdown from 0 to 600 minutes, in whole seconds.";
 
 fn refuse(status: StatusCode, text: &str) -> Response {
     (status, Json(json!({"detail": text}))).into_response()
@@ -45,14 +47,20 @@ async fn act(State(c): State<Ctx>, Path(action): Path<String>, req: Request) -> 
     match action.as_str() {
         "set" => {
             let label = text("label");
-            if let Some(end) = body["until"].as_f64().filter(|e| e.is_finite()) {
+            if !body["until"].is_null() {
+                let Some(end) = body["until"].as_f64().filter(|e| e.is_finite() && *e - at <= UNTIL_MAX_S) else {
+                    return refuse(StatusCode::BAD_REQUEST, "Pick a time within the next day to count to.");
+                };
                 c.clock.act(|s| s.count_to(end, &label, at));
             } else if body["kind"] == "up" {
                 c.clock.act(|s| s.set(Kind::Up, 0, &label));
-            } else if let Some(seconds) = number("seconds").filter(|n| *n >= 0) {
-                c.clock.act(|s| s.set(Kind::Down, seconds, &label));
-            } else {
+            } else if body["seconds"].is_null() {
                 return refuse(StatusCode::BAD_REQUEST, "Say how long to count down, or what time to count to.");
+            } else {
+                let Some(seconds) = number("seconds").filter(|n| (0..=SET_MAX_S).contains(n)) else {
+                    return refuse(StatusCode::BAD_REQUEST, OUT_OF_RANGE);
+                };
+                c.clock.act(|s| s.set(Kind::Down, seconds, &label));
             }
         }
         "follow" => {

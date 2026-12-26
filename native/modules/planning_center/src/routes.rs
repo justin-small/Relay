@@ -237,6 +237,13 @@ async fn test(State(c): State<Ctx>, body: Body) -> Response {
     }
 }
 
+/// The service types again, for a page that is open: it asks by itself every minute, so it is not a change in the audit log.
+async fn refresh_types(state: State<Ctx>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    relay_core::access::Noted::only_read(&parts);
+    test(state, body).await
+}
+
 /// The module's own connection test, with the saved token.
 pub async fn connection_test(c: &Ctx) -> Value {
     let Some(client) = (c.sync_client())(&c.follower.settings()) else { return json!({"ok": false, "detail": "Save an application ID and secret first."}) };
@@ -844,7 +851,7 @@ pub fn router(c: Ctx) -> Router {
     Router::new()
         .route(base, manage(post(save_token).delete(disconnect)))
         .route(&format!("{base}/test"), manage(post(test)))
-        .route(&format!("{base}/service-types/refresh"), manage(post(test)))
+        .route(&format!("{base}/service-types/refresh"), manage(post(refresh_types)))
         .route(&format!("{base}/service-types"), manage(post(service_types)))
         .route(&format!("{base}/notes"), manage(post(notes)))
         .route(&format!("{base}/note-categories"), manage(post(note_categories)))

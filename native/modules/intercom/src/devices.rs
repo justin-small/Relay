@@ -94,7 +94,7 @@ pub async fn create(pool: &SqlitePool, user_id: i64, name: &Value, user_agent: &
     let name = if named.is_empty() { default_name(&user_agent).to_owned() } else { named };
     let platform = PLATFORMS.iter().copied().find(|p| platform.as_str() == Some(p)).unwrap_or("web");
     let credential = new_credential();
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let core = for_part(&mut tx, user_id, device, &name, platform, &user_agent).await?;
     let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "insert into intercom_devices (user_id, name, platform, user_agent, credential_hash, issued_at, rotates_at, last_seen_at, device_id) \
@@ -134,7 +134,7 @@ pub async fn authenticate(pool: &SqlitePool, credential: &Value) -> Result<Optio
         return crate::panels::authenticate(pool, panel, key).await;
     }
     let h = hash(credential);
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let found = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select * from intercom_devices where revoked_at is null and (credential_hash = ?1 or (previous_hash = ?1 and previous_valid_until > {NOW}))"
     )))
@@ -197,7 +197,7 @@ pub async fn rename(pool: &SqlitePool, device_id: i64, name: &Value, user_id: Op
 
 /// Sign a phone out. Returns its `(device id, user id)`, or `None` when it was not signed in (or is not `user_id`'s).
 pub async fn revoke(pool: &SqlitePool, device_id: i64, user_id: Option<i64>, actor: Option<i64>) -> Result<Option<(i64, i64)>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let row = sqlx::query("select user_id from intercom_devices where id = ? and revoked_at is null and (? is null or user_id = ?)").bind(device_id).bind(user_id).bind(user_id).fetch_optional(&mut *tx).await?;
     let Some(row) = row else { return Ok(None) };
     let owner: i64 = row.get("user_id");
@@ -243,7 +243,7 @@ pub async fn signed_out_by_choice(pool: &SqlitePool, credential: &Value) -> Resu
 
 /// Sign every phone of a user out (`reason` goes in the log). Returns the device ids.
 pub async fn revoke_user(pool: &SqlitePool, user_id: i64, actor: Option<i64>, reason: &str) -> Result<Vec<i64>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let ids: Vec<i64> = sqlx::query_scalar("select id from intercom_devices where user_id = ? and revoked_at is null").bind(user_id).fetch_all(&mut *tx).await?;
     for id in &ids {
         sqlx::query(sqlx::AssertSqlSafe(format!("update intercom_devices set revoked_at = {NOW} where id = ?"))).bind(id).execute(&mut *tx).await?;
@@ -256,7 +256,7 @@ pub async fn revoke_user(pool: &SqlitePool, user_id: i64, actor: Option<i64>, re
 
 /// Sign every phone out. Returns `(device id, user id)` pairs.
 pub async fn revoke_all(pool: &SqlitePool, actor: Option<i64>) -> Result<Vec<(i64, i64)>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let rows = sqlx::query("select id, user_id from intercom_devices where revoked_at is null").fetch_all(&mut *tx).await?;
     let mut gone = Vec::new();
     for r in &rows {

@@ -46,8 +46,11 @@
     option(sel, '', none, !value);
     for (const p of data.playlists) option(sel, p.id, p.name, p.id === value);
   }
-  function button(text, cls, onclick) {
-    const b = el('button', cls || '', text); b.type = 'button'; b.onclick = onclick; return b;
+  // `about` names what a button repeated on every row acts on, for a screen reader.
+  function button(text, cls, onclick, about) {
+    const b = el('button', cls || '', text); b.type = 'button'; b.onclick = onclick;
+    if (about) b.setAttribute('aria-label', text + ' ' + about);
+    return b;
   }
 
   /* ---------------------------------------------------------------- tabs */
@@ -91,10 +94,14 @@
 
   function renderScreens() {
     const body = $('sgScreens');
+    // This is drawn again every few seconds: whoever is on a row by keyboard stays on the same control of the same screen.
+    const heldRow = body.contains(document.activeElement) ? document.activeElement.closest('tr') : null;
+    const held = heldRow ? { id: heldRow.dataset.id, at: Array.from(heldRow.querySelectorAll('a,button')).indexOf(document.activeElement) } : null;
     body.textContent = '';
     $('sgNoScreens').hidden = data.screens.length > 0;
     for (const s of data.screens) {
       const tr = el('tr');
+      tr.dataset.id = s.id;
       const now = el('td');
       if (s.now && s.now.seen_s < 90) {
         now.appendChild(thumb(s.now.thumb, s.now.label));
@@ -125,21 +132,27 @@
       }
       tr.appendChild(addr);
       const act = el('td');
-      act.appendChild(button('Preview', '', function () { openPreview({ screen: s.slug }, s.name); }));
+      act.appendChild(button('Preview', '', function () { openPreview({ screen: s.slug }, s.name); }, s.name));
       if (can('signage.manage')) {
-        act.appendChild(button('Edit', '', function () { openScreenForm(s); }));
+        act.appendChild(button('Edit', '', function () { openScreenForm(s); }, s.name));
         act.appendChild(button('Delete', 'danger', async function () {
           if (!(await relayUI.confirm('Delete the screen "' + s.name + '"? Its address stops working.'))) return;
           call(async function () { await send('DELETE', '/api/admin/signage/screens/' + s.id); await refresh(); });
-        }));
+        }, s.name));
       }
       tr.appendChild(act);
       body.appendChild(tr);
     }
+    relayUI.stackRows(body, 1);
+    const again = held && body.querySelector('tr[data-id="' + held.id + '"]');
+    const control = again && again.querySelectorAll('a,button')[held.at];
+    if (control) control.focus({ preventScroll: true });
   }
 
+  function clearScreenErrors() { relayUI.fieldError($('sgScreenName'), ''); relayUI.fieldError($('sgScreenSlug'), ''); }
   function openScreenForm(s) {
     editing = s ? s.id : 0;
+    clearScreenErrors();
     $('sgScreenForm').hidden = false;
     $('sgScreenName').value = s ? s.name : '';
     $('sgScreenSlug').value = s ? s.slug : '';
@@ -157,24 +170,32 @@
   $('sgScreenCancel').onclick = function () { editing = null; $('sgScreenForm').hidden = true; };
   $('sgScreenName').oninput = function () {
     if ($('sgScreenSlug').dataset.auto) {
+      relayUI.fieldError($('sgScreenSlug'), '');
       $('sgScreenSlug').value = $('sgScreenName').value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
     }
   };
   $('sgScreenSlug').oninput = function () { $('sgScreenSlug').dataset.auto = ''; };
-  $('sgScreenForm').onsubmit = function (ev) {
+  $('sgScreenForm').onsubmit = async function (ev) {
     ev.preventDefault();
+    showError('');
+    clearScreenErrors();
     const payload = {
       name: $('sgScreenName').value, slug: $('sgScreenSlug').value, sound: $('sgScreenSound').checked,
       rotation: Number($('sgScreenRotation').value),
       group_id: $('sgScreenGroup').value ? Number($('sgScreenGroup').value) : null,
       playlist_id: $('sgScreenPlaylist').value ? Number($('sgScreenPlaylist').value) : null
     };
-    call(async function () {
+    try {
       if (editing) await send('PUT', '/api/admin/signage/screens/' + editing, payload);
       else await post('/api/admin/signage/screens', payload);
-      editing = null; $('sgScreenForm').hidden = true;
-      await refresh();
-    });
+    } catch (e) {
+      // Said beside the field it is about; anything else goes in the page's own line.
+      const field = !payload.name.trim() ? $('sgScreenName') : /address/.test(e.message) ? $('sgScreenSlug') : null;
+      if (field) relayUI.fieldError(field, e.message); else showError(e.message);
+      return;
+    }
+    editing = null; $('sgScreenForm').hidden = true;
+    call(refresh);
   };
 
   /* ---------------------------------------------------------------- devices running the signage app (#1143, #1144) */
@@ -230,11 +251,12 @@
         act.appendChild(button('Forget', 'danger', async function () {
           if (!(await relayUI.confirm('Forget the device "' + d.name + '"? It stops showing its screen and shows a code again.'))) return;
           call(async function () { await send('DELETE', path); await refresh(); });
-        }));
+        }, d.name));
       }
       tr.appendChild(act);
       body.appendChild(tr);
     }
+    relayUI.stackRows(body);
     const pick = $('sgDeviceScreen');
     if (document.activeElement !== pick) screenSelect(pick, Number(pick.value) || (data.screens.length === 1 ? data.screens[0].id : null));
   }
@@ -256,6 +278,7 @@
       tr.appendChild(el('td', '', g.name));
       const td = el('td');
       const sel = el('select');
+      sel.setAttribute('aria-label', 'Playlist for ' + g.name);
       playlistSelect(sel, g.playlist_id, 'None (each screen plays its own)');
       sel.disabled = !can('signage.manage');
       sel.onchange = function () {
@@ -273,11 +296,12 @@
         act.appendChild(button('Delete', 'danger', async function () {
           if (!(await relayUI.confirm('Delete the group "' + g.name + '"? Its screens go back to their own playlists.'))) return;
           call(async function () { await send('DELETE', '/api/admin/signage/groups/' + g.id); await refresh(); });
-        }));
+        }, g.name));
       }
       tr.appendChild(act);
       body.appendChild(tr);
     }
+    relayUI.stackRows(body);
   }
   $('sgGroupAdd').onclick = function () {
     call(async function () {

@@ -54,7 +54,7 @@ pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), sqlx::Error> 
         .execute(pool)
         .await?;
     // The write lock at the start: a transaction that reads and then writes is refused with "database is locked" at once.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let done: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = 'intercom'").fetch_all(&mut *tx).await?;
     for (version, sql) in MIGRATIONS {
         if done.iter().any(|d| d == version) {
@@ -229,7 +229,7 @@ pub async fn new_channel(pool: &SqlitePool, form: &Value, actor: Option<i64>) ->
     };
     let latch = form.get("latch_seconds").cloned().unwrap_or_else(|| json!(60));
     let (name, colour, mode, talkers, latch) = settings_of(form.get("name").unwrap_or(&Value::Null), &mode, &talkers, &latch, form.get("colour").unwrap_or(&Value::Null))?;
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let made = sqlx::query(sqlx::AssertSqlSafe(format!(
         "insert into intercom_channels (name, colour, sort, mode, max_talkers, latch_seconds, created_at, updated_at) values (?, ?, (select coalesce(max(sort), 0) + 1 from intercom_channels), ?, ?, ?, {NOW}, {NOW}) returning *"
     )))
@@ -296,7 +296,7 @@ pub async fn save_channel(pool: &SqlitePool, id: i64, form: &Value, panel_list: 
         form.get("colour").unwrap_or(&Value::Null),
     )?;
     let want = members_of(form.get("members").unwrap_or(&Value::Null))?;
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let Some(cur) = sqlx::query("select * from intercom_channels where id = ?").bind(id).fetch_optional(&mut *tx).await? else {
         return Err(Invalid::with(404, "That channel does not exist."));
     };
@@ -392,7 +392,7 @@ pub async fn reorder_channels(pool: &SqlitePool, ids: &Value, actor: Option<i64>
     if !ids.is_array() || listed != given.len() || given != have_sorted {
         return Err(Invalid::with(409, "The channel list is out of date. Reload it."));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     for (pos, cid) in order.iter().enumerate() {
         sqlx::query("update intercom_channels set sort = ? where id = ?").bind(i64::try_from(pos + 1).unwrap_or(i64::MAX)).bind(cid).execute(&mut *tx).await?;
     }
@@ -403,7 +403,7 @@ pub async fn reorder_channels(pool: &SqlitePool, ids: &Value, actor: Option<i64>
 
 /// Delete a channel (its members and choices go with it). Returns the users who were on it, or `None` when there was no such channel.
 pub async fn remove_channel(pool: &SqlitePool, id: i64, actor: Option<i64>) -> Result<Option<Vec<i64>>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let Some(name) = sqlx::query_scalar::<_, String>("select name from intercom_channels where id = ?").bind(id).fetch_optional(&mut *tx).await? else { return Ok(None) };
     let users: Vec<i64> = sqlx::query_scalar("select user_id from intercom_channel_members where channel_id = ?1 union all select ?2 + n from intercom_panel_members where channel_id = ?1")
         .bind(id)
@@ -418,7 +418,7 @@ pub async fn remove_channel(pool: &SqlitePool, id: i64, actor: Option<i64>) -> R
 
 /// A line in the log that is nobody's: the server starting, LiveKit restarted, an operator's override.
 pub async fn note(pool: &SqlitePool, kind: &str, user_id: Option<i64>, channel_id: Option<i64>, actor_id: Option<i64>, detail: &Value) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     log_event(&mut tx, kind, user_id, None, channel_id, actor_id, detail).await?;
     tx.commit().await?;
     Ok(())
@@ -433,7 +433,7 @@ pub async fn production(pool: &SqlitePool) -> Result<String> {
 /// Set the production label ("Sunday 9:00"): spaces squeezed, cut at 80. It never changes who is on which channel.
 pub async fn set_production(pool: &SqlitePool, label: &Value, actor: Option<i64>) -> Result<String> {
     let text: String = label.as_str().map_or_default(relay_core::text::squeeze).chars().take(80).collect();
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "insert into intercom_production (org_id, label, set_by, set_at) values (1, ?, ?, {NOW}) on conflict (org_id) do update set label = excluded.label, set_by = excluded.set_by, set_at = excluded.set_at"
     )))
@@ -492,7 +492,7 @@ pub async fn open_session(pool: &SqlitePool, device_id: i64, user_id: i64, via: 
         record(pool, "device_connected", user_id, device_id, None, &json!({})).await?;
         return Ok(0); // the history table is of accounts' phones
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("insert into intercom_sessions (device_id, user_id, via, started_at) values (?, ?, ?, {NOW}) returning id")))
         .bind(device_id)
         .bind(user_id)
@@ -506,7 +506,7 @@ pub async fn open_session(pool: &SqlitePool, device_id: i64, user_id: i64, via: 
 
 /// The phone's socket closed: the session ends with its reason, and the log says so unless the phone was signed out meanwhile.
 pub async fn close_session(pool: &SqlitePool, session_id: i64, device_id: i64, user_id: i64, reason: &str) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!("update intercom_sessions set ended_at = {NOW}, end_reason = ? where id = ?"))).bind(reason).bind(session_id).execute(&mut *tx).await?;
     let there: i64 = sqlx::query_scalar("select count(*) from intercom_devices where id = ?").bind(device_id).fetch_one(&mut *tx).await?;
     if there > 0 {
@@ -518,7 +518,7 @@ pub async fn close_session(pool: &SqlitePool, session_id: i64, device_id: i64, u
 
 /// One line in the log from the live side (a talk lease preempted, a phone rate limited).
 pub async fn record(pool: &SqlitePool, kind: &str, user_id: i64, device_id: i64, channel_id: Option<i64>, detail: &Value) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     log_event(&mut tx, kind, Some(user_id), Some(device_id), channel_id, None, detail).await?;
     tx.commit().await?;
     Ok(())

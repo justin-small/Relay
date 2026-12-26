@@ -123,6 +123,7 @@ fn real_receivers_carry_sound_and_pictures() {
     }))
     .expect("lease");
     until("sound from the audio-only receiver", || heard(0));
+    assert_eq!(sound.connected(), Some(true), "the library says the source is connected");
     assert_eq!(pool.receivers(&name), [Bandwidth::AudioOnly]);
     assert!(pool.info(&name).is_none(), "an audio-only receiver gets no picture");
 
@@ -182,14 +183,17 @@ fn a_receiver_opened_at_an_address_follows_its_source_when_it_restarts() {
     let rx = Receiver::open_source(&source, Bandwidth::Highest).expect("receiver");
     let picture = |rx: &Receiver| matches!(rx.next(Duration::from_millis(100)), Some(Event::Video(..)));
     until("the first picture", || picture(&rx));
+    assert!(rx.connected());
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = sending.join();
+    until("the library to notice the source has gone", || !rx.connected());
     // Another sender takes the freed port, so the source comes back somewhere else.
     let squatter = send_av(&format!("RELAYSQUAT{}", std::process::id()));
     let (stop, sending) = send_av(&short);
     while rx.next(Duration::ZERO).is_some() {}
     until("a picture from the restarted source", || picture(&rx));
     rx.close();
+    assert!(!rx.connected(), "a closed receiver is not asked");
     for (stop, sending) in [(stop, sending), squatter] {
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = sending.join();

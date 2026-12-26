@@ -2,7 +2,6 @@
 //! `audio`), on `relay_show::gear` and `relay_show::netmap`. A module's devices, connectors and channels are asked for by name
 //! (`gear.<id>`).
 
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -15,6 +14,7 @@ use axum::{Json, Router};
 use relay_audio::routing::Routing;
 use relay_audio::Channels;
 use relay_core::caps::{GearFeed, GearRename, TraceSource, GEAR_RENAME_PREFIX, TRACE_PREFIX};
+use relay_core::future::BoxFuture;
 use relay_core::module::Host;
 use relay_core::Registry as Modules;
 use relay_show::gear::{self, Registry};
@@ -24,20 +24,41 @@ use relay_show::trace::{Edge, Graph, Node, Side};
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{detail, Accounts, Caller};
+use crate::mdnsscan::Found;
 use crate::netinfo::{self, Port};
 use crate::netroute::{self, Class, Policy};
 use crate::schedules_routes::body_of;
 use crate::serve::{Conn, LocalIp};
 use crate::system_routes::SharedServing;
 
-/// A map read this young is served again.
-const FRESH: Duration = Duration::from_secs(8);
 /// How often what the modules say about their gear is written down.
 pub const SYNC_EVERY: Duration = Duration::from_secs(5);
 const SCAN: Duration = Duration::from_secs(2);
-/// A search this young is used again unless one is asked for: the alert watcher reads the map every few seconds, and a
-/// search each time would fill a service with multicast.
-const SCAN_FRESH: Duration = Duration::from_secs(60);
+/// How long the page waits for an older map to be read again before it gets the last one. The read is normally much quicker.
+const PAGE_WAIT: Duration = Duration::from_millis(500);
+
+/// Listens on these local addresses for devices that announce NDI or Dante.
+pub type Scan = Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Vec<Found>> + Send + Sync>;
+
+/// How long what was read is used again.
+#[derive(Clone, Copy)]
+pub struct Ages {
+    pub map: Duration,
+    /// The alert watcher reads the map every few seconds, and a search each time would fill a service with multicast.
+    pub scan: Duration,
+}
+
+impl Default for Ages {
+    fn default() -> Self {
+        Self { map: Duration::from_secs(8), scan: Duration::from_secs(60) }
+    }
+}
+
+/// The search the server uses. It takes at least [`SCAN`].
+pub fn mdns() -> Scan {
+    Arc::new(|ips| Box::pin(async move { crate::mdnsscan::scan(&ips, SCAN).await }))
+}
+
 const RELAY_KEY: &str = "relay:this";
 const NOT_VALID: &str = "That request is not valid.";
 
@@ -51,18 +72,20 @@ pub struct Network {
     pub channels: Option<Arc<Channels>>,
     /// Core's routes, for the signal path; they come with the audio bus.
     pub routing: Option<Arc<Routing>>,
-    /// Whether to listen for NDI and Dante announcements (the tests have no network to ask).
-    pub discovery: bool,
+    /// How to listen for NDI and Dante announcements; `None` does not (most tests have no network to ask).
+    pub scan: Option<Scan>,
+    pub ages: Ages,
     /// Where the server's listeners answer now and what its modules were told.
     pub serving: SharedServing,
 }
 
 #[derive(Default)]
 struct Cache {
+    /// The last map read and when that read began.
     map: Option<(Instant, Value)>,
     /// Source id to when and what it last said.
     last: HashMap<String, (f64, Vec<Value>)>,
-    /// The last mDNS search and when it ran.
+    /// What the last mDNS search found and when it began.
     scan: Option<(Instant, Vec<Value>)>,
     /// The network alert raised here: its button, and which alert it was when the board says.
     raised: Option<(String, Option<String>)>,
@@ -73,6 +96,12 @@ pub struct Ctx {
     cache: Mutex<Cache>,
     /// One change to routes, labels or places at a time.
     write: tokio::sync::Mutex<()>,
+    /// One mDNS search at a time, one read of the map, and one refresh behind the page's back. Whoever waited for one uses what it got.
+    scanning: tokio::sync::Mutex<()>,
+    reading: tokio::sync::Mutex<()>,
+    refreshing: Arc<tokio::sync::Mutex<()>>,
+    /// Changes when a map was read.
+    read: tokio::sync::watch::Sender<()>,
 }
 
 type St = State<Arc<Ctx>>;
@@ -227,13 +256,78 @@ impl Ctx {
     }
 
     // -- the map ----------------------------------------------------------------------------------------------
+    /// The map for work that needs a current one: it waits for the search when the last is old, and for one that began just now with
+    /// `force`.
     pub(crate) async fn snapshot(&self, force: bool) -> Result<Value, Error> {
-        let held = lock(&self.cache).map.clone();
-        if let Some((at, map)) = held {
-            if !force && at.elapsed() < FRESH {
-                return self.labelled(map).await;
-            }
+        let asked = Instant::now();
+        let held = lock(&self.cache).map.clone().filter(|(began, _)| !force && began.elapsed() < self.n.ages.map);
+        if let Some((_, map)) = held {
+            return self.labelled(map).await;
         }
+        self.search(|began| if force { began >= asked } else { began.elapsed() < self.n.ages.scan }).await;
+        let searched = Instant::now();
+        let map = self.read_map(|began| if force { began >= searched } else { began.elapsed() < self.n.ages.map }).await;
+        self.labelled(map).await
+    }
+
+    /// The map for the page, which never waits for the search: a new one when it is read quickly, else the last one. Only the very
+    /// first waits for all of it, since there is nothing to show yet. What an operator typed is always current ([`Self::labelled`]).
+    async fn page_map(self: &Arc<Self>) -> Result<Value, Error> {
+        let last = || lock(&self.cache).map.clone();
+        let Some((began, map)) = last() else { return self.snapshot(false).await };
+        if began.elapsed() < self.n.ages.map {
+            return self.labelled(map).await;
+        }
+        let mut read = self.read.subscribe();
+        self.refresh();
+        let _ = tokio::time::timeout(PAGE_WAIT, read.changed()).await;
+        self.labelled(last().map_or(map, |(_, newer)| newer)).await
+    }
+
+    /// Read the map again in the background, and once more after a search when the last one is old. Nothing when that is already going on.
+    fn refresh(self: &Arc<Self>) {
+        let Ok(one) = Arc::clone(&self.refreshing).try_lock_owned() else { return };
+        let ctx = Arc::clone(self);
+        tokio::spawn(async move {
+            let _one = one;
+            let ages = ctx.n.ages;
+            ctx.read_map(|began| began.elapsed() < ages.map).await;
+            if ctx.search(|began| began.elapsed() < ages.scan).await {
+                let searched = Instant::now();
+                ctx.read_map(|began| began >= searched).await;
+            }
+        });
+    }
+
+    /// Search for devices that announce themselves, unless the last search began at a time that will do. Says whether it searched.
+    async fn search(&self, will_do: impl Fn(Instant) -> bool) -> bool {
+        let Some(scan) = &self.n.scan else { return false };
+        let _one = self.scanning.lock().await;
+        if lock(&self.cache).scan.as_ref().is_some_and(|(began, _)| will_do(*began)) {
+            return false;
+        }
+        let began = Instant::now();
+        let found = scan(addresses(&netinfo::listed().await)).await;
+        let devices: Vec<Value> = found
+            .iter()
+            .map(|f| {
+                let ndi = f.service.starts_with("_ndi.");
+                let dante = f.service.starts_with("_netaudio");
+                json!({"ips": f.ips.iter().filter(|i| !i.contains(':')).collect::<Vec<_>>(), "host": f.host, "name": if ndi { f.label() } else { "" },
+                       "ndi": ndi.then_some(true), "dante": dante.then_some(true), "identified_by": [format!("mDNS {}", f.service.split('.').next().unwrap_or(""))]})
+            })
+            .collect();
+        lock(&self.cache).scan = Some((began, devices));
+        true
+    }
+
+    /// Ask every source for its devices, with what the last search found, unless the last read began at a time that will do.
+    async fn read_map(&self, will_do: impl Fn(Instant) -> bool) -> Value {
+        let _one = self.reading.lock().await;
+        if let Some((_, map)) = lock(&self.cache).map.clone().filter(|(began, _)| will_do(*began)) {
+            return map;
+        }
+        let began = Instant::now();
         let now = epoch();
         let ports = netinfo::listed().await;
         let real: Vec<&Port> = ports.iter().filter(|p| !p.virtual_ && !p.ipv4.is_empty()).collect();
@@ -269,26 +363,9 @@ impl Ctx {
             }
             sources.push(source);
         }
-        let ips: Vec<String> = ports.iter().filter(|p| !p.virtual_).flat_map(Port::addresses).collect();
-        let own = json!({"name": "This Relay computer", "kind": "relay", "ips": ips, "tags": ["Relay"], "identified_by": []});
+        let own = json!({"name": "This Relay computer", "kind": "relay", "ips": addresses(&ports), "tags": ["Relay"], "identified_by": []});
         sources.push(row("relay", "Relay", "core", true, "This computer and its network ports.", vec![own]));
-        let held = lock(&self.cache).scan.as_ref().filter(|(at, _)| !force && at.elapsed() < SCAN_FRESH).map(|(_, d)| d.clone());
-        let devices = if let Some(devices) = held {
-            devices
-        } else {
-            let found = if self.n.discovery { crate::mdnsscan::scan(&ips, SCAN).await } else { Vec::new() };
-            let devices: Vec<Value> = found
-                .iter()
-                .map(|f| {
-                    let ndi = f.service.starts_with("_ndi.");
-                    let dante = f.service.starts_with("_netaudio");
-                    json!({"ips": f.ips.iter().filter(|i| !i.contains(':')).collect::<Vec<_>>(), "host": f.host, "name": if ndi { f.label() } else { "" },
-                           "ndi": ndi.then_some(true), "dante": dante.then_some(true), "identified_by": [format!("mDNS {}", f.service.split('.').next().unwrap_or(""))]})
-                })
-                .collect();
-            lock(&self.cache).scan = Some((Instant::now(), devices.clone()));
-            devices
-        };
+        let devices = lock(&self.cache).scan.as_ref().map_or_default(|(_, d)| d.clone());
         sources.push(row("discovery", "Discovery (mDNS)", "core", true, "NDI and Dante devices that announce themselves on Relay's networks.", devices));
         {
             let mut cache = lock(&self.cache);
@@ -315,8 +392,9 @@ impl Ctx {
             .map(|s| json!({"id": s.id, "label": s.label, "kind": s.kind, "on": s.on, "adds": s.adds, "error": s.error, "at": s.at, "stale": s.stale, "count": s.devices.len()}))
             .collect();
         let map = json!({"generated_at": now, "devices": devices, "relay_ports": relay_ports, "sources": shown, "has_switch_source": has_switch});
-        lock(&self.cache).map = Some((Instant::now(), map.clone()));
-        self.labelled(map).await
+        lock(&self.cache).map = Some((began, map.clone()));
+        self.read.send_replace(());
+        map
     }
 
     /// Every device heard from just now is gear, a switch's ports are its core ports, and the cables the modules in `live`
@@ -882,6 +960,11 @@ fn panel_hosts(port: Option<String>, policy: Policy, ports: &[Port]) -> Option<V
     (policy == Policy::Strict).then(|| vec!["127.0.0.1".into()])
 }
 
+/// Every address of this computer's hardware ports.
+fn addresses(ports: &[Port]) -> Vec<String> {
+    ports.iter().filter(|p| !p.virtual_).flat_map(Port::addresses).collect()
+}
+
 async fn speeds() -> HashMap<String, u64> {
     tokio::task::spawn_blocking(netinfo::speeds).await.unwrap_or_default()
 }
@@ -927,7 +1010,7 @@ async fn map(State(ctx): St, conn: Peer, RawQuery(query): RawQuery, req: Request
         return r;
     }
     let force = query.as_deref().unwrap_or("").split('&').any(|p| p.strip_prefix("refresh=").is_some_and(|v| v.parse::<i64>().is_ok_and(|n| n != 0)));
-    match ctx.snapshot(force).await {
+    match if force { ctx.snapshot(true).await } else { ctx.page_map().await } {
         Ok(v) => Json(v).into_response(),
         Err(e) => failed(e, 400, "the network map cannot be read"),
     }
@@ -1248,7 +1331,15 @@ pub fn routes(n: Network) -> (Router, Arc<Ctx>) {
     if let Some(channels) = &n.channels {
         channels.set_gear(Some(Arc::new(ModuleGear(n.host.clone()))));
     }
-    let ctx = Arc::new(Ctx { n, cache: Mutex::default(), write: tokio::sync::Mutex::new(()) });
+    let ctx = Arc::new(Ctx {
+        n,
+        cache: Mutex::default(),
+        write: tokio::sync::Mutex::default(),
+        scanning: tokio::sync::Mutex::default(),
+        reading: tokio::sync::Mutex::default(),
+        refreshing: Arc::default(),
+        read: tokio::sync::watch::Sender::new(()),
+    });
     let router = Router::new()
         .route("/api/admin/network", get(overview))
         .route("/api/admin/network/map", get(map))

@@ -102,7 +102,7 @@ impl Store {
             }
             (mode, seconds, media_id) = ("cleared".to_owned(), 0, String::new());
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("delete from signage_takeovers where target = ? and target_id = ?").bind(target).bind(target_id).execute(&mut *tx).await?;
         sqlx::query("insert into signage_takeovers (kind, target, target_id, media_id, view, mode, seconds, set_at, expires_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(kind)

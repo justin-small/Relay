@@ -1,5 +1,5 @@
 //! Who spoke when, for offline Talkback: Nemotron 3 Diarization in `parakeet.cpp`'s library, in a process of its own so a
-//! fault in it never takes Relay down. The program is Relay itself, started as `<relay> --diarize <library> <model>`: audio
+//! fault in it never takes Relay down. The program is Relay itself, started as `<relay> --diarize <library> <model> <threads>`: audio
 //! comes in on standard input as 16 kHz mono 16-bit little-endian, and each turn that ends goes out as a line
 //! `speaker start end`, in seconds of the audio that came in.
 
@@ -29,11 +29,17 @@ pub fn run_if_asked() -> Option<u8> {
     let (Some(library), Some(model)) = (args.next(), args.next()) else {
         return Some(2);
     };
-    Some(u8::from(run(Path::new(&library), Path::new(&model)).is_err()))
+    let threads = threads(args.next().and_then(|n| n.to_str()?.parse().ok()));
+    Some(u8::from(run(Path::new(&library), Path::new(&model), threads).is_err()))
 }
 
-fn run(library: &Path, model: &Path) -> Result<(), Failed> {
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_THREADS);
+/// The number asked for, within what is sensible here; without one, all of that.
+fn threads(asked: Option<usize>) -> usize {
+    let most = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_THREADS);
+    asked.map_or(most, |n| n.clamp(1, most))
+}
+
+fn run(library: &Path, model: &Path, threads: usize) -> Result<(), Failed> {
     let engine = ffi::Engine::load(library, model, threads)?;
     let mut stream = stream::Stream::new(engine);
     // Read on a thread of its own, so a chunk being worked on never stalls the pipe.
@@ -82,6 +88,13 @@ fn samples(odd: &mut Vec<u8>, bytes: &[u8]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_threads_asked_for_stay_within_the_limit() {
+        let most = super::threads(None);
+        assert!((1..=super::MAX_THREADS).contains(&most));
+        assert_eq!((super::threads(Some(0)), super::threads(Some(1)), super::threads(Some(1000))), (1, 1, most));
+    }
+
     #[test]
     fn a_sample_split_between_two_reads_is_kept_whole() {
         let mut odd = Vec::new();

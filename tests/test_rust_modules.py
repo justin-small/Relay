@@ -10,7 +10,8 @@ It fails when:
 * relay-server's dependencies on module crates and the list in relay-server/src/modules.rs disagree;
 * core's sources (relay-core, relay-server except modules.rs) name a module crate;
 * a module's crate is missing from the workspace (`modules/*` in native/Cargo.toml);
-* a core page or script (app/templates/, app/static/) names a module's route (the way into a module is its own pages).
+* a core page or script (app/templates/, app/static/) names a module's route (the way into a module is its own pages);
+* a crate starts a database transaction itself instead of with `relay_core::db::write` (#1212).
 
 Run: .venv/bin/python tests/test_rust_modules.py
 """
@@ -34,6 +35,11 @@ SOCKET_USE = re.compile(r"\b(?:tokio::net|std::net::(?:Tcp|Udp)\w*|socket2)\b"
 # `use tokio::{net::..}` and `use std::{.., net::{TcpStream, ..}}`, over several lines.
 GROUPED_USE = re.compile(r"\buse\s+(tokio|std)::\{[^;]*;", re.S)
 NET_IN_GROUP = {"tokio": re.compile(r"\bnet\b"), "std": re.compile(r"\bnet::(?:\{[^}]*)?\b(?:Tcp|Udp)")}
+# A transaction started on a pool (`pool.begin()`, `self.db().begin()`, over several lines too), or with a statement of its own. One
+# that reads before it writes is refused while another connection writes, so each starts with relay_core::db::write (#1212). A
+# `// read-only-tx: <reason>` on the line marks one that never writes.
+OWN_TRANSACTION = re.compile(r"\b(?:pool|db)\s*(?:\(\s*\))?\s*\.\s*(?:try_)?begin\s*\(\s*\)|\.\s*(?:try_)?begin_with\s*\(")
+DB_HELPER = "relay-core/src/db.rs"
 # Core files that may name a module id as text, with why.
 CORE_MAY_NAME: dict[str, str] = {
     "relay-server/src/app.rs": "\"crew\" is a traffic class as well as a module",
@@ -89,6 +95,12 @@ def opens_socket(src: str) -> bool:
     text = "\n".join(ln for ln in src.splitlines() if "allow-socket:" not in ln and not ln.lstrip().startswith("//"))
     return bool(SOCKET_USE.search(text)
                 or any(NET_IN_GROUP[g.group(1)].search(g.group(0)) for g in GROUPED_USE.finditer(text)))
+
+
+def own_transactions(src: str) -> list[str]:
+    """Each transaction started without relay_core::db::write, not marked and not in a comment."""
+    text = "\n".join(ln for ln in src.splitlines() if not re.search(r"//\s*read-only-tx:\s*\S", ln) and not ln.lstrip().startswith("//"))
+    return [re.sub(r"\s+", "", m.group(0)) for m in OWN_TRANSACTION.finditer(text)]
 
 
 def ids_named_in_core(ids: list[str], src: str) -> list[str]:
@@ -203,7 +215,24 @@ with section("core reads no module's settings by name"):
                 found[rel] = hits
     eq("no core file names a module id (ask the module through Host, or list it in CORE_MAY_NAME with why)", found, {})
 
+with section("a transaction that writes takes the write lock from its start"):
+    sources = {f"{folder.relative_to(NATIVE).as_posix()}/{src.relative_to(folder).as_posix()}": src.read_text(encoding="utf-8")
+               for folder, _m in workspace_crates().values() for src in rust_files(folder / "src")}
+    check("the helper is where the rule says", "BEGIN IMMEDIATE" in sources.get(DB_HELPER, ""))
+    eq("every one starts with relay_core::db::write (or says `// read-only-tx: <reason>`)",
+       {rel: own for rel, src in sources.items() if rel != DB_HELPER and (own := own_transactions(src))}, {})
+
 with section("the rules catch a breach"):
+    for label, breach in {"a plain begin": "let mut tx = pool.begin().await?;",
+                          "one on a field": "let mut tx = self.pool.begin().await?;",
+                          "one on a call": "let mut tx = self.db().begin().await?;",
+                          "one over several lines": "let mut tx = self\n    .pool\n    .begin()\n    .await?;",
+                          "a lock of its own": 'let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;',
+                          "a mark with no reason": "let mut tx = pool.begin().await?; // read-only-tx:"}.items():
+        check(f"{label} is caught", own_transactions(breach) != [])
+    eq("a marked transaction is allowed", own_transactions("let mut tx = pool.begin().await?; // read-only-tx: one snapshot"), [])
+    eq("the helper, a comment and another begin() are allowed",
+       own_transactions("// pool.begin() is refused\nlet mut tx = relay_core::db::write(&pool).await?;\nservice.begin();"), [])
     for label, breach in {"a grouped tokio import": "use tokio::{io, net::TcpStream};",
                           "a grouped std import": "use std::{\n    io,\n    net::{SocketAddr, UdpSocket},\n};",
                           "a library that dials": "let ws = tokio_tungstenite::connect_async(url).await;",

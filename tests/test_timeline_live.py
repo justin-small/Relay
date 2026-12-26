@@ -53,6 +53,18 @@ with Live(config={"boards": [BOARD]}) as relay:
     alert = said("Booth", query="?kind=alert")
     check("the alert is there", alert is not None)
 
+    section("a change is told in plain words (#1211)")
+    eq("intercom is switched on", owner.post("/api/admin/modules/intercom", json={"enabled": True}).status_code, 200)
+    channel = owner.post("/api/admin/intercom/channels", json={"name": "Stage crew"})
+    eq("a channel is made", channel.status_code, 200)
+    added = said("Added the intercom channel Stage crew")
+    eq("and named, under its module", added and added["source"], "intercom")
+    number = channel.json()["channel"]["id"] if "channel" in channel.json() else channel.json()["id"]
+    eq("the channel is removed", owner.delete(f"/api/admin/intercom/channels/{number}").status_code, 200)
+    check("which has no words of its own, so its module and what it is are named", said("Removed from Intercom: channels") is not None,
+          [e["summary"] for e in entries()])
+    eq("no entry shows a request", [e["summary"] for e in entries() if "/api/" in e["summary"]], [])
+
     section("filters and export")
     check("by kind", said("Switched the OBS", query="?kind=module&minutes=5") is not None)
     eq("another kind", entries(query="?kind=mic"), [])

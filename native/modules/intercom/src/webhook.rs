@@ -63,7 +63,7 @@ async fn known(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, query: &'static str
 
 /// Write one parsed event. Ids that no longer exist (a deleted channel, user or phone) are left out, not refused.
 pub async fn record(pool: &SqlitePool, event: &Event) -> store::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let channel = known(&mut tx, "select id from intercom_channels where id = ?", Some(event.channel)).await?;
     let user = known(&mut tx, "select id from users where id = ?", event.user).await?;
     let device = known(&mut tx, "select id from intercom_devices where id = ?", event.device).await?;

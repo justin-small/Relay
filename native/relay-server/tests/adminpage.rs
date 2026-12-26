@@ -205,11 +205,14 @@ async fn the_sidebar_lists_only_modules_that_are_on_to_a_user_who_may_see_them()
     assert!(r.body.contains("/static/modules/signage_web/signageweb.js"));
     assert!(r.body.contains("/static/modules/remote_access/remote_access.css"), "and its stylesheet");
     assert!(r.body.contains("Web &amp; YouTube"), "signage_web is a tab of the Signage page, titled as Python titles it");
+    let embedded = |body: &str| body.split_once("data-embedded='").and_then(|(_, rest)| rest.split_once('\'')).and_then(|(json, _)| serde_json::from_str::<Value>(json).ok()).expect("the tabs the palette offers");
+    assert_eq!(embedded(&r.body)["signage"][0]["id"], "signageweb");
 
     s.registry.set_enabled("signage_web", false).await.unwrap();
     s.registry.set_enabled("remote_access", false).await.unwrap();
     let r = s.get("/admin", &owner).await;
     assert!(!r.body.contains("signageweb.js") && !r.body.contains("remote_access.css") && !r.body.contains("Web &amp; YouTube"), "a module that is off adds nothing");
+    assert_eq!(embedded(&r.body), json!({}), "and the palette offers nothing of it");
     assert!(r.body.contains("signage.js"));
 }
 

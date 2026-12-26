@@ -41,6 +41,12 @@
      buttons(error)                button with { error } fixed: buttons(showError)(text, fn, cls).
      note(target)                  a function that shows an error line in target (an element or its id), and
                                    hides it while there is none.
+     fieldError(control, text)     says what is wrong right under a field (which needs an id): marks it invalid, joins the
+                                   message to it, announces it, brings both into view and focuses the field. It goes when
+                                   the field is edited, or with no text.
+     stackRows(body, id)           call after drawing the rows of a table with the class "stack", which on a phone is one
+                                   card a row: names each cell by its heading, and marks the cell that says what the row
+                                   is (column id, 0 when left out) and the row's buttons, so the two stay together.
      kv(dl, term, value)           a dt/dd pair added to a <dl>, skipped when the value is empty.
      shown(node)                   is node on screen: its tab panel (if any) open and the page in front.
      picker(select, picks, saved, noneLabel)
@@ -236,6 +242,44 @@
     if (!control.id && /^(INPUT|SELECT|TEXTAREA)$/.test(control.tagName)) control.id = 'relay-field-' + (++fieldSerial);
     if (control.id) l.htmlFor = control.id;
     return el('div', 'field', l, control);
+  }
+
+  function fieldError(control, text) {
+    const id = control.id + '-error', old = root.document.getElementById(id);
+    if (old) old.remove();
+    const about = (control.getAttribute('aria-describedby') || '').split(' ').filter(function (x) { return x && x !== id; });
+    if (text) about.push(id);
+    if (about.length) control.setAttribute('aria-describedby', about.join(' ')); else control.removeAttribute('aria-describedby');
+    if (!text) { control.removeAttribute('aria-invalid'); return; }
+    control.setAttribute('aria-invalid', 'true');
+    // A new node each time, so the same words are announced again when the same mistake is saved again.
+    const msg = el('div', 'note err', text);
+    msg.id = id;
+    msg.setAttribute('role', 'alert');
+    control.after(msg);
+    control.addEventListener('input', function () { fieldError(control, ''); }, { once: true });
+    control.focus({ preventScroll: true });
+    (control.closest('.field') || control).scrollIntoView({ block: 'center' });
+  }
+
+  // The roles say what the tags already do: a browser may stop treating a table as one once its rows are laid out as cards.
+  function stackRows(body, id) {
+    const table = body.closest('table');
+    const heads = Array.from(table.querySelectorAll('thead th'));
+    const names = heads.map(function (th) { return th.querySelector('.sr') ? '' : th.textContent.replace(/ [\u25b2\u25bc]$/, '').trim(); });
+    table.setAttribute('role', 'table');
+    heads.forEach(function (th) { th.setAttribute('role', 'columnheader'); th.parentNode.setAttribute('role', 'row'); });
+    Array.from(body.rows).forEach(function (row) {
+      row.setAttribute('role', 'row');
+      const cells = Array.from(row.cells);
+      cells.forEach(function (cell, i) {
+        cell.setAttribute('role', 'cell');
+        if (cells.length !== names.length) return;        // one cell across the table, such as "None yet"
+        if (i === (id || 0)) cell.classList.add('rowid');
+        else if (names[i]) cell.dataset.label = names[i];
+        else cell.classList.add('rowact');
+      });
+    });
   }
 
   function pill(text, cls) { return el('span', 'spill ' + (cls || ''), el('span', 'dot'), text); }
@@ -907,7 +951,7 @@
   }
 
   root.relayUI = { deviceFace, deviceModels, deviceArt: deviceArt, taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm, ask: ask, stream: stream,
-    button: button, buttons: buttons, note: note, field: field, pill: pill, link: link, bench: bench, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
+    button: button, buttons: buttons, note: note, field: field, fieldError: fieldError, stackRows: stackRows, pill: pill, link: link, bench: bench, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
     picker: picker, pickedName: pickedName,
     portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor,
     buildings: buildings, buildingName: buildingName, buildingPicker: buildingPicker,

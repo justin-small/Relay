@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::clock;
-use crate::offline::SCHEME;
+use crate::offline::{BEHIND, SCHEME};
 use crate::transcribe::{Audio, SessionSpec, MAX_AUDIO_FRAME_BYTES};
 use crate::transcript::{is_fatal, Emit, Transcript};
 
@@ -64,6 +64,8 @@ pub enum Outgoing {
 pub enum Incoming {
     Text(String),
     Closed(Option<String>),
+    /// The offline engine has fallen behind the speech (`true`), or keeps up again.
+    Behind(bool),
 }
 
 /// An open socket as two channels. Dropping `out` closes it.
@@ -172,6 +174,14 @@ struct State {
     up_since: Option<Instant>,
     reconnects: u64,
     audio_s: f64,
+    /// The offline engine reads slower than people speak.
+    behind: bool,
+}
+
+impl State {
+    fn warning(&self) -> Option<&'static str> {
+        (self.behind && self.up_since.is_some()).then_some(BEHIND)
+    }
 }
 
 struct Shared {
@@ -210,7 +220,7 @@ impl Session {
                 on_status,
                 on_turn: None,
                 on_merge: None,
-                state: Mutex::new(State { state: "idle", error: None, fatal: false, last_delta_ts: None, connected_at: None, up_since: None, reconnects: 0, audio_s: 0.0 }),
+                state: Mutex::new(State { state: "idle", error: None, fatal: false, last_delta_ts: None, connected_at: None, up_since: None, reconnects: 0, audio_s: 0.0, behind: false }),
                 dropped: Mutex::new(None),
             }),
             stop,
@@ -249,6 +259,11 @@ impl Session {
         lock(&self.shared.state).error.clone()
     }
 
+    /// What is wrong while the session still works, for the operator.
+    pub fn warning(&self) -> Option<&'static str> {
+        lock(&self.shared.state).warning()
+    }
+
     pub fn start(&self, audio: AudioFeed) {
         lock(&self.shared.state).fatal = false;
         *lock(&self.shared.dropped) = Some(audio.counter());
@@ -283,6 +298,7 @@ impl Session {
             "kind": "transcribe",
             "state": s.state,
             "error": s.error,
+            "warning": s.warning(),
             "model": spec.model,
             "last_delta_ts": s.last_delta_ts,
             "connected_at": s.connected_at,
@@ -436,6 +452,8 @@ async fn connection(
         let mut s = lock(&shared.state);
         s.connected_at = Some(clock::wall());
         s.up_since = Some(Instant::now());
+        // A new engine has not been timed yet.
+        s.behind = false;
     }
     shared.set_state("connected", None);
     let mut tick = tokio::time::interval(SEGMENT_TICK);
@@ -465,6 +483,15 @@ async fn connection(
             msg = conn.inc.recv() => match msg {
                 None | Some(Incoming::Closed(None)) => return End::Closed(None),
                 Some(Incoming::Closed(Some(why))) => return End::Closed(Some(why)),
+                Some(Incoming::Behind(behind)) => {
+                    if behind {
+                        tracing::warn!("[{}] {BEHIND}", shared.name);
+                    } else {
+                        tracing::info!("[{}] offline speech keeps up again", shared.name);
+                    }
+                    lock(&shared.state).behind = behind;
+                    (shared.on_status)();
+                }
                 Some(Incoming::Text(raw)) => {
                     let Ok(evt) = serde_json::from_str::<Value>(&raw) else {
                         return End::Closed(Some("The server sent something that was not JSON.".to_owned()));
@@ -566,7 +593,12 @@ async fn last_words(shared: &Shared, conn: Conn, transcript: &mut Transcript, au
             drop(out);
         };
         let read = async {
-            while let Some(Incoming::Text(raw)) = inc.recv().await {
+            while let Some(msg) = inc.recv().await {
+                let raw = match msg {
+                    Incoming::Text(raw) => raw,
+                    Incoming::Behind(_) => continue,
+                    Incoming::Closed(_) => break,
+                };
                 if let Ok(evt) = serde_json::from_str::<Value>(&raw) {
                     let (emits, _) = transcript.handle(&evt, epoch.elapsed().as_secs_f64(), clock::wall());
                     shared.emit(emits);

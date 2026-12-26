@@ -41,6 +41,14 @@ impl Noted {
     pub fn is_set(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    /// Say that this request changed nothing, so core writes no audit entry for it: a route that only reads but is a `POST`, to
+    /// keep the checks a change gets. Never for a route that saves or sends anything.
+    pub fn only_read(request: &Parts) {
+        if let Some(noted) = request.extensions.get::<Self>() {
+            noted.set();
+        }
+    }
 }
 
 /// Who is asking, for a limit or a log: `peer`, or, from a proxy on this computer (the remote access tunnel, a reverse proxy), the address it forwards

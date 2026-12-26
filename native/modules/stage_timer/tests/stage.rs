@@ -13,7 +13,7 @@ use relay_core::access::Authorizer;
 use relay_core::caps::{ItemLeft, ItemLeftOf, PlanItemLeftCap, PLAN_ITEM_LEFT};
 use relay_core::future::BoxFuture;
 use relay_core::{Host, Module, Shutdown};
-use relay_module_stage_timer::timer::{clean_text, Kind, Stage, MESSAGE_MAX};
+use relay_module_stage_timer::timer::{clean_text, Kind, Stage, MESSAGE_MAX, SET_MAX_S};
 use relay_module_stage_timer::StageTimer;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -138,6 +138,46 @@ async fn the_routes_run_the_clock_and_the_stream_follows_it() {
     assert_eq!(send(&module, "POST", "/api/admin/stage-timer/do/add", "[1]").await.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(send(&module, "POST", "/api/admin/stage-timer/do/add", &"x".repeat(5000)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(module.stream("other", &Default::default(), &HeaderMap::default()).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_countdown_outside_the_range_is_refused_and_leaves_the_running_clock_alone() {
+    const SET: &str = "/api/admin/stage-timer/do/set";
+    let module = StageTimer::new();
+    let host = Host::new(Shutdown::new());
+    host.set_authorizer(Arc::new(Everyone));
+    module.attach(&host);
+    let (status, v) = send(&module, "POST", SET, &json!({"seconds": SET_MAX_S}).to_string()).await;
+    assert_eq!((status, v["held"].clone()), (StatusCode::OK, json!(36_000)), "600 minutes is the longest");
+    send(&module, "POST", SET, r#"{"seconds":300,"label":"Sermon"}"#).await;
+    let (_, before) = send(&module, "POST", "/api/admin/stage-timer/do/start", "").await;
+    let now = relay_module_stage_timer::now();
+    let (range, day) = ("Set a countdown from 0 to 600 minutes, in whole seconds.", "Pick a time within the next day to count to.");
+    for (body, said) in [
+        (json!({"seconds": SET_MAX_S + 1}), range),
+        (json!({"seconds": 601 * 60}), range),
+        (json!({"seconds": -1}), range),
+        (json!({"seconds": 90.5}), range),
+        (json!({"seconds": ""}), range),
+        (json!({"seconds": null}), "Say how long to count down, or what time to count to."),
+        (json!({"until": now + 26.0 * 3600.0}), day),
+        (json!({"until": "", "seconds": 60}), day),
+    ] {
+        let (status, v) = send(&module, "POST", SET, &body.to_string()).await;
+        assert_eq!((status, v["detail"].as_str()), (StatusCode::BAD_REQUEST, Some(said)), "{body}");
+        let (_, after) = send(&module, "GET", "/api/admin/stage-timer", "").await;
+        for key in ["at", "running", "label", "total"] {
+            assert_eq!(after[key], before[key], "{body} changed {key}");
+        }
+    }
+    // A time of day can be further off than the longest countdown: tomorrow morning, set the night before.
+    assert_eq!(send(&module, "POST", SET, &json!({"until": now + 23.0 * 3600.0}).to_string()).await.0, StatusCode::OK);
+}
+
+#[test]
+fn the_admin_page_has_the_servers_limit() {
+    let page = include_str!("../../../../app/modules/stage_timer/templates/stage_timer.html");
+    assert!(page.contains(&format!(r#"id="stMinutes" type="number" min="0" max="{}""#, SET_MAX_S / 60)));
 }
 
 /// The next state the stream sends, keepalives aside.

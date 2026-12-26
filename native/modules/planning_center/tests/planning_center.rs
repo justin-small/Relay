@@ -168,6 +168,8 @@ async fn bad_tokens_and_dead_servers_get_fixed_sentences() {
 #[derive(Default)]
 struct Gate {
     refuse: Mutex<Vec<&'static str>>,
+    /// The audit entries written.
+    notes: Mutex<Vec<String>>,
 }
 
 impl Authorizer for Gate {
@@ -180,6 +182,9 @@ impl Authorizer for Gate {
             }
             Ok(())
         })
+    }
+    fn note<'a>(&'a self, _r: &'a Parts, _action: &'a str, summary: &'a str, _target: &'a str, _detail: Option<Value>) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.notes.lock().unwrap().push(summary.to_owned()) })
     }
 }
 
@@ -286,6 +291,22 @@ async fn roles_may_read_or_change_only_what_they_hold() {
     assert_eq!(send(&r, Method::POST, &format!("{URL}/plan"), Some(json!({"service_type": "7", "plan": ""}))).await.0, StatusCode::FORBIDDEN, "a viewer may not pick a plan");
     let (_, _, text) = send(&r, Method::GET, &format!("{URL}/live"), None).await;
     assert!(!text.contains(SECRET) && !text.contains(APP_ID), "the live view leaks no secret");
+}
+
+#[tokio::test]
+async fn only_a_change_to_the_service_types_is_for_the_audit_log() {
+    let r = rig().await;
+    send(&r, Method::POST, URL, Some(json!({"app_id": APP_ID, "secret": SECRET}))).await;
+    r.gate.notes.lock().unwrap().clear();
+    // What core puts on a request, and reads to decide whether to write an entry of its own.
+    let post = async |path: &str, body: Value| {
+        let noted = relay_core::access::Noted::default();
+        let request = Request::builder().method(Method::POST).uri(format!("{URL}{path}")).extension(noted.clone()).body(Body::from(body.to_string())).unwrap();
+        let status = r.router.clone().oneshot(request).await.unwrap().status();
+        (status, noted.is_set(), std::mem::take(&mut *r.gate.notes.lock().unwrap()))
+    };
+    assert_eq!(post("/service-types/refresh", json!({})).await, (StatusCode::OK, true, vec![]), "an open page's read leaves no entry");
+    assert_eq!(post("/service-types", json!({"ids": ["7"]})).await, (StatusCode::OK, true, vec![format!("POST {URL}/service-types")]), "a change leaves one");
 }
 
 // ------------------------------------------------------------------------------------------------------ plan rules

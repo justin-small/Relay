@@ -63,7 +63,7 @@ impl Auth {
         if text.len() > MAX_VALUE {
             return Ok(Err(format!("A preference can be at most {MAX_VALUE} bytes.")));
         }
-        let mut tx = self.pool.begin_with("begin immediate").await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if sqlx::query("select 1 from users where id = ?").bind(user_id).fetch_optional(&mut *tx).await?.is_none() {
             return Ok(Err("That user does not exist.".to_owned()));
         }

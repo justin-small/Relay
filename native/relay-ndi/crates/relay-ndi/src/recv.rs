@@ -343,6 +343,14 @@ impl Receiver {
         }
     }
 
+    /// Whether the NDI library has the source connected now; `false` once closed. It may wait for a `close` under way, so it is not
+    /// for the capture thread.
+    pub fn connected(&self) -> bool {
+        let thread = self.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: `close` destroys the handle under this lock and leaves `None` behind, so the handle is live here.
+        thread.is_some() && unsafe { (self.api.recv_connections)(self.h as Handle) } > 0
+    }
+
     pub fn video_seen(&self) -> u64 {
         self.shared.video_seen.load(Relaxed)
     }
@@ -351,7 +359,9 @@ impl Receiver {
     pub fn close(&self) {
         self.shared.stop.store(true, Relaxed);
         self.shared.wake.notify_all();
-        if let Some(t) = self.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        // Held until the handle is gone: `connected` uses the handle under it.
+        let mut thread = self.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(t) = thread.take() {
             let _ = t.join();
             // SAFETY: the capture thread has ended, so nothing else uses the handle; destroyed once.
             unsafe { (self.api.recv_destroy)(self.h as Handle) };

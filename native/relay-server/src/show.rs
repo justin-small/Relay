@@ -89,33 +89,55 @@ impl Env for Link {
     }
 }
 
-/// History rows written as each alert ends and each stage message is shown. A database that is down loses the row.
-struct Rows(SqlitePool);
+/// The most history rows that wait for the database. One more is lost, and the log says so.
+const ROWS_WAITING: usize = 1024;
 
-impl History for Rows {
-    fn record(&self, row: Row) {
-        let pool = self.0.clone();
-        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-        handle.spawn(async move {
-            let r = sqlx::query("insert into alert_history (at, kind, name, text, level, sender, targets, outcome, seen_on, seen_after_s, reply) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(if row.at.is_empty() { relay_auth::now() } else { row.at })
-                .bind(row.kind)
-                .bind(row.name)
-                .bind(row.text)
-                .bind(row.level)
-                .bind(row.sender)
-                .bind(alerts::compact(&json!(row.targets)))
-                .bind(row.outcome)
-                .bind(row.seen_on)
-                .bind(row.seen_after_s)
-                .bind(row.reply)
-                .execute(&pool)
-                .await;
-            if r.is_err() {
-                tracing::warn!("alert history: a row was lost");
+/// History rows as each alert ends and each stage message is shown, written one after another by one task: the history is read by
+/// row id, so the order they are written in is the order it shows. A database that is down loses the row.
+struct Rows(mpsc::Sender<Row>);
+
+impl Rows {
+    /// The writer ends when the last sender is gone, after what was still waiting.
+    fn new(pool: SqlitePool) -> Self {
+        let (tx, mut rx) = mpsc::channel(ROWS_WAITING);
+        tokio::spawn(async move {
+            while let Some(row) = rx.recv().await {
+                if let Err(e) = write_row(&pool, row).await {
+                    tracing::warn!("alert history: a row was lost ({e:?})");
+                }
             }
         });
+        Self(tx)
     }
+}
+
+impl History for Rows {
+    fn record(&self, mut row: Row) {
+        if row.at.is_empty() {
+            row.at = relay_auth::now();
+        }
+        if self.0.try_send(row).is_err() {
+            tracing::warn!("alert history: a row was lost, because {ROWS_WAITING} are waiting to be written");
+        }
+    }
+}
+
+async fn write_row(pool: &SqlitePool, row: Row) -> Result<(), sqlx::Error> {
+    sqlx::query("insert into alert_history (at, kind, name, text, level, sender, targets, outcome, seen_on, seen_after_s, reply) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(row.at)
+        .bind(row.kind)
+        .bind(row.name)
+        .bind(row.text)
+        .bind(row.level)
+        .bind(row.sender)
+        .bind(alerts::compact(&json!(row.targets)))
+        .bind(row.outcome)
+        .bind(row.seen_on)
+        .bind(row.seen_after_s)
+        .bind(row.reply)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 /// Everything the routes share.
@@ -171,7 +193,7 @@ pub async fn start(pool: SqlitePool, acc: Shared, settings: Arc<relay_config::Se
     let fw = Arc::new(firmware::Store::new(&state_dir));
     let registry = Registry::new(std::sync::Arc::clone(&store) as _, std::sync::Arc::clone(&fw), std::sync::Arc::clone(&clock));
     let _ = link.panels.set(std::sync::Arc::clone(&registry));
-    let alerts = Alerts::new(std::sync::Arc::clone(&link) as _, store, Arc::new(Rows(pool.clone())), std::sync::Arc::clone(&clock));
+    let alerts = Alerts::new(std::sync::Arc::clone(&link) as _, store, Arc::new(Rows::new(pool.clone())), std::sync::Arc::clone(&clock));
     {
         let alerts = std::sync::Arc::clone(&alerts);
         registry.set_alerts_for(Box::new(move |pid| alerts.active_for_panel(pid)));
@@ -413,7 +435,10 @@ async fn alert_message_clear(State(api): State<Api>, conn: Ext, req: Request) ->
 }
 
 async fn alert_messages_stream(State(api): State<Api>) -> Response {
-    let rx = api.alerts.subscribe_messages();
+    let rx = match api.alerts.subscribe_messages() {
+        Ok(rx) => rx,
+        Err(e) => return refused(&e),
+    };
     let a = std::sync::Arc::clone(&api.alerts);
     let beat: Arc<dyn Fn() -> Bytes + Send + Sync> = Arc::new(move || Bytes::from(format!("data: {}\n\n", alerts::compact(&a.message_state()))));
     stream_of(rx, api.shutdown.clone(), || {}, Some(beat))
@@ -421,7 +446,10 @@ async fn alert_messages_stream(State(api): State<Api>) -> Response {
 
 pub fn sender_stream(api: &Api) -> Response {
     // Repeated at each heartbeat, so a panel's silence timer never fires on a quiet stream.
-    let rx = api.alerts.subscribe_sender();
+    let rx = match api.alerts.subscribe_sender() {
+        Ok(rx) => rx,
+        Err(e) => return refused(&e),
+    };
     let a = std::sync::Arc::clone(&api.alerts);
     let beat: Arc<dyn Fn() -> Bytes + Send + Sync> = Arc::new(move || Bytes::from(format!("data: {}\n\n", alerts::compact(&a.state()))));
     stream_of(rx, api.shutdown.clone(), || {}, Some(beat))

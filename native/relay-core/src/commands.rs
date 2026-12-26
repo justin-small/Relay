@@ -416,6 +416,28 @@ pub fn find(host: &Host, id: &str) -> Option<Arc<Command>> {
     host.using::<Command>(&format!("{COMMAND}{id}"))
 }
 
+/// What the offered command behind the request `method path` is called. `None` when no command sends that request, or when several
+/// that differ only in what they send do.
+#[must_use]
+pub fn label_of(host: &Host, method: &str, path: &str) -> Option<&'static str> {
+    let fits = |template: &str| {
+        let (mut wanted, mut got) = (template.split('/'), path.split('/'));
+        loop {
+            match (wanted.next(), got.next()) {
+                (None, None) => return true,
+                (Some(w), Some(g)) if w == g || (w.starts_with('{') && !g.is_empty()) => {}
+                _ => return false,
+            }
+        }
+    };
+    let mut labels = all(host).into_iter().filter_map(|(_, c)| match &c.handler {
+        Handler::Request { method: m, path: p, .. } if *m == method && fits(p) => Some(c.label),
+        _ => None,
+    });
+    let first = labels.next()?;
+    labels.all(|l| l == first).then_some(first)
+}
+
 /// Who a saved automation rule runs a command as: allowed that one command, because whoever saved the rule was.
 #[must_use]
 pub fn automation(permission: &str) -> Caller {

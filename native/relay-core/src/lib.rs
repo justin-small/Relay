@@ -20,6 +20,7 @@ pub mod ndi;
 pub mod routes;
 pub mod screens;
 pub mod config;
+pub mod db;
 pub mod error;
 pub mod fanout;
 pub mod files;

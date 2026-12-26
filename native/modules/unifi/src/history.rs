@@ -30,7 +30,7 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     // The write lock at the start: a transaction that reads and then writes is refused with "database is locked" at once.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = relay_core::db::write(pool).await?;
     let done: Vec<String> = sqlx::query_scalar("select version from schema_migrations where namespace = 'unifi'").fetch_all(&mut *tx).await?;
     for (version, sql) in MIGRATIONS {
         if done.iter().any(|d| d == version) {
@@ -77,7 +77,7 @@ pub async fn record(pool: &SqlitePool, sample: &Value, now: f64) -> Result<(), s
 pub async fn fold(pool: &SqlitePool, now: f64) -> Result<(), sqlx::Error> {
     let cut = at(now - KEEP_1M_S) / 300 * 300;
     // One transaction: a stop part-way must not leave the same minutes in both tables.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = relay_core::db::write(pool).await?;
     sqlx::query("insert or replace into unifi_wan_5m (ts, down_bps, up_bps, latency_ms, drops, availability, gw_ms, gw_loss, ext_ms, ext_loss) select (ts / 300) * 300, avg(down_bps), avg(up_bps), avg(latency_ms), avg(drops), avg(availability), avg(gw_ms), avg(gw_loss), avg(ext_ms), avg(ext_loss) from unifi_wan_1m where ts < ? group by ts / 300")
         .bind(cut)
         .execute(&mut *tx)

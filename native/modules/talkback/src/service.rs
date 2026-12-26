@@ -1284,9 +1284,13 @@ impl Lane {
         if !running {
             return Health::new(HealthState::Idle, "Not running");
         }
-        let (state, err) = session.map_or(("idle", None), |s| s.state());
+        let (state, err) = session.as_ref().map_or(("idle", None), |s| s.state());
         match state {
-            "connected" => Health::new(HealthState::Ok, "Listening to the talkback mic"),
+            // It listens, but something is wrong: an offline engine that cannot keep up (#1216).
+            "connected" => match session.and_then(|s| s.health()["warning"].as_str().map(str::to_owned)) {
+                Some(warning) => Health::owned(HealthState::Warn, warning),
+                None => Health::new(HealthState::Ok, "Listening to the talkback mic"),
+            },
             "error" => Health::owned(HealthState::Error, err.unwrap_or_else(|| "The transcription session failed.".to_owned())),
             _ => Health::new(HealthState::Warn, "Connecting to the transcription service"),
         }

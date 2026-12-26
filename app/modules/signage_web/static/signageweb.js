@@ -13,7 +13,7 @@
 
   function row(link, manage) {
     const d = document.createElement('div');
-    d.className = 'lrow';
+    d.className = 'lrow wraps';
     const info = document.createElement('div');
     info.className = 'grow';
     const name = document.createElement('div');
@@ -22,7 +22,6 @@
     const meta = document.createElement('div');
     meta.className = 'note';
     meta.textContent = KIND[link.kind] + ' · ' + link.url;
-    meta.classList.add('ellip');
     const c = link.check || {};
     const state = document.createElement('div');
     state.className = 'note ' + (c.state === 'ok' ? 'ok' : (c.state === 'blocked' || c.state === 'gone' ? 'err' : ''));
@@ -32,6 +31,7 @@
     if (manage) {
       const check = document.createElement('button');
       check.type = 'button'; check.textContent = 'Check again';
+      check.setAttribute('aria-label', 'Check again: ' + link.name);
       check.onclick = async function () {
         check.disabled = true; showError('');
         try { await send('POST', '/api/admin/signage-web/links/' + link.id + '/check'); await refresh(); }
@@ -39,6 +39,7 @@
       };
       const rename = document.createElement('button');
       rename.type = 'button'; rename.textContent = 'Rename';
+      rename.setAttribute('aria-label', 'Rename ' + link.name);
       rename.onclick = async function () {
         const n = await relayUI.ask('Name for this link', link.name);
         if (n === null) return;
@@ -48,13 +49,14 @@
       };
       const del = document.createElement('button');
       del.type = 'button'; del.className = 'forget'; del.textContent = 'Remove';
+      del.setAttribute('aria-label', 'Remove ' + link.name);
       del.onclick = async function () {
         if (!(await relayUI.confirm('Remove "' + link.name + '"? Playlists that use it will skip it.'))) return;
         showError('');
         try { await send('DELETE', '/api/admin/signage-web/links/' + link.id); await refresh(); }
         catch (e) { showError(e.message); }
       };
-      d.append(check, rename, del);
+      d.appendChild(relayUI.el('div', 'ctl', check, rename, del));
     }
     return d;
   }

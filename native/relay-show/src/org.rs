@@ -62,7 +62,7 @@ impl Org {
         if text.is_empty() {
             return Err(Error::Refused("name"));
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         sqlx::query("update organization set name = ? where id = 1").bind(&text).execute(&mut *tx).await?;
         let rows = sqlx::query("select id, name from buildings").fetch_all(&mut *tx).await?;
         if let [only] = rows.as_slice() {
@@ -154,7 +154,7 @@ impl Org {
     /// Remove a building. Its places go to `move_to` (a place whose name is already used there stops it); the last building cannot go,
     /// and one that still has places needs somewhere for them to go.
     pub async fn building_delete(&self, id: i64, move_to: Option<i64>) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = relay_core::db::write(&self.pool).await?;
         if Self::deletable(&mut tx, id, move_to).await? > 0 {
             sqlx::query("update places set building_id = ? where building_id = ?").bind(move_to).bind(id).execute(&mut *tx).await?;
         }
@@ -165,7 +165,7 @@ impl Org {
 
     /// What `building_delete` would say, without removing anything.
     pub async fn can_delete(&self, id: i64, move_to: Option<i64>) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin().await?; // read-only-tx: it only asks, on one snapshot, and never writes
         Self::deletable(&mut tx, id, move_to).await.map(|_| ())
     }
 
