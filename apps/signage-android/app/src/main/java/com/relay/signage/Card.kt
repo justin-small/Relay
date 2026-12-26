@@ -24,6 +24,8 @@ class Card(context: Context) : ScrollView(context) {
 
     init {
         isFillViewport = true
+        // Android would draw the whole page grey while nothing on it is chosen.
+        defaultFocusHighlightEnabled = false
         setBackgroundColor(context.getColor(R.color.background))
         column.orientation = LinearLayout.VERTICAL
         column.gravity = Gravity.CENTER_VERTICAL
@@ -66,7 +68,20 @@ class Card(context: Context) : ScrollView(context) {
         contentDescription = text.replace(" ", "").toList().joinToString(" ")
     }
 
-    fun button(text: CharSequence, pressed: () -> Unit): Button {
+    fun heading(text: CharSequence): TextView = words(text, 18f, R.color.text, 24).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+    }
+
+    /** Anything else, as wide as the page. */
+    fun wide(view: View) = add(view, MATCH_PARENT, 12)
+
+    fun empty() = column.removeAllViews()
+
+    fun button(text: CharSequence, pressed: () -> Unit): Button = add(plain(text, pressed), if (narrow) MATCH_PARENT else dp(440), 12)
+
+    /** A button for somewhere else on the page. */
+    fun plain(text: CharSequence, pressed: () -> Unit): Button {
         val out = Button(context)
         out.text = text
         out.isAllCaps = false
@@ -78,7 +93,7 @@ class Card(context: Context) : ScrollView(context) {
         out.setPadding(dp(20), dp(12), dp(20), dp(12))
         out.minHeight = dp(56)
         out.setOnClickListener { pressed() }
-        return add(out, if (narrow) MATCH_PARENT else dp(440), 12)
+        return out
     }
 
     fun field(label: CharSequence, digits: Boolean, max: Int, entered: () -> Unit): EditText {

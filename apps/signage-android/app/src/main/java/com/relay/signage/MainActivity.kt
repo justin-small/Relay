@@ -43,6 +43,10 @@ class MainActivity : Activity() {
     private var demo = false
     private var started = false
 
+    /** Set while this device is a live display and not a signage screen. Its view is there only while the app is on screen. */
+    private var live: Live? = null
+    private var liveView: LiveView? = null
+
     /** Raised whenever this device goes to another Relay: an answer to an older question is dropped. */
     private var round = 0
     private var misses = 0
@@ -61,7 +65,7 @@ class MainActivity : Activity() {
         }
         settings = Settings(this)
         cache = Cache(File(filesDir, "screen"))
-        player = Player(this, cache, ::playerFailed)
+        player = Player(this, cache, failed = ::playerFailed)
         stage = FrameLayout(this)
         stage.addView(player.view)
         setContentView(stage)
@@ -72,6 +76,7 @@ class MainActivity : Activity() {
         super.onStart()
         started = true
         player.resume()
+        startLive()
         if (settings.relay != null && !demo) hello()
         if (cardIs == FIND) look()
     }
@@ -89,6 +94,7 @@ class MainActivity : Activity() {
         finder?.stop()
         finder = null
         player.pause()
+        stopLive()
         super.onStop()
     }
 
@@ -96,6 +102,7 @@ class MainActivity : Activity() {
         main.removeCallbacksAndMessages(null)
         asking.shutdownNow()
         player.close()
+        dropLive()
         super.onDestroy()
     }
 
@@ -125,6 +132,7 @@ class MainActivity : Activity() {
         val path = settings.path
         when {
             relay == null -> find()
+            settings.isLive -> showLive(relay)
             path == null -> say(relay.address, R.string.connecting_title, getString(R.string.connecting_to, relay.name))
             else -> {
                 hideCard()
@@ -133,12 +141,64 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------------------------------------------------------------- a live display
+    private fun useLive() {
+        round++
+        main.removeCallbacks(sayHello)
+        settings.isLive = true
+        settings.path = null
+        begin()
+    }
+
+    private fun endLive() {
+        dropLive()
+        settings.isLive = false
+        // Out of the menu, which nothing else is shown over.
+        hideCard()
+        begin()
+        hello()
+    }
+
+    private fun showLive(relay: RelayServer) {
+        hideCard()
+        player.stop()
+        if (live?.relay?.address == relay.address) return
+        dropLive()
+        live = Live(this, settings, relay, deviceName(), about()) { lookForMoved(relay) }
+        if (started) startLive()
+    }
+
+    private fun startLive() {
+        val now = live ?: return
+        if (liveView != null) return
+        now.start()
+        val view = LiveView(this, now, isTv, ::openMenu)
+        // Under a card, if there is one.
+        stage.addView(view, stage.indexOfChild(player.view) + 1)
+        liveView = view
+        if (card != null) view.visibility = View.INVISIBLE
+    }
+
+    private fun stopLive() {
+        liveView?.let(stage::removeView)
+        liveView = null
+        live?.stop()
+    }
+
+    private fun dropLive() {
+        stopLive()
+        live?.close()
+        live = null
+    }
+
     // ---------------------------------------------------------------- pages
     private fun showCard(what: Any, fill: Card.() -> View?) {
         hideCard()
         val fresh = Card(this)
         val first = fresh.fill()
         stage.addView(fresh)
+        // It goes on under the card, out of the remote's reach.
+        liveView?.visibility = View.INVISIBLE
         card = fresh
         cardIs = what
         first?.requestFocus()
@@ -151,6 +211,10 @@ class MainActivity : Activity() {
         stage.removeView(old)
         card = null
         cardIs = null
+        liveView?.let {
+            it.visibility = View.VISIBLE
+            if (isTv) it.focusFirst()
+        }
         // Before Android 11 the keyboard brings the system bars back, and they stay once it has gone.
         main.postDelayed(::fullScreen, KEYBOARD_GONE_MS)
     }
@@ -224,9 +288,11 @@ class MainActivity : Activity() {
         round++
         demo = false
         main.removeCallbacks(sayHello)
+        dropLive()
         settings.relay = null
         player.stop()
         cache.clear()
+        livePages(this).clear()
         find()
     }
 
@@ -237,7 +303,10 @@ class MainActivity : Activity() {
             title(getString(title))
             if (code != null) code(spaced(code))
             note(note)
+            note(getString(R.string.live_offer))
+            val first = button(getString(R.string.live_use)) { useLive() }
             button(getString(R.string.other_relay)) { leaveRelay() }
+            first
         }
     }
 
@@ -246,10 +315,9 @@ class MainActivity : Activity() {
     private fun hello() {
         main.removeCallbacks(sayHello)
         val relay = settings.relay ?: return
-        if (demo || !started) return
+        if (demo || !started || settings.isLive) return
         val asked = round
-        val about = JSONObject().put("key", settings.key).put("name", deviceName()).put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
-            .put("platform", (if (isTv) "Android TV " else "Android ") + Build.VERSION.RELEASE).put("version", BuildConfig.VERSION_NAME)
+        val about = about()
         asking.execute {
             val said = try {
                 Http.post("${relay.address.base}/signage/_/device", about).let { readHello(it.status, it.text) }
@@ -307,9 +375,19 @@ class MainActivity : Activity() {
         if (relay.id.isEmpty() || finder != null) return
         finder = Finder(this) { relays ->
             val moved = relays.firstOrNull { it.id == relay.id && it.address != relay.address }
-            if (moved != null && settings.relay == relay) connect(moved)
+            if (live?.link == Live.Link.OPEN) {
+                // It answers again where it was.
+                finder?.stop()
+                finder = null
+            } else if (moved != null && settings.relay?.id == relay.id) {
+                connect(moved)
+            }
         }.also { it.start() }
     }
+
+    /** What Relay is told about this device. */
+    private fun about() = JSONObject().put("key", settings.key).put("name", deviceName()).put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+        .put("platform", (if (isTv) "Android TV " else "Android ") + Build.VERSION.RELEASE).put("version", BuildConfig.VERSION_NAME)
 
     private fun playerFailed(failing: Boolean) {
         if (menuOpen || demo) return
@@ -332,6 +410,11 @@ class MainActivity : Activity() {
 
     private fun openMenu() {
         if (menuOpen) return
+        // Whoever may not change a live display may not leave it either.
+        live?.takeIf { it.isLocked }?.let {
+            it.isChoosing = true
+            return
+        }
         if (settings.pin == null) menu() else askPin()
     }
 
@@ -360,6 +443,7 @@ class MainActivity : Activity() {
                     menu()
                 }
             }
+            if (settings.isLive) button(getString(R.string.live_end)) { endLive() } else button(getString(R.string.live_use)) { useLive() }
             button(getString(R.string.other_relay)) { leaveRelay() }
         }
         button(getString(R.string.menu_close)) {
@@ -437,13 +521,32 @@ class MainActivity : Activity() {
     private var held = false
     private val holdDone = Runnable {
         held = true
+        if (liveTouch) {
+            // The finger was for the corner, not for what is under it.
+            val now = SystemClock.uptimeMillis()
+            val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+        }
         openMenu()
     }
+
+    /** A finger went down on a live display, which takes touches itself. */
+    private var liveTouch = false
 
     @SuppressLint("GestureBackNavigation") // the manifest keeps Back a key, so that holding it can open the menu
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val back = event.keyCode == KeyEvent.KEYCODE_BACK
+        val shown = liveView
         if (playing) {
+            if (shown != null) {
+                live?.touched()
+                if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                    if (event.action == KeyEvent.ACTION_UP) live?.isChoosing = true
+                    return true
+                }
+                if (!back) return super.dispatchKeyEvent(event)
+            }
             if (event.keyCode == KeyEvent.KEYCODE_MENU) {
                 if (event.action == KeyEvent.ACTION_UP) openMenu()
                 return true
@@ -454,7 +557,7 @@ class MainActivity : Activity() {
                 main.postDelayed(holdDone, HOLD_MS)
             } else if (event.action == KeyEvent.ACTION_UP) {
                 main.removeCallbacks(holdDone)
-                if (!held) hint()
+                if (!held) shown?.back() ?: hint()
                 held = false
             }
             return true
@@ -482,9 +585,10 @@ class MainActivity : Activity() {
     private var touchHeld = false
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (!playing && !touchHeld) return super.dispatchTouchEvent(event)
         val corner = CORNER_DP * resources.displayMetrics.density
         val inside = event.x < corner && event.y < corner
+        if (liveTouch || (playing && liveView != null)) return touchLive(event, inside)
+        if (!playing && !touchHeld) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> if (inside) {
                 touchHeld = true
@@ -503,6 +607,24 @@ class MainActivity : Activity() {
             }
         }
         return touchHeld || !player.takesInput || super.dispatchTouchEvent(event)
+    }
+
+    /** Every touch reaches a live display, until one has held the corner long enough to open the menu. */
+    private fun touchLive(event: MotionEvent, inside: Boolean): Boolean {
+        val over = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            liveTouch = true
+            held = false
+            if (inside) main.postDelayed(holdDone, HOLD_MS)
+        } else if (over || !inside) {
+            main.removeCallbacks(holdDone)
+        }
+        val taken = held || super.dispatchTouchEvent(event)
+        if (over) {
+            liveTouch = false
+            held = false
+        }
+        return taken
     }
 
     private companion object {

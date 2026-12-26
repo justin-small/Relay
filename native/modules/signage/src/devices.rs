@@ -121,7 +121,8 @@ fn number(raw: &Value, key: &str) -> Option<i64> {
 }
 
 impl Store {
-    /// A device said hello: the screen it shows, or the code to put up until someone gives it one.
+    /// A device said hello: the screen it shows, or the code to put up until someone gives it one. `viewer_port` is where the app finds
+    /// the rest of Relay when it was given an address by hand and is used as a live display.
     pub async fn device_hello(&self, raw: &Value) -> Result<Value> {
         let Some(hash) = raw.get("key").and_then(Value::as_str).and_then(key_hash) else { return invalid("That is not a device key.") };
         let about = About::read(raw);
@@ -134,7 +135,7 @@ impl Store {
             let Some(code) = self.devices.wait(&hash, about, now) else {
                 return Err(Error::Invalid("Too many devices are waiting to be added. Try again in a minute.".into(), 503));
             };
-            return Ok(json!({"status": "waiting", "code": code}));
+            return Ok(json!({"status": "waiting", "code": code, "viewer_port": self.host.viewer_port()}));
         };
         let id: i64 = row.get("id");
         // The name is Relay's once the device is added; the rest can change with an update of the app or the device.
@@ -144,7 +145,7 @@ impl Store {
         }
         self.devices.lock().seen.insert(id, now);
         let slug: Option<String> = row.get("slug");
-        Ok(json!({"status": "paired", "name": kept("name"), "path": slug.as_deref().map(Store::player_path)}))
+        Ok(json!({"status": "paired", "name": kept("name"), "path": slug.as_deref().map(Store::player_path), "viewer_port": self.host.viewer_port()}))
     }
 
     /// The devices that have been added, each with the seconds since it last said hello (`null`: not since Relay started).

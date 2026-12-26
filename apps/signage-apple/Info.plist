@@ -14,6 +14,8 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Relay Signage finds your Relay on this network and plays its screens.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A live display sends what you say to your Relay while you hold its talk button.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

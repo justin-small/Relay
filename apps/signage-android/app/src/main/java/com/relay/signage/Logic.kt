@@ -52,6 +52,8 @@ sealed interface Hello {
 
 private val screenPath = Regex("/signage/[a-z0-9]([a-z0-9-]{0,46}[a-z0-9])?")
 
+fun isScreenPath(path: String): Boolean = screenPath.matches(path)
+
 fun readHello(status: Int, body: String): Hello {
     if (status == 503) return Hello.Busy
     if (status == 421) return Hello.WrongName
@@ -59,7 +61,7 @@ fun readHello(status: Int, body: String): Hello {
     val said = runCatching { JSONObject(body) }.getOrNull() ?: return Hello.NoSignage
     return when (said.optString("status")) {
         "waiting" -> said.optString("code").takeIf { it.length in 4..12 }?.let { Hello.Waiting(it) } ?: Hello.NoSignage
-        "paired" -> Hello.Paired(said.optString("name"), if (said.isNull("path")) null else said.optString("path").takeIf { screenPath.matches(it) })
+        "paired" -> Hello.Paired(said.optString("name"), if (said.isNull("path")) null else said.optString("path").takeIf(::isScreenPath))
         else -> Hello.NoSignage
     }
 }

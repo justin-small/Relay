@@ -581,13 +581,15 @@ async fn a_touch_panel_sees_the_wall_the_mics_and_the_status_list() {
     assert_eq!(offered["desks"][0]["pages"], json!(4), "64 inputs, sixteen a page");
     assert_eq!(offered["status"]["mics"][0], json!({"name": "Pastor", "muted": null}), "a mute not heard is unknown");
 
-    let wall = panel::wall(s, &id, 9);
+    let wall = panel::wall(s, &id, 9, panel::Fit::Panel);
     assert_eq!((wall["page"].clone(), wall["pages"].clone()), (json!(4), json!(4)), "a page past the end is the last");
     assert_eq!(wall["strips"].as_array().map(Vec::len), Some(16));
-    assert_eq!(panel::wall(s, &id, 1)["strips"][0]["name"], json!("Pastor"));
-    assert_eq!(panel::wall(s, "0000000000000000", 1)["gone"], json!(true));
+    assert_eq!(panel::wall(s, &id, 1, panel::Fit::Panel)["strips"][0]["name"], json!("Pastor"));
+    assert_eq!(panel::wall(s, "0000000000000000", 1, panel::Fit::Panel)["gone"], json!(true));
+    let whole = panel::wall(s, &id, 1, panel::Fit::Whole);
+    assert_eq!((whole["pages"].clone(), whole["strips"].as_array().map(Vec::len)), (json!(1), Some(64)), "the signage app scrolls through every input");
 
-    let tiles = panel::micboard(s).await;
+    let tiles = panel::micboard(s, panel::Fit::Panel).await;
     assert_eq!(tiles["tiles"][0]["who"], json!("Pastor"), "with no plan, the desk's names");
 
     let query = [("view", "wall"), ("desk", id.as_str())].map(|(k, v)| (k.to_owned(), v.to_owned())).into_iter().collect();

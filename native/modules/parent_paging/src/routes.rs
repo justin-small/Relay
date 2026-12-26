@@ -192,10 +192,11 @@ fn room_with_id(c: &Ctx, rid: &str) -> Option<Value> {
 }
 
 async fn panel_state(State(c): State<Ctx>, req: Request) -> Response {
-    let (panel, key, _, paired) = match from_panel(&c, req).await {
+    let (panel, key, payload, paired) = match from_panel(&c, req).await {
         Ok(p) => p,
         Err(r) => return r,
     };
+    let most = if payload["whole"] == true { panels::KIDS_WHOLE_MAX } else { panels::KIDS_MAX };
     let Some(rid) = paired else {
         c.pending.ask(&panel, &key);
         return no_store(Json(json!({"state": "pair"})).into_response());
@@ -205,8 +206,8 @@ async fn panel_state(State(c): State<Ctx>, req: Request) -> Response {
     let mut body = read_room(&c, &room).await;
     body["state"] = json!("ok");
     let more = body["kids"].as_array_mut().map_or(0, |kids| {
-        let more = kids.len().saturating_sub(panels::KIDS_MAX);
-        kids.truncate(panels::KIDS_MAX);
+        let more = kids.len().saturating_sub(most);
+        kids.truncate(most);
         more
     });
     body["more"] = json!(more);

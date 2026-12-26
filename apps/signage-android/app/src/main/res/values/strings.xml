@@ -4,7 +4,7 @@
 
     <string name="find_title">Choose your Relay</string>
     <string name="find_looking">Looking for Relay on this network…</string>
-    <string name="find_help">Relay has to be running on the same network, with Signage switched on.</string>
+    <string name="find_help">Relay has to be running on the same network. To play a signage screen, Signage has to be switched on in it.</string>
     <string name="find_type">Type the address</string>
     <string name="find_demo">Try the demo</string>
 
@@ -52,4 +52,45 @@
     <string name="pin_wait">Too many tries. Wait half a minute.</string>
     <string name="pin_short">Use 4 to 8 digits.</string>
     <string name="ok">OK</string>
+
+    <string name="live_offer">Or make this device a live display. It shows captions, the service, timers, sound, cameras and more, chosen here or on Relay\'s Panels page.</string>
+    <string name="live_use">Use as a live display</string>
+    <string name="live_end">Use as a signage screen</string>
+    <string name="live_open">Connected to %1$s</string>
+    <string name="live_open_as">Connected to %1$s as %2$s</string>
+    <string name="live_searching">Connecting to %1$s</string>
+    <string name="live_wrong_name">Relay does not answer to this name. Connect by its IP address.</string>
+    <string name="live_full">Relay cannot take another display now</string>
+    <string name="live_feeds">Feeds</string>
+    <string name="live_title">What this display shows</string>
+    <string name="live_choose">Choose as many as you like. They share the screen, and pressing the name of one gives it all of it.</string>
+    <string name="live_not_offered">Not offered now</string>
+    <string name="live_size">Size of the words</string>
+    <string name="live_smaller">Smaller</string>
+    <string name="live_larger">Larger</string>
+    <string name="live_percent">%1$d%%</string>
+    <string name="live_done">Done</string>
+    <string name="live_menu">Menu</string>
+    <string name="live_locked">This display is locked. What it shows is chosen on Relay\'s Panels page.</string>
+    <string name="live_locked_pin">This display is locked. Enter its PIN to change what it shows.</string>
+    <string name="live_pin">PIN</string>
+    <string name="live_unlock">Unlock</string>
+    <string name="lock_wait">Too many tries. Wait a minute.</string>
+    <string name="live_nothing_said">Nothing has been said yet</string>
+    <string name="live_notes">Has notes</string>
+    <string name="live_page_ask">Page %1$s?</string>
+    <string name="live_arrived_ask">Has the parent of %1$s arrived?</string>
+    <string name="yes">Yes</string>
+    <string name="no">No</string>
+    <string name="connecting_to_relay">Connecting to Relay</string>
+    <string name="live_no_video">Relay is not offering this video</string>
+    <string name="live_signage_off">Signage is off in Relay</string>
+    <string name="live_screen_gone">That screen is gone</string>
+    <string name="live_no_intercom">The intercom does not work in this app yet. Use Relay\'s crew app.</string>
+    <string name="live_no_microphone">This device has no microphone</string>
+    <string name="live_hold">Hold to talk</string>
+    <string name="live_let_go">Let go to send</string>
+    <string name="notice_from">From %1$s</string>
+    <string name="notice_seen">Tap to say you saw it</string>
+    <string name="notice_seen_tv">Press OK to say you saw it</string>
 </resources>

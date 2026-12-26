@@ -22,6 +22,11 @@ If you have to use one, type Relay's address into the panel's setup page, as
 described below.
 :::
 
+::: tip
+A TV, tablet or phone can do a panel's job too, with the Relay Signage app.
+See [To make a TV, tablet or phone a live display](#live-display).
+:::
+
 ## What a panel shows
 
 A panel shows **finished lines** only. A line appears when the speaker

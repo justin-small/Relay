@@ -28,6 +28,8 @@ pub const STREAMS_MAX: usize = 64;
 pub const PAGE: usize = 16;
 /// The most pages a desk is offered as: 128 inputs.
 pub const PAGES_MAX: usize = 8;
+/// The most inputs a view that scrolls holds.
+const WHOLE_MAX: usize = 256;
 /// The most mics listed under the Status view.
 const STATUS_MICS: usize = 12;
 const HEARTBEAT: Duration = Duration::from_secs(10);
@@ -64,26 +66,55 @@ pub fn offers(service: &Service) -> Value {
     json!({"desks": listed, "status": status})
 }
 
+/// How much of a desk one view holds: a panel's glass, or the signage app, which scrolls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Panel,
+    /// Every input on one page, with whole names.
+    Whole,
+}
+
+impl Fit {
+    const fn page(self) -> usize {
+        match self {
+            Fit::Panel => PAGE,
+            Fit::Whole => WHOLE_MAX,
+        }
+    }
+    const fn name(self) -> usize {
+        match self {
+            Fit::Panel => 12,
+            Fit::Whole => 40,
+        }
+    }
+    const fn person(self) -> usize {
+        match self {
+            Fit::Panel => 24,
+            Fit::Whole => 80,
+        }
+    }
+}
+
 /// One page of a desk's inputs. `desk` is the ref the menu offered.
-pub fn wall(service: &Service, desk: &str, page: usize) -> Value {
+pub fn wall(service: &Service, desk: &str, page: usize, fit: Fit) -> Value {
     let Some(d) = service.desks().into_iter().find(|d| caps::page_ref(KEY, d.id()) == desk) else {
         return json!({"type": "desk", "view": "wall", "gone": true});
     };
     let all = inputs(&d);
-    let pages = all.len().div_ceil(PAGE).clamp(1, PAGES_MAX);
+    let pages = all.len().div_ceil(fit.page()).clamp(1, PAGES_MAX);
     let page = page.clamp(1, pages);
     let strips: Vec<Value> = all
         .iter()
-        .skip((page - 1) * PAGE)
-        .take(PAGE)
-        .map(|(n, s)| json!({"n": n, "name": cut(&s.shown(), 12), "colour": s.colour, "db": s.db.map(|db| (db * 10.0).round() / 10.0), "muted": s.muted}))
+        .skip((page - 1) * fit.page())
+        .take(fit.page())
+        .map(|(n, s)| json!({"n": n, "name": cut(&s.shown(), fit.name()), "colour": s.colour, "db": s.db.map(|db| (db * 10.0).round() / 10.0), "muted": s.muted}))
         .collect();
     json!({"type": "desk", "view": "wall", "name": cut(&d.cfg.name, 40), "connected": d.driver.connected(), "scene": cut(&d.mirror.scene_name(), 40),
            "page": page, "pages": pages, "strips": strips})
 }
 
 /// A tile per mic of the next plan that is on a desk's channel; with no plan, a tile per named desk input.
-pub async fn micboard(service: &Service) -> Value {
+pub async fn micboard(service: &Service, fit: Fit) -> Value {
     let mut tiles = Vec::new();
     let mut connected = false;
     if let Some(rundown) = service.host().using::<RundownNow>(RUNDOWN_NOW) {
@@ -113,9 +144,9 @@ pub async fn micboard(service: &Service) -> Value {
             let heard = d.mirror.strip(&strip);
             let person = m["person"]["name"].as_str().unwrap_or("");
             let who = if person.is_empty() { heard.as_ref().map_or_default(crate::mirror::Strip::shown) } else { person.to_owned() };
-            tiles.push(json!({"n": cut(m["mic"].as_str().unwrap_or(""), 4), "who": cut(&who, 24), "role": cut(m["position"].as_str().unwrap_or(""), 24),
+            tiles.push(json!({"n": cut(m["mic"].as_str().unwrap_or(""), 4), "who": cut(&who, fit.person()), "role": cut(m["position"].as_str().unwrap_or(""), fit.person()),
                               "muted": heard.filter(|_| up).and_then(|s| s.muted)}));
-            if tiles.len() == PAGE {
+            if tiles.len() == fit.page() {
                 break;
             }
         }
@@ -124,8 +155,8 @@ pub async fn micboard(service: &Service) -> Value {
         for d in service.desks() {
             connected |= d.driver.connected();
             for (n, s) in inputs(&d) {
-                if tiles.len() < PAGE && s.name.as_deref().is_some_and(|n| !n.is_empty()) {
-                    tiles.push(json!({"n": n.to_string(), "who": cut(&s.shown(), 24), "role": "", "muted": s.muted}));
+                if tiles.len() < fit.page() && s.name.as_deref().is_some_and(|n| !n.is_empty()) {
+                    tiles.push(json!({"n": n.to_string(), "who": cut(&s.shown(), fit.person()), "role": "", "muted": s.muted}));
                 }
             }
         }
@@ -153,7 +184,9 @@ pub fn full() -> Response {
 }
 
 /// `/stream?stream=desk&view=mics` or `&view=wall&desk=<ref>&page=<n>`: the whole view, and again when it changes.
+/// `&whole=1` puts every input on one page with its whole name, for a screen that scrolls.
 pub fn follow(service: Arc<Service>, query: &BTreeMap<String, String>, permit: OwnedSemaphorePermit) -> Response {
+    let fit = if query.get("whole").map(String::as_str) == Some("1") { Fit::Whole } else { Fit::Panel };
     let mics = query.get("view").map(String::as_str) == Some("mics");
     let desk = query.get("desk").cloned().unwrap_or_default();
     let page = query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
@@ -166,7 +199,7 @@ pub fn follow(service: Arc<Service>, query: &BTreeMap<String, String>, permit: O
         // Counted from the last thing sent: a desk's meters end the wait below many times a second.
         let mut sent = Instant::now();
         loop {
-            let view = if mics { micboard(&service).await } else { wall(&service, &desk, page) };
+            let view = if mics { micboard(&service, fit).await } else { wall(&service, &desk, page, fit) };
             if last.as_ref() != Some(&view) {
                 if tx.send(Bytes::from(format!("data: {view}\n\n"))).await.is_err() {
                     return;

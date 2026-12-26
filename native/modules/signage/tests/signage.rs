@@ -134,7 +134,9 @@ async fn rig() -> Rig {
         ("timezone".to_owned(), json!("America/New_York")),
         ("schedules".to_owned(), json!([{"id": "svc1", "name": "Sunday services", "enabled": true, "windows": [{"repeat": "weekly", "days": [0], "start_time": "10:00", "stop_time": "12:00"}]}])),
     ])));
-    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&settings) as _);
+    let port = relay_core::ViewerPort::default();
+    port.set(8080);
+    let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&settings) as _).with_viewer_port(port);
     let audit = Arc::new(Open::default());
     host.set_authorizer(std::sync::Arc::clone(&audit) as _);
     let media = Media::new(&dir, &dir.join("backups"));
@@ -216,6 +218,7 @@ async fn a_device_is_added_by_its_code_and_follows_the_screen_it_is_given() {
     let (s, first, _) = hello().await;
     let code = first["code"].as_str().unwrap().to_owned();
     assert_eq!((s, first["status"].as_str(), code.len()), (StatusCode::OK, Some("waiting"), 6));
+    assert_eq!(first["viewer_port"], 8080, "where a live display finds its feeds");
     assert_eq!(hello().await.1["code"], code.as_str(), "the code does not change while it is on the screen");
 
     let add = |code: String, screen: Value| send(&r, Method::POST, "/api/admin/signage/devices", Some(json!({"code": code, "screen_id": screen})));
@@ -226,7 +229,8 @@ async fn a_device_is_added_by_its_code_and_follows_the_screen_it_is_given() {
     let (s, device, _) = add(typed, lobby.clone()).await;
     assert_eq!((s, device["name"].as_str(), device["screen_id"] == lobby, device["seen_s"].as_i64()), (StatusCode::OK, Some("Lobby Chromecast"), true, Some(0)));
     assert!(device.get("key_hash").is_none(), "{device}");
-    assert_eq!(hello().await.1["path"], "/signage/lobby-tv");
+    let shown = hello().await.1;
+    assert_eq!((&shown["path"], &shown["viewer_port"]), (&json!("/signage/lobby-tv"), &json!(8080)));
     assert_eq!(add(format!("{code}2"), lobby.clone()).await.0, StatusCode::NOT_FOUND, "one letter too many is not the code");
     assert_eq!(devices::read_code(&format!("{code}2")), None);
     for (model, platform, version) in [("Chromecast", "Android TV 12", "1.1"), ("Chromecast", "Android TV 14", "1.1"), ("Chromecast HD", "Android TV 14", "1.1")] {

@@ -312,25 +312,32 @@ impl ServerOutside {
     }
 }
 
-/// The most of each a panel's menu lists; [`relay_captions::engine::fit_targets`] holds the whole set to its buffer.
-const PANEL_DESKS_MAX: usize = 4;
-const PANEL_TALK_MAX: usize = 8;
-const PANEL_PAGES_MAX: usize = 8;
-const PANEL_CAMERAS_MAX: usize = 12;
-const PANEL_SCREENS_MAX: usize = 8;
+/// The most of each a menu of feeds lists.
+struct MenuMax {
+    desks: usize,
+    talk: usize,
+    pages: usize,
+    cameras: usize,
+    screens: usize,
+}
+
+/// A panel's menu; [`relay_captions::engine::fit_targets`] holds the whole set to its buffer.
+const PANEL_MENU: MenuMax = MenuMax { desks: 4, talk: 8, pages: 8, cameras: 12, screens: 8 };
+/// The signage app's, which scrolls (`/api/targets?whole=1`).
+const WHOLE_MENU: MenuMax = MenuMax { desks: 100, talk: 100, pages: 100, cameras: 100, screens: 100 };
 
 /// What else a panel's menu may pick: modules' button pages (#380), the cameras with a tally (#246), a private pane (#313) and signage
 /// screens (#211) and the stage timer (#930).
-fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
+fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>, most: &MenuMax) {
     use relay_core::caps;
     if let Some(screens) = host.using::<caps::PanelScreens>(caps::PANEL_SCREENS) {
-        let screens: Vec<Value> = (screens.0)().into_iter().take(PANEL_SCREENS_MAX).map(|(id, name)| json!({"screen": id, "name": name})).collect();
+        let screens: Vec<Value> = (screens.0)().into_iter().take(most.screens).map(|(id, name)| json!({"screen": id, "name": name})).collect();
         if !screens.is_empty() {
             out.insert("signage".to_owned(), Value::Array(screens));
         }
     }
     if let Some(video) = host.using::<caps::PanelVideo>(caps::PANEL_VIDEO) {
-        let sources: Vec<Value> = (video.0)().into_iter().take(PANEL_SCREENS_MAX).map(|(id, name)| json!({"video": id, "name": name})).collect();
+        let sources: Vec<Value> = (video.0)().into_iter().take(most.screens).map(|(id, name)| json!({"video": id, "name": name})).collect();
         if !sources.is_empty() {
             out.insert("video".to_owned(), Value::Array(sources));
         }
@@ -341,28 +348,28 @@ fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>) {
     if let Some(desks) = host.using::<caps::PanelDesks>(caps::PANEL_DESKS) {
         let listed = (desks.0)()["desks"].clone();
         if let Some(desks) = listed.as_array().filter(|d| !d.is_empty()) {
-            out.insert("desks".to_owned(), desks.iter().take(PANEL_DESKS_MAX).cloned().collect());
+            out.insert("desks".to_owned(), desks.iter().take(most.desks).cloned().collect());
         }
     }
     let talkers = host.using::<caps::PanelsCap>(caps::PANELS).is_some_and(|p| p.0.any_talker());
     if let Some(talk) = host.using::<caps::PanelTalk>(caps::PANEL_TALK).filter(|_| talkers) {
         let lanes = (talk.0)();
         if let Some(lanes) = lanes.as_array().filter(|l| !l.is_empty()) {
-            out.insert("talk".to_owned(), lanes.iter().take(PANEL_TALK_MAX).cloned().collect());
+            out.insert("talk".to_owned(), lanes.iter().take(most.talk).cloned().collect());
         }
     }
     let pages: Vec<Value> = host
         .using_all::<caps::PanelPages>(caps::PANEL_PAGES)
         .iter()
         .flat_map(|(_, p)| (p.list)())
-        .take(PANEL_PAGES_MAX)
+        .take(most.pages)
         .map(|(page, name)| json!({"page": page, "name": name}))
         .collect();
     if !pages.is_empty() {
         out.insert("button_pages".to_owned(), Value::Array(pages));
     }
     if let Some(tally) = host.using::<caps::TallyCap>(caps::TALLY) {
-        let cameras: Vec<Value> = tally.0.cameras().iter().take(PANEL_CAMERAS_MAX).map(|c| json!({"n": c["n"], "name": c["name"]})).collect();
+        let cameras: Vec<Value> = tally.0.cameras().iter().take(most.cameras).map(|c| json!({"n": c["n"], "name": c["name"]})).collect();
         if !cameras.is_empty() {
             out.insert("tally".to_owned(), Value::Array(cameras));
         }
@@ -418,7 +425,7 @@ impl Outside for ServerOutside {
             out.insert("buttons".to_owned(), Value::Bool(true));
         }
         if let Some(host) = &self.host {
-            panel_offers(host, &mut out);
+            panel_offers(host, &mut out, &PANEL_MENU);
         }
         out
     }
@@ -760,14 +767,21 @@ async fn guard_in(api: &Api, conn: Ext, headers: &HeaderMap, perm: &'static str,
 }
 
 /// First paint and resync for the viewer picker; the live set is pushed over the caption feed. A panel is answered for the building
-/// it is in; anyone else names one, or gets the first.
+/// it is in; anyone else names one, or gets the first. With `whole=1` the lists are not cut to what a panel holds.
 async fn api_targets(State(api): State<Api>, conn: Ext, req: Request) -> Response {
     let mut building = building_of(req.uri().query());
+    let whole = crate::streams::Query::parse(req.uri().query()).get("whole") == Some("1");
     if building.is_empty() {
         building = api.streams.building_at(None, conn.map(|c| c.0)).await.unwrap_or_default();
     }
     match api.site(&building).await {
-        Ok(site) => Json(site.captions.api_targets()).into_response(),
+        Ok(site) => {
+            let mut targets = site.captions.api_targets();
+            if let (true, Some(host), Some(out)) = (whole, &api.host, targets.as_object_mut()) {
+                panel_offers(host, out, &WHOLE_MENU);
+            }
+            Json(targets).into_response()
+        }
         Err(r) => r,
     }
 }

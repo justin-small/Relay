@@ -58,7 +58,7 @@ final class Finder {
                 guard let self, let connection, self.asking[to] === connection else { return }
                 switch state {
                 case .ready:
-                    if case .hostPort(let host, _)? = connection.currentPath?.remoteEndpoint { self.add(result, host) }
+                    if case .hostPort(let host, let port)? = connection.currentPath?.remoteEndpoint { self.add(result, host, port) }
                     connection.cancel()
                     self.asking[to] = nil
                 case .failed, .waiting:
@@ -72,13 +72,13 @@ final class Finder {
         connection.start(queue: .main)
     }
 
-    private func add(_ result: NWBrowser.Result, _ host: NWEndpoint.Host) {
+    private func add(_ result: NWBrowser.Result, _ host: NWEndpoint.Host, _ viewer: NWEndpoint.Port) {
         guard case .bonjour(let said) = result.metadata, case .service(let service, _, _, _) = result.endpoint else { return }
         // An address may carry the interface it was reached by ("192.168.1.20%en0").
         let ip = String("\(host)".prefix { $0 != "%" })
         let port = said["signage.screens"].flatMap(Int.init) ?? defaultPort
         let name = said["name"].flatMap { $0.isEmpty ? nil : $0 } ?? service
-        relays[result.endpoint] = RelayServer(name: name, address: Address(host: ip, port: port), id: said["id"] ?? "")
+        relays[result.endpoint] = RelayServer(name: name, address: Address(host: ip, port: port), id: said["id"] ?? "", viewer: Int(viewer.rawValue))
         tell()
     }
 }

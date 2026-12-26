@@ -29,10 +29,18 @@ struct Screen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            PlayerView(player: model.player, covered: model.card != nil).ignoresSafeArea()
-            #if os(iOS)
-            if model.card == nil { Touches(model: model).ignoresSafeArea() }
-            #endif
+            if let live = model.live {
+                // Kept under a card, so that its feeds do not start again.
+                LiveView(live: live) { model.openMenu() }
+                    .id(ObjectIdentifier(live))
+                    .disabled(model.card != nil)
+                    .accessibilityHidden(model.card != nil)
+            } else {
+                PlayerView(player: model.player, covered: model.card != nil).ignoresSafeArea()
+                #if os(iOS)
+                if model.card == nil { Touches(model: model).ignoresSafeArea() }
+                #endif
+            }
             if let card = model.card {
                 Color.ground.ignoresSafeArea()
                 CardView(model: model, card: card)
@@ -45,7 +53,7 @@ struct Screen: View {
         .persistentSystemOverlays(.hidden)
         #else
         // Back on the remote opens the menu from the player. In the menu it does what it does everywhere: leaves the app.
-        .background { if model.card == nil { RemoteCatcher(model: model) } }
+        .background { if model.card == nil, model.live == nil { RemoteCatcher(model: model) } }
         #endif
     }
 

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Relay's own dark preset (`app/static/tokens.css`).
 extension Color {
-    private init(hex: UInt32) {
+    init(hex: UInt32) {
         self.init(red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
     }
 
@@ -45,7 +45,7 @@ struct CardView: View {
         case .find:
             title("Choose your Relay")
             if model.relays.isEmpty { note("Looking for Relay on this network…") }
-            note("Relay has to be running on the same network, with Signage switched on.")
+            note("Relay has to be running on the same network. To play a signage screen, Signage has to be switched on in it.")
             ForEach(model.relays, id: \.self) { relay in
                 button(Text(verbatim: "\(relay.name)   \(relay.address.host)")) { model.connect(relay) }
             }
@@ -69,6 +69,8 @@ struct CardView: View {
                     .accessibilityLabel(Text(verbatim: code.map(String.init).joined(separator: " ")))
             }
             Text(status.note).modifier(Note())
+            note("Or make this device a live display. It shows captions, the service, timers, sound, cameras and more, chosen here or on Relay's Panels page.")
+            button("Use as a live display") { model.startLive() }
             button("Connect to another Relay") { model.leaveRelay() }
         case .menu:
             title("Relay Signage")
@@ -85,6 +87,11 @@ struct CardView: View {
                     button("Remove the PIN") { model.removePin() }
                 } else {
                     button("Set a PIN for this menu") { model.choosePin() }
+                }
+                if model.live == nil {
+                    button("Use as a live display") { model.startLive() }
+                } else {
+                    button("Use as a signage screen") { model.endLive() }
                 }
                 button("Connect to another Relay") { model.leaveRelay() }
             }
@@ -154,7 +161,7 @@ private struct CardButton: ButtonStyle {
 }
 
 /// A field, what is wrong with what was typed, and the button that takes it.
-private struct Entry: View {
+struct Entry: View {
     let label: LocalizedStringKey
     let digits: Bool
     let problem: LocalizedStringResource?

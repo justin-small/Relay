@@ -28,6 +28,8 @@ struct RelayServer: Equatable, Hashable, Codable {
     var address: Address
     /// The install's own id, when it was found on the network: it stays the same at another address.
     var id: String
+    /// The port of its caption pages, which a live display uses, once it is known.
+    var viewer: Int?
 }
 
 /// An address as someone types or pastes it: a name or IP, perhaps with a scheme, a port or a path.

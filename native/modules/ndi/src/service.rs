@@ -694,6 +694,11 @@ impl Service {
         self.panels.open_glass(source, turn)
     }
 
+    /// As `open_panel`, in the picture's own shape: the signage app fits it to its own window.
+    pub fn open_panel_whole(&self, source: &str) -> Option<Arc<crate::viewer::Feed>> {
+        self.panels.open(source)
+    }
+
     pub fn close_panel(&self, feed: &Arc<crate::viewer::Feed>) {
         self.panels.close(feed);
     }

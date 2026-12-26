@@ -16,6 +16,7 @@ use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
+use crate::store::Store;
 use crate::{media, routes, Service};
 
 pub const STREAM: &str = "signage";
@@ -46,7 +47,8 @@ fn picture(item: &Value, seconds: &Value) -> Option<Value> {
     (item["type"] == "image" && media::parse_file_name(name).is_some()).then(|| json!({"img": name, "fill": item["fit"] == "fill", "s": seconds}))
 }
 
-/// What a panel is told, from what a browser screen would be told.
+/// What a panel is told, from what a browser screen would be told. `path` is the screen's own page on `port`, for the signage app, which
+/// plays all of it and not only its pictures.
 pub fn view(payload: &Value, port: i64) -> Value {
     if payload["gone"] == true {
         return json!({"type": STREAM, "state": "gone", "items": []});
@@ -64,6 +66,9 @@ pub fn view(payload: &Value, port: i64) -> Value {
         .collect();
     let state = if payload["board"].is_object() { "board" } else { "ok" };
     let mut out = json!({"type": STREAM, "state": state, "name": payload["screen"]["name"], "port": port, "items": items});
+    if let Some(slug) = payload["screen"]["slug"].as_str() {
+        out["path"] = json!(Store::player_path(slug));
+    }
     let taken = &payload["takeover"];
     if let Some(mut push) = picture(&taken["item"], &taken["seconds"]) {
         push["once"] = json!(taken["mode"] == "once");
@@ -198,7 +203,7 @@ mod tests {
     fn only_uploaded_pictures_reach_a_panel() {
         let name = format!("{}.png", "a".repeat(64));
         let url = format!("{}{name}", media::PUBLIC_PREFIX);
-        let payload = json!({"screen": {"name": "Lobby"}, "items": [
+        let payload = json!({"screen": {"name": "Lobby", "slug": "lobby-tv"}, "items": [
             {"type": "image", "url": url, "duration_s": 5, "transition": "fade", "fit": "fill"},
             {"type": "video", "url": url},
             {"type": "page", "url": "/elsewhere"},
@@ -207,6 +212,7 @@ mod tests {
         let v = view(&payload, 8090);
         assert_eq!(v["items"], json!([{"img": name, "fill": true, "s": 5, "fade": true}]));
         assert_eq!(v["push"], json!({"img": name, "fill": false, "s": 8, "once": true, "id": 4}));
+        assert_eq!((&v["port"], &v["path"]), (&json!(8090), &json!("/signage/lobby-tv")), "where the signage app plays all of it");
         assert_eq!(view(&json!({"gone": true}), 1)["state"], "gone");
     }
 
