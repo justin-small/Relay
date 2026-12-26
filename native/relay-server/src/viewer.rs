@@ -172,7 +172,13 @@ async fn screen(State(v): State<Ctx>, RawQuery(raw): RawQuery) -> Response {
     if let Some(px) = font {
         extra["font_px"] = json!(px);
     }
-    render(&v, "viewer.html", viewer_ctx(&v, &q), extra)
+    shown_on_own_ports(render(&v, "viewer.html", viewer_ctx(&v, &q), extra))
+}
+
+/// A signage screen shows `/screen` in a frame, from a page on another of Relay's ports: tell the hardening layer to allow that.
+fn shown_on_own_ports(mut resp: Response) -> Response {
+    resp.headers_mut().insert("x-relay-framed-by", header::HeaderValue::from_static("own-ports"));
+    resp
 }
 
 /// `/screen?rundown=...`: the production team's board. The side view shows this same `/screen`'s captions in a frame.
@@ -191,7 +197,7 @@ fn rundown(v: &Viewer, q: &BTreeMap<String, String>, view: &str) -> Response {
         "rundown_type": if digits(kind) { kind } else { "" },
         "rundown_captions": if view == "side" { format!("/screen?{}", serde_urlencoded::to_string(&captions).unwrap_or_default()) } else { String::new() },
     });
-    render(v, "rundown.html", viewer_ctx(v, q), extra)
+    shown_on_own_ports(render(v, "rundown.html", viewer_ctx(v, q), extra))
 }
 
 async fn status_page(State(v): State<Ctx>, RawQuery(raw): RawQuery) -> Response {

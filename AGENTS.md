@@ -10,6 +10,8 @@
 - `desktop/src-tauri/` — Tauri desktop shell (its own Cargo workspace; runs `relay-server` inside the app).
 - `firmware/relay-display/` — ESP-IDF C++ firmware for Relay caption panels (`firmware/relay-display/README.md`).
 - `apps/mobile/` — Expo / React Native crew app for iOS and Android; read `apps/mobile/AGENTS.md` before working there.
+- `apps/signage-android/` — native Kotlin signage player for Android and Android TV (`apps/signage-android/README.md`).
+- `apps/signage-apple/` — native Swift signage player for iPhone, iPad and Apple TV (`apps/signage-apple/README.md`).
 - `site/` — static marketing site.
 - `docs/` — architecture docs (`docs/modules.md`, `docs/rust-server.md`) and user guide (`docs/guide/STYLE.md`).
 - `tests/` — Python live/contract tests (`tests/test_*.py`), runner (`tests/run_all.py`), security scan runner

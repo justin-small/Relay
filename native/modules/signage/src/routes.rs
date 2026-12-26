@@ -10,6 +10,7 @@
 //! POST /signage/_/now/<slug>           the player saying which item it is showing
 //! POST /signage/_/done/<slug>          the player saying it has played a "once" push to its end
 //! GET  /signage/_/media/<sha>.<ext>    an uploaded file, cached by the browser for good
+//! POST /signage/_/device               a device running the signage app, asking which screen it shows (`devices.rs`)
 //! ```
 //!
 //! Admin, on the panel port, each behind `signage.view` or `signage.manage`, with the audit entry Python's routes wrote.
@@ -412,7 +413,7 @@ async fn player_page(State(c): State<Ctx>, Path(slug): Path<String>) -> Response
     let v = tokio::fs::metadata(&path).await.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     let slug_json = Value::String(slug.clone()).to_string();
     let html = format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"robots\" content=\"noindex\">\n<title>{name}</title>\n<style>\n  html, body {{ margin:0; height:100%; background:#000; overflow:hidden; cursor:none; }}\n  #stage {{ position:fixed; inset:0; background:#000; }}\n</style>\n</head>\n<body>\n<div id=\"stage\"></div>\n<script src=\"/signage/_/player.js?v={v}\"></script>\n<script>\n(function () {{\n  var slug = {slug_json};\n  var player = new SignagePlayer(document.getElementById('stage'), {{\n    nowUrl: '/signage/_/now/' + slug,\n    doneUrl: '/signage/_/done/' + slug\n  }});\n  player.follow('/signage/_/state/' + slug, '/signage/_/events/' + slug);\n  // Browsers only go full screen after a click or key press; a kiosk browser already is.\n  function full() {{\n    var d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen;\n    if (f && !document.fullscreenElement) {{ try {{ f.call(d); }} catch (e) {{ /* not allowed */ }} }}\n  }}\n  document.addEventListener('click', full);\n  document.addEventListener('keydown', full);\n}})();\n</script>\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"robots\" content=\"noindex\">\n<title>{name}</title>\n<style>\n  html, body {{ margin:0; height:100%; background:#000; overflow:hidden; cursor:none; }}\n  #stage {{ position:fixed; top:0; right:0; bottom:0; left:0; background:#000; }}\n</style>\n</head>\n<body>\n<div id=\"stage\"></div>\n<script src=\"/signage/_/player.js?v={v}\"></script>\n<script>\n(function () {{\n  var slug = {slug_json};\n  var player = new SignagePlayer(document.getElementById('stage'), {{\n    nowUrl: '/signage/_/now/' + slug,\n    doneUrl: '/signage/_/done/' + slug\n  }});\n  player.follow('/signage/_/state/' + slug, '/signage/_/events/' + slug);\n  // Browsers only go full screen after a click or key press; a kiosk browser already is.\n  function full() {{\n    var d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen;\n    if (f && !document.fullscreenElement) {{ try {{ f.call(d); }} catch (e) {{ /* not allowed */ }} }}\n  }}\n  document.addEventListener('click', full);\n  document.addEventListener('keydown', full);\n}})();\n</script>\n</body>\n</html>\n",
         name = html_escape(screen["name"].as_str().unwrap_or(""))
     );
     let mut r = Response::new(Body::from(html));
@@ -423,6 +424,23 @@ async fn player_page(State(c): State<Ctx>, Path(slug): Path<String>) -> Response
     // A screen shows web pages: tell core's content policy this page frames other addresses.
     h.insert("x-relay-frames", HeaderValue::from_static("any"));
     r
+}
+
+/// The signage app's hello: its key and what it runs on, answered with its screen or the code to show.
+async fn public_device(State(c): State<Ctx>, req: Request) -> Response {
+    let s = match svc(&c) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let raw = match limited(req.into_body(), 2048).await {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let Ok(body @ Value::Object(_)) = serde_json::from_slice::<Value>(&raw) else { return detail(400, "Bad request") };
+    match s.store.device_hello(&body).await {
+        Ok(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
+        Err(e) => refuse(e),
+    }
 }
 
 // ================================================================== admin
@@ -508,7 +526,7 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
         let named: Vec<Value> = st.host_settings("schedules").and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().map(|x| json!({"ref": format!("{}{}", schedules::REF_PREFIX, x["id"].as_str().unwrap_or("")), "name": x["name"], "summary": schedules::summary(x)})).collect();
         let (used, free) = st.disk_use().await;
         Ok::<Value, Error>(json!({
-            "settings": st.settings(), "port": info, "screens": screens, "groups": groups, "playlists": lists, "media": lib,
+            "settings": st.settings(), "port": info, "screens": screens, "devices": st.devices().await?, "groups": groups, "playlists": lists, "media": lib,
             "storage": {"used": used, "free": free, "low": free >= 0 && (free as u64) < media::LOW_DISK},
             "limits": {"image": media::IMAGE_LIMIT, "video": media::VIDEO_LIMIT},
             "sources": st.source_kinds(),
@@ -1109,6 +1127,53 @@ async fn screen_delete(State(c): State<Ctx>, Path(sid): Path<String>, req: Reque
     }
 }
 
+// ------------------------------------------------------------------ devices running the signage app
+async fn device_write(c: Ctx, id: Option<String>, req: Request) -> Response {
+    let (s, parts, body) = manage!(c, req);
+    let did = match id.as_deref().map(int).transpose() {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let (saved, action, summary) = match did {
+        None => (s.store.device_add(&payload).await, "signage.device_add", "Added a signage device"),
+        Some(did) => (s.store.device_save(did, &payload).await, "signage.device_update", "Changed a signage device"),
+    };
+    match saved {
+        Ok(row) => {
+            note(&c, &parts, action, summary, row["name"].as_str().unwrap_or(""), Some(json!({"screen": row["screen_id"]}))).await;
+            Json(row).into_response()
+        }
+        Err(e) => refuse(e),
+    }
+}
+
+async fn device_add(State(c): State<Ctx>, req: Request) -> Response {
+    device_write(c, None, req).await
+}
+
+async fn device_update(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
+    device_write(c, Some(did), req).await
+}
+
+async fn device_delete(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
+    let (s, parts, _) = manage!(c, req);
+    let id = match int(&did) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    match s.store.device_forget(id).await {
+        Ok(name) => {
+            note(&c, &parts, "signage.device_delete", "Forgot a signage device", &name, None).await;
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => refuse(e),
+    }
+}
+
 pub(crate) fn router(host: Host, slot: Slot) -> Router {
     let c = Ctx { host: host.clone(), slot };
     let view = |r| gate(&host, "signage.view", r);
@@ -1122,6 +1187,7 @@ pub(crate) fn router(host: Host, slot: Slot) -> Router {
         .route("/signage/_/events/{slug}", get(public_events))
         .route("/signage/_/now/{slug}", post(public_now))
         .route("/signage/_/done/{slug}", post(public_done))
+        .route("/signage/_/device", post(public_device))
         .route("/signage/{slug}", get(player_page))
         // the operator's side
         .route("/api/admin/signage", view(get(admin_state)))
@@ -1145,6 +1211,8 @@ pub(crate) fn router(host: Host, slot: Slot) -> Router {
         .route("/api/admin/signage/groups/{gid}", manage(put(group_update).delete(group_delete)))
         .route("/api/admin/signage/screens", manage(post(screen_create)))
         .route("/api/admin/signage/screens/{sid}", manage(put(screen_update).delete(screen_delete)))
+        .route("/api/admin/signage/devices", manage(post(device_add)))
+        .route("/api/admin/signage/devices/{did}", manage(put(device_update).delete(device_delete)))
         .with_state(c)
 }
 

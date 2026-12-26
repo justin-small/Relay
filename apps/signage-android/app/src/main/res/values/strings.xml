@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Relay Signage</string>
+
+    <string name="find_title">Choose your Relay</string>
+    <string name="find_looking">Looking for Relay on this network…</string>
+    <string name="find_help">Relay has to be running on the same network, with Signage switched on.</string>
+    <string name="find_type">Type the address</string>
+    <string name="find_demo">Try the demo</string>
+
+    <string name="address_title">Relay\'s address</string>
+    <string name="address_help">The address of the computer running Relay, such as 192.168.1.20. Add a port only if the Signage page shows one other than 8090.</string>
+    <string name="address_hint">192.168.1.20</string>
+    <string name="address_bad">That is not an address. Try something like 192.168.1.20.</string>
+    <string name="connect">Connect</string>
+    <string name="back">Back</string>
+
+    <string name="connecting_title">Connecting</string>
+    <string name="connecting_to">Asking %1$s which screen to show.</string>
+    <string name="unreachable_title">Relay is out of reach</string>
+    <string name="unreachable_help">%1$s does not answer. This device keeps trying. Check that Relay is running and that both are on the same network.</string>
+    <string name="off_title">Signage does not answer</string>
+    <string name="off_help">Relay was found at %1$s, but not its signage for this app. Switch Signage on in Relay, or update Relay. This device keeps trying.</string>
+    <string name="name_help">Relay does not answer to the name %1$s. Choose another Relay and type the IP address of its computer instead.</string>
+    <string name="busy_help">%1$s cannot add devices right now. This device keeps trying.</string>
+
+    <string name="code_title">Add this screen in Relay</string>
+    <string name="code_help">On Relay\'s Signage page, under Screens, enter this code and choose what this device shows.</string>
+    <string name="unassigned_title">Ready for a screen</string>
+    <string name="unassigned_help">On Relay\'s Signage page, under Screens, choose what \"%1$s\" shows.</string>
+    <string name="other_relay">Connect to another Relay</string>
+
+    <string name="menu_hint_tv">Hold Back to open the menu</string>
+    <string name="menu_hint_touch">Hold the top left corner to open the menu</string>
+    <string name="menu_title">Relay Signage</string>
+    <string name="menu_about">Connected to %1$s. Version %2$s.</string>
+    <string name="menu_about_demo">Showing the demo. Version %1$s.</string>
+    <string name="menu_resume">Back to the screen</string>
+    <string name="menu_end_demo">End the demo</string>
+    <string name="menu_start_on">Opens when the device turns on: yes</string>
+    <string name="menu_start_off">Opens when the device turns on: no</string>
+    <string name="menu_pin_set">Set a PIN for this menu</string>
+    <string name="menu_pin_clear">Remove the PIN</string>
+    <string name="menu_close">Close the app</string>
+    <string name="start_allow">Allow \"Relay Signage\" to display over other apps, then come back.</string>
+    <string name="start_no_settings">This device has no setting for that. The setup guide shows how to allow it from a computer.</string>
+
+    <string name="pin_title">Enter the PIN</string>
+    <string name="pin_new_title">Choose a PIN</string>
+    <string name="pin_new_help">4 to 8 digits. It is asked for before this menu opens. If it is forgotten, clear the app\'s data and add the device again.</string>
+    <string name="pin_wrong">That is not the PIN.</string>
+    <string name="pin_wait">Too many tries. Wait half a minute.</string>
+    <string name="pin_short">Use 4 to 8 digits.</string>
+    <string name="ok">OK</string>
+</resources>

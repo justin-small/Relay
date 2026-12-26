@@ -1,6 +1,7 @@
 //! Announce this Relay on the LAN so caption panels find it (`app/announce.py`): the service `_relay-captions._tcp` on the
-//! viewer port actually in use, with TXT `v=<version>`, `name=<install name>`, `id=<install id>`, `path=/`. It says so at
-//! start-up, again when the address, port or name changes, and says goodbye when stopped.
+//! viewer port actually in use, with TXT `v=<version>`, `name=<install name>`, `id=<install id>`, `path=/` and, for
+//! each port a module serves pages on, `<module>.<listener>=<port>`. It says so at start-up, again when the address, a port or the
+//! name changes, and says goodbye when stopped.
 //!
 //! The address is the "discovery" class's port when it is routed (`netroute`), else the first LAN address. Failing to announce
 //! (port 5353 taken, no network) is logged, tried again after a growing pause and never stops Relay: an unannounced Relay
@@ -126,6 +127,8 @@ pub fn host_label(name: &str) -> String {
 pub struct Where {
     pub ip: String,
     pub port: u16,
+    /// The ports modules serve pages on, by listener key (`<module>.<listener>`): a TXT entry of that name for each.
+    pub listeners: Vec<(String, u16)>,
 }
 
 /// Which address to announce, from the discovery network's and those the viewer pages answer on: the first the two share.
@@ -206,7 +209,8 @@ impl Announcer {
             return;
         }
         let host = format!("{}.local.", host_label(&self.name));
-        let props = [("v", self.version.as_str()), ("name", self.name.as_str()), ("id", self.id.as_str()), ("path", "/")];
+        let mut props = vec![("v", self.version.clone()), ("name", self.name.clone()), ("id", self.id.clone()), ("path", "/".to_owned())];
+        props.extend(at.listeners.iter().map(|(key, port)| (key.as_str(), port.to_string())));
         let info = match ServiceInfo::new(SERVICE, &self.name, &host, at.ip.as_str(), at.port, &props[..]) {
             Ok(info) => info,
             Err(e) => {

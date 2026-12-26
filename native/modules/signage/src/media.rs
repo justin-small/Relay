@@ -86,7 +86,7 @@ pub fn parse_file_name(name: &str) -> Option<(&str, &str)> {
     (is_hex64(sha) && type_of(ext).is_some()).then_some((sha, ext))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

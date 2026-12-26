@@ -300,7 +300,9 @@ state to Bitfocus Companion. See the [user guide](docs/guide/src/53-alerts.md).
 
 ### Signage
 
-Plays your images and videos on any TV with a web browser, each screen at its own address.
+Plays your images and videos on any TV with a web browser, each screen at its own address. The
+Relay Signage app ([Android and Android TV](apps/signage-android/README.md),
+[iPad, iPhone and Apple TV](apps/signage-apple/README.md)) turns a device into a screen that keeps playing while Relay is off.
 
 ### Signage: web pages and YouTube
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Relay's own dark preset (app/static/tokens.css). -->
+<resources>
+    <color name="background">#09090B</color>
+    <color name="text">#FAFAFA</color>
+    <color name="muted">#A1A1AA</color>
+    <color name="card">#18181B</color>
+    <color name="border">#3F3F46</color>
+    <color name="primary">#4ADE80</color>
+    <color name="on_primary">#052E16</color>
+</resources>

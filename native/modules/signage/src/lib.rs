@@ -12,6 +12,7 @@
 mod commands;
 pub mod content;
 mod countdown;
+pub mod devices;
 mod item;
 pub mod live;
 pub mod media;

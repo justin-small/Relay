@@ -18,6 +18,7 @@ use relay_core::screens::{AlertsCap, LinksCap, ListenerPorts, PageOutputs, Scree
 use relay_core::timewin::Date;
 use relay_core::testkit::Store as Settings;
 use relay_core::{Authorizer, Host, Module, SettingsStore, Shutdown};
+use relay_module_signage::devices;
 use relay_module_signage::live::Live;
 use relay_module_signage::media::{self, Media};
 use relay_module_signage::store::{Error, Store};
@@ -201,6 +202,87 @@ async fn switching_the_module_off_ends_the_open_streams() {
     r.module.stop().await;
     for body in [panel, tv] {
         tokio::time::timeout(Duration::from_secs(5), body.collect()).await.expect("the stream ends").unwrap();
+    }
+}
+
+/// The signage app (#1143, #1144): a device shows a code until it is entered, then follows whichever screen it is given.
+#[tokio::test]
+async fn a_device_is_added_by_its_code_and_follows_the_screen_it_is_given() {
+    let r = rig().await;
+    let lobby = st(&r).screen_save(None, &json!({"name": "Lobby TV", "slug": "lobby-tv"})).await.unwrap()["id"].clone();
+    let cafe = st(&r).screen_save(None, &json!({"name": "Cafe", "slug": "cafe"})).await.unwrap()["id"].clone();
+    let hello = || async { send(&r, Method::POST, "/signage/_/device", Some(json!({"key": "ab".repeat(16), "name": "Lobby  Chromecast", "model": "Chromecast", "platform": "Android TV 12", "version": "1.0"}))).await };
+
+    let (s, first, _) = hello().await;
+    let code = first["code"].as_str().unwrap().to_owned();
+    assert_eq!((s, first["status"].as_str(), code.len()), (StatusCode::OK, Some("waiting"), 6));
+    assert_eq!(hello().await.1["code"], code.as_str(), "the code does not change while it is on the screen");
+
+    let add = |code: String, screen: Value| send(&r, Method::POST, "/api/admin/signage/devices", Some(json!({"code": code, "screen_id": screen})));
+    assert_eq!(add("222222".into(), lobby.clone()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(add(code.clone(), json!(99)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(add(code.clone(), Value::Null).await.0, StatusCode::BAD_REQUEST);
+    let typed = format!("{} {}", code[..3].to_lowercase(), &code[3..]);
+    let (s, device, _) = add(typed, lobby.clone()).await;
+    assert_eq!((s, device["name"].as_str(), device["screen_id"] == lobby, device["seen_s"].as_i64()), (StatusCode::OK, Some("Lobby Chromecast"), true, Some(0)));
+    assert!(device.get("key_hash").is_none(), "{device}");
+    assert_eq!(hello().await.1["path"], "/signage/lobby-tv");
+    assert_eq!(add(format!("{code}2"), lobby.clone()).await.0, StatusCode::NOT_FOUND, "one letter too many is not the code");
+    assert_eq!(devices::read_code(&format!("{code}2")), None);
+    for (model, platform, version) in [("Chromecast", "Android TV 12", "1.1"), ("Chromecast", "Android TV 14", "1.1"), ("Chromecast HD", "Android TV 14", "1.1")] {
+        let updated = json!({"key": "AB".repeat(16), "name": "Other", "model": model, "platform": platform, "version": version});
+        assert_eq!(send(&r, Method::POST, "/signage/_/device", Some(updated)).await.0, StatusCode::OK);
+        let d = st(&r).devices().await.unwrap().remove(0);
+        assert_eq!([&d["name"], &d["model"], &d["platform"], &d["app_version"]], ["Lobby Chromecast", model, platform, version]);
+    }
+    assert_eq!(add(code, lobby.clone()).await.0, StatusCode::NOT_FOUND, "a code works once");
+
+    let path = format!("/api/admin/signage/devices/{}", device["id"]);
+    let (s, moved, _) = send(&r, Method::PUT, &path, Some(json!({"screen_id": cafe}))).await;
+    assert_eq!((s, moved["name"].as_str()), (StatusCode::OK, Some("Lobby Chromecast")));
+    assert_eq!(hello().await.1["path"], "/signage/cafe");
+    assert_eq!(send(&r, Method::PUT, &path, Some(json!({"name": " "}))).await.0, StatusCode::BAD_REQUEST);
+
+    // Its screen is deleted: still added, with nothing to show until it is given another.
+    st(&r).screen_delete(cafe.as_i64().unwrap()).await.unwrap();
+    let said = hello().await.1;
+    assert_eq!((said["status"].as_str(), said["path"].is_null()), (Some("paired"), true));
+    let (_, page, _) = send(&r, Method::GET, "/api/admin/signage", None).await;
+    assert_eq!((page["devices"][0]["platform"].as_str(), page["devices"][0]["screen_id"].is_null()), (Some("Android TV 12"), true));
+
+    assert_eq!(send(&r, Method::DELETE, &path, None).await.0, StatusCode::OK);
+    assert_eq!(send(&r, Method::DELETE, &path, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(hello().await.1["status"], "waiting");
+    assert_eq!(*r.audit.0.lock().unwrap(), ["signage.device_add", "signage.device_update", "signage.device_delete"]);
+}
+
+#[tokio::test]
+async fn a_hello_that_is_not_a_devices_is_refused_and_only_so_many_may_wait() {
+    let r = rig().await;
+    let hello = |key: String| send(&r, Method::POST, "/signage/_/device", Some(json!({"key": key})));
+    for key in ["", "short", &"g".repeat(32), &"a".repeat(65)] {
+        assert_eq!(hello(key.to_owned()).await.0, StatusCode::BAD_REQUEST, "{key}");
+    }
+    assert_eq!(send(&r, Method::POST, "/signage/_/device", Some(json!([]))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&r, Method::POST, "/signage/_/device", Some(json!({"name": "x".repeat(3000)}))).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    for i in 0..devices::WAITING_MAX {
+        assert_eq!(hello(format!("{i:032x}")).await.0, StatusCode::OK);
+    }
+    assert_eq!(hello("f".repeat(32)).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(hello(format!("{:032x}", 0)).await.0, StatusCode::OK, "one already waiting keeps its code");
+}
+
+quickcheck::quickcheck! {
+    /// Whatever is typed, a code read from it is six characters a device could be showing.
+    fn a_typed_code_is_read_or_refused(typed: String) -> bool {
+        devices::read_code(&typed).is_none_or(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) && !c.contains(['I', 'O', '0', '1']))
+    }
+
+    fn a_code_is_read_in_any_case_and_spacing(picks: Vec<u8>, dash: bool) -> bool {
+        let chars = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let code: String = (0..6).map(|i| char::from(chars[usize::from(picks.get(i).copied().unwrap_or(0)) % 32])).collect();
+        let typed = format!(" {}{}{}", code[..3].to_lowercase(), if dash { "-" } else { " " }, &code[3..]);
+        devices::read_code(&typed) == Some(code)
     }
 }
 
@@ -550,6 +632,8 @@ async fn takeovers_banner_and_the_player_routes() {
     assert!(state["server_time"].as_i64().unwrap() > 1_700_000_000_000);
     let (status, js, h) = send_raw(&r, Method::GET, "/signage/_/player.js", None, "").await;
     assert_eq!((status, h["content-type"].to_str().unwrap(), js.starts_with(b"/*") || !js.is_empty()), (StatusCode::OK, "text/javascript", true));
+    // a TV's browser can be years old: CSS `inset` (Chrome 87) left the whole screen black on Android 8
+    assert!(!page.contains("inset:") && !String::from_utf8(js).unwrap().contains("inset:"));
 
     // the player reports what it shows, and that it finished a push
     assert_eq!(send(&r, Method::POST, "/signage/_/now/alone", Some(json!({"item": 4, "label": "Slide"}))).await.1, json!({"ok": true}));

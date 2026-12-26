@@ -34,6 +34,7 @@ INT_ROUTES = [
     ("DELETE", "/api/admin/signage/playlists/x", None), ("PUT", "/api/admin/signage/playlists/x/items", {"items": []}),
     ("PUT", "/api/admin/signage/groups/x", {"name": "y"}), ("DELETE", "/api/admin/signage/groups/x", None),
     ("PUT", "/api/admin/signage/screens/x", {"name": "y"}), ("DELETE", "/api/admin/signage/screens/x", None),
+    ("PUT", "/api/admin/signage/devices/x", {"name": "y"}), ("DELETE", "/api/admin/signage/devices/x", None),
     ("PUT", "/api/admin/signage/override", {"playlist_id": "x", "until": "cleared", "target": "screen"}),
 ]
 
@@ -71,6 +72,22 @@ with Live(config={"modules": {"signage": {"enabled": True}}}) as relay:
         check("it is the screen's whole state", "takeover" in state.json(), state.text[:200])
         eq("the page answers", public.get("/signage/lobby").status_code, 200)
         eq("an unknown screen's state is a 404", public.get("/signage/_/state/nope").status_code, 404)
+        shows = public.get("/signage/lobby").headers.get("content-security-policy", "")
+        check("the page may show other sites, and check that it reaches them",
+              "frame-src 'self' http: https:;" in shows and "connect-src 'self' http: https:;" in shows, shows)
+        for view in ("/screen?stream=translation", "/screen?rundown=full"):
+            live = relay.viewer().get(view).headers
+            check(f"{view} may be framed by a page on another of Relay's ports", "x-frame-options" not in live and
+                  live.get("content-security-policy", "").endswith("frame-ancestors 'self' 127.0.0.1:*"), dict(live))
+
+    with section("a device running the signage app"):
+        hello = {"key": "5a" * 16, "name": "Lobby TV"}
+        code = public.post("/signage/_/device", json=hello).json()["code"]
+        eq("someone who may not manage signage cannot add it",
+           relay.user("viewer").post("/api/admin/signage/devices", json={"code": code, "screen_id": screen["id"]}).status_code, 403)
+        eq("the Owner adds it by its code",
+           admin.post("/api/admin/signage/devices", json={"code": code, "screen_id": screen["id"]}).status_code, 200)
+        eq("it is told its screen", public.post("/signage/_/device", json=hello).json().get("path"), "/signage/lobby")
 
     with section("a screen's event stream"):
         eq("an unknown screen has no stream", public.get("/signage/_/events/nope").status_code, 404)
