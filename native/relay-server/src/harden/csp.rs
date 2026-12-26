@@ -58,9 +58,26 @@ pub fn policy(scripts: &[&str]) -> String {
     )
 }
 
+/// A policy source for every port of the name in a request's `Host`: Relay's own pages on its other ports. `None` for a name a policy
+/// cannot hold: an IPv6 address, or anything that is not a plain name.
+pub fn any_port_of(host: &str) -> Option<String> {
+    let name = super::hosts::host_of(host);
+    let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    plain.then(|| format!("{name}:*"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plain_name_becomes_a_source_with_any_port() {
+        assert_eq!(any_port_of("10.0.0.5:8080").as_deref(), Some("10.0.0.5:*"));
+        assert_eq!(any_port_of("Relay.local").as_deref(), Some("relay.local:*"));
+        for bad in ["", ":80", "[fe80::1]:80", "*", "a b", "a;script-src *", "a,b", "'self'", "a/b"] {
+            assert_eq!(any_port_of(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn only_scripts_the_browser_would_run_are_hashed() {

@@ -80,7 +80,7 @@ fn an_announcer_that_could_not_start_tries_again() {
         }
     });
     let mut announcer = Announcer::starting_with("Test", "0", "id", start, Duration::ZERO);
-    let at = Where { ip: "127.0.0.1".to_owned(), port: 8080 };
+    let at = Where { ip: "127.0.0.1".to_owned(), port: 8080, listeners: vec![("signage.screens".to_owned(), 8090)] };
     announcer.update(Some(at.clone()));
     assert!(announcer.current().is_none() && announcer.problem().is_some());
     announcer.update(Some(at.clone()));

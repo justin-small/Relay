@@ -31,6 +31,8 @@ fn routes(release: Arc<Notify>) -> Router {
     Router::new()
         .route("/hello", get(|| async { "hello" }))
         .route("/page", get(|| async { Html(PAGE) }))
+        .route("/framed", get(|| async { ([("x-relay-framed-by", "own-ports")], Html(PAGE)) }))
+        .route("/shows-sites", get(|| async { ([("x-relay-frames", "any")], Html(PAGE)) }))
         .route("/echo", post(echo))
         .route("/up/file", post(echo))
         .route("/admin/login", post(|| async { "no" }))
@@ -475,6 +477,31 @@ async fn a_page_gets_a_policy_that_names_its_own_inline_script_and_no_other() {
     assert!(policy.contains("frame-ancestors 'self'") && policy.contains("object-src 'none'"), "{policy}");
     assert!(page.body.contains("window.a = 1;"), "the page itself is unchanged");
     assert!(send(r.addr, "GET", "/hello", &[], &[]).await.header("content-security-policy").is_none(), "plain text has none");
+}
+
+#[tokio::test]
+async fn a_page_for_relays_other_ports_may_be_framed_from_them_and_from_nowhere_else() {
+    for (csp, count) in [(true, 1), (false, 0)] {
+        let r = start(Limits { csp, ..limits() }).await;
+        let page = send(r.addr, "GET", "/framed", &[], &[]).await;
+        let policy = page.header("content-security-policy").expect("framing is always limited");
+        assert!(policy.ends_with("frame-ancestors 'self' 127.0.0.1:*"), "{policy}");
+        assert_eq!(policy.matches("script-src").count(), count, "{policy}");
+        assert_eq!((page.header("x-frame-options"), page.header("x-relay-framed-by")), (None, None), "{}", page.head);
+    }
+    let panel = start_with(limits(), Kind::Panel).await;
+    let page = send(panel.addr, "GET", "/framed", &[], &[]).await;
+    assert_eq!(page.header("x-frame-options").as_deref(), Some("SAMEORIGIN"), "the panel stays closed");
+    assert!(page.header("content-security-policy").expect("a policy").ends_with("frame-ancestors 'self'"));
+}
+
+#[tokio::test]
+async fn a_page_that_shows_other_sites_may_also_check_that_it_reaches_them() {
+    let r = start(limits()).await;
+    let page = send(r.addr, "GET", "/shows-sites", &[], &[]).await;
+    let policy = page.header("content-security-policy").expect("a policy");
+    assert!(policy.contains("frame-src 'self' http: https:;") && policy.contains("connect-src 'self' http: https:;"), "{policy}");
+    assert!(policy.contains("frame-ancestors 'self'") && page.header("x-relay-frames").is_none(), "{policy}");
 }
 
 #[tokio::test]

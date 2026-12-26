@@ -13,6 +13,11 @@ const TABLE: &[Route] = &[
     // A screen on the wall says what it is showing: it has no account.
     route("POST", "/signage/_/now/{slug}", ""),
     route("POST", "/signage/_/done/{slug}", ""),
+    // A device running the signage app asks which screen it shows, with its own key.
+    route("POST", "/signage/_/device", ""),
+    route("POST", "/api/admin/signage/devices", MANAGE),
+    route("PUT", "/api/admin/signage/devices/{did}", MANAGE),
+    route("DELETE", "/api/admin/signage/devices/{did}", MANAGE),
     route("PUT", "/api/admin/signage/settings", MANAGE),
     route("POST", "/api/admin/signage/slots", MANAGE),
     route("PUT", "/api/admin/signage/slots/{sid}", MANAGE),

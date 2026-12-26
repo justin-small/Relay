@@ -1,0 +1,43 @@
+name: Signage apps
+
+# The native signage player, `apps/signage-android/`: its build, unit tests and lint. The demo plays with the signage
+# module's own player script, copied in at build time, so a change to that script builds the app too.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/signage-android/**
+      - app/modules/signage/static/player.js
+      - .github/workflows/signage-apps.yml
+  pull_request:
+    paths:
+      - apps/signage-android/**
+      - app/modules/signage/static/player.js
+      - .github/workflows/signage-apps.yml
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android and Android TV
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "9.9.4"
+
+      - name: Build, unit tests and lint
+        working-directory: apps/signage-android
+        run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug

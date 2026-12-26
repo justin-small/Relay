@@ -25,6 +25,7 @@
   var RETRY_MAX_MS = 60000;
   var ENDED_MAX = 50;
   var QUIET_MS = 45000;         // Relay says something on a screen's stream at least every 15 seconds
+  var FILL = 'position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;border:0;background:#000';
 
   function SignagePlayer(root, opts) {
     this.root = root;
@@ -52,7 +53,7 @@
     this.endedIds = [];         // takeovers this player finished, so a state still naming one is ignored
     this.failed = null;         // the pushed file that would not load, waiting to be tried again: {t, wait, timer}
     this.over = document.createElement('div');
-    this.over.style.cssText = 'position:absolute;inset:0;z-index:10;background:#000;display:none;overflow:hidden';
+    this.over.style.cssText = 'position:absolute;top:0;right:0;bottom:0;left:0;z-index:10;background:#000;display:none;overflow:hidden';
     this.stage.appendChild(this.over);
     this.bar = document.createElement('div');
     this.bar.setAttribute('role', 'alert');
@@ -85,7 +86,7 @@
   SignagePlayer.prototype._layer = function () {
     var d = document.createElement('div');
     d.className = 'sg-layer';
-    d.style.cssText = 'position:absolute;inset:0;opacity:0;background:#000;overflow:hidden';
+    d.style.cssText = 'position:absolute;top:0;right:0;bottom:0;left:0;opacity:0;background:#000;overflow:hidden';
     this.stage.appendChild(d);
     return d;
   };
@@ -181,7 +182,7 @@
   SignagePlayer.prototype._countdown = function (item) {
     var self = this;
     var box = document.createElement('div');
-    box.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;' +
+    box.style.cssText = 'position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;align-items:center;' +
       'justify-content:center;text-align:center;overflow:hidden';
     var head = document.createElement('div'), clock = document.createElement('div');
     clock.style.cssText = 'font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1';
@@ -223,7 +224,7 @@
 
   SignagePlayer.prototype._element = function (item, done, host) {
     var self = this, src = this.url(item.url), fit = item.fit === 'fill' ? 'cover' : 'contain';
-    var css = 'position:absolute;inset:0;width:100%;height:100%;object-fit:' + fit + ';border:0;background:#000';
+    var css = FILL + ';object-fit:' + fit;
     if (item.type === 'image') {
       var cached = this.images[src];
       var img = document.createElement('img');
@@ -257,7 +258,8 @@
         f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
         f.setAttribute('allow', 'autoplay; encrypted-media; fullscreen');
         f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-        f.onload = function () { done(f); };
+        // A site that sets no background expects a browser's white; on the player's black its text would not show.
+        f.onload = function () { if (!item.port) f.style.background = '#fff'; done(f); };
         // `port`: a page Relay serves on another of its own ports, on the host this screen was opened from.
         f.src = item.port ? location.protocol + '//' + location.hostname + ':' + item.port + item.url : self.url(self.sound && item.url_sound ? item.url_sound : item.url);
         if (host) host.appendChild(f);   // a frame only loads once it is in the page; the hidden layer lets it
@@ -462,7 +464,7 @@
     }
     if (t.kind === 'live') {
       var f = document.createElement('iframe');
-      f.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;background:#000';
+      f.style.cssText = FILL;
       f.setAttribute('sandbox', 'allow-scripts allow-same-origin');
       f.src = location.protocol + '//' + location.hostname + ':' + t.port + t.path;
       tk.el = f;

@@ -535,6 +535,12 @@ made by the browser and only stored. `Host::note` writes the audit entry Python'
 - There is no slide source to port: `signage.source.propresenter_slide` is only the example in `sources.py`. ProPresenter's announcement
   slides reach signage as media and a playlist ([ProPresenter](#propresenter-667)).
 
+**Devices running the signage app (#1143, #1144, `devices.rs`).** `apps/signage-android` and `apps/signage-apple` find the screens' port in Relay's network
+announcement (`net/announce.rs`: one TXT entry per module listener, `signage.screens=<port>`) and post their own random key to
+`/signage/_/device`. An unknown key is answered with a code, kept in memory while the device keeps asking; an admin enters it on the
+Screens tab with a screen, which stores the key's SHA-256 in `signage_devices`. From then on the answer is the screen's address, so
+another screen is chosen in Relay. The key protects only that choice: screens are public by address.
+
 A backup copy of a deleted file is removed once every kept `relay-*.db` snapshot is newer than the deletion.
 
 ### Signage: web pages and YouTube (#660)
@@ -1074,7 +1080,7 @@ module: nothing in it talks to another product. The Python server keeps what it 
 | Rate limits | One table for every listener, a sliding window per class and address: `login` (sign-in forms), `token` (only requests the server answered 401 with a bearer token count), `pairing`, and a `default` for every other route. 429 with `Retry-After` | `harden/rate.rs` |
 | Lock-outs | `relay-auth`'s `Lockout` is kept in `lockouts.json` beside config.json (owner-only), so a restart does not forgive a guesser, and counts per account (20 failures from any addresses) as well as per address (5) | `relay-auth/src/lockout.rs` |
 | Headers | `nosniff`, `Referrer-Policy: same-origin` (`no-referrer` makes a browser post forms with `Origin: null`, which the Origin check refuses), `X-Frame-Options: SAMEORIGIN` and the Permissions-Policy on every port, a refusal included (no HSTS: with a certificate Relay made itself it would remove the browser's way past the warning) | `layer.rs` |
-| CSP | On every HTML page: `default-src 'self'`, `object-src 'none'`, `frame-ancestors 'self'`, and `script-src 'self'` plus the SHA-256 of each inline `<script>` the page carries (JSON data blocks excluded). An injected script has no hash and does not run. Styles allow `'unsafe-inline'`, because the templates still use `style=` attributes | `harden/csp.rs` |
+| CSP | On every HTML page: `default-src 'self'`, `object-src 'none'`, `frame-ancestors 'self'` (`/screen` on the viewer port adds every port of the name it was opened at, since signage screens frame it from theirs; a signage screen may also frame and connect to other sites), and `script-src 'self'` plus the SHA-256 of each inline `<script>` the page carries (JSON data blocks excluded). An injected script has no hash and does not run. Styles allow `'unsafe-inline'`, because the templates still use `style=` attributes | `harden/csp.rs` |
 | Log | Every refusal (kind, address, path without its query, time) is counted and kept (the last 500). `Accounts` writes its lock-out refusals to the same log | `harden/reject.rs` |
 | Security page | System > Security (`GET /api/admin/security`, `settings.view`, no new permission): which protections are on, the limits in force, who is locked out, the counts and the recent refusals. Read-only | `harden/routes.rs`, `app/static/security.js` |
 

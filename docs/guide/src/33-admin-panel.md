@@ -518,6 +518,25 @@ A browser appears by itself the first time it opens a board, a signage address o
 
 If two pages knew the same TV by different names, give one of them the other's name: they become one screen. **Flash** shows a test message on a screen, and **Flash all** on a place does it for every screen there. An alert button can also target a whole place, and the old addresses (`/signage/<name>`, board links, `/screen?alert=`) keep working.
 
+### To turn a TV, tablet or phone into a screen
+
+The Relay Signage app plays a signage screen full size and keeps playing your images and videos while Relay is off. It
+needs Android 8 or newer, or iOS or tvOS 17 or newer. Apple TV shows images, videos, countdowns and alerts, but no web
+pages, YouTube, live captions or boards.
+
+1. Switch on **Signage** in Relay and add a screen on its **Screens** tab.
+2. Open the app on the device and choose your Relay from the list. If the list stays empty, choose **Type the address**
+   and enter the address of the Relay computer. You should see a six-character code.
+3. In Relay, open **Signage**, then **Screens**. Under **Devices with the Relay Signage app** type the code, choose what
+   the device **Shows** and press **Add device**. The device starts playing within a few seconds.
+
+To move the device to another screen, choose it in the same list. To rename it, type over its name. **Forget** removes the
+device, and it shows a code again.
+
+On the device, hold **Back** on the remote, or hold the top left corner of a touch screen, to open the app's menu. On
+Apple TV press Back once. There you can set a PIN for the menu or connect to another Relay. On Android you can also make the
+app open when the device turns on.
+
 ## Boards {#boards}
 
 A board is a screen you build yourself from widgets: live captions in any language, a clock, a countdown, a line of

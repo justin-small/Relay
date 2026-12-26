@@ -203,10 +203,21 @@ pub async fn guard(State(state): State<GuardState>, req: Request, next: Next) ->
     set_if_absent(&mut resp, "x-content-type-options", "nosniff");
     // Not "no-referrer": with it a browser sends `Origin: null` on a form post, and the Origin check refuses the sign-in forms.
     set_if_absent(&mut resp, "referrer-policy", "same-origin");
-    set_if_absent(&mut resp, "x-frame-options", "SAMEORIGIN");
+    // A page made to be shown inside another of Relay's ports says so with this header, which stays inside the server.
+    let asks = resp.headers_mut().remove("x-relay-framed-by").is_some_and(|v| v == "own-ports");
+    // The panel's gate has already said SAMEORIGIN, and that stands.
+    let own_ports = if asks && !resp.headers().contains_key("x-frame-options") { host.as_deref().and_then(csp::any_port_of) } else { None };
+    if own_ports.is_none() {
+        // This header cannot name other ports, so a page that allows them leaves it to the policy.
+        set_if_absent(&mut resp, "x-frame-options", "SAMEORIGIN");
+    }
     set_if_absent(&mut resp, "permissions-policy", crate::gate::permissions_policy_for(&path));
     if limits.csp && is_read && !resp.headers().contains_key("content-security-policy") {
-        resp = with_policy(resp).await;
+        resp = with_policy(resp, own_ports.as_deref()).await;
+    }
+    if let Some(ports) = &own_ports {
+        // With the policy switched off (or a page it leaves out), who may frame this is still limited.
+        set_if_absent(&mut resp, "content-security-policy", &format!("frame-ancestors 'self' {ports}"));
     }
     resp
 }
@@ -225,7 +236,7 @@ async fn readable_404(resp: Response) -> Response {
 }
 
 /// Put the Content-Security-Policy on an HTML page. The page is read whole to find its inline scripts; anything else goes out as it is.
-async fn with_policy(resp: Response) -> Response {
+async fn with_policy(resp: Response, own_ports: Option<&str>) -> Response {
     let is_html = resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.to_ascii_lowercase().starts_with("text/html"));
     if !is_html {
         return resp;
@@ -243,7 +254,13 @@ async fn with_policy(resp: Response) -> Response {
     let frames_any = parts.headers.remove("x-relay-frames").is_some_and(|v| v == "any");
     let mut policy = csp::policy(&csp::inline_scripts(&html));
     if frames_any {
-        policy = policy.replacen("frame-src 'self';", "frame-src 'self' http: https:;", 1);
+        // Before it shows a site the screen checks that it can reach it, so it may ask where it may frame.
+        policy = policy
+            .replacen("frame-src 'self';", "frame-src 'self' http: https:;", 1)
+            .replacen("connect-src 'self';", "connect-src 'self' http: https:;", 1);
+    }
+    if let Some(ports) = own_ports {
+        policy = policy.replacen("frame-ancestors 'self'", &format!("frame-ancestors 'self' {ports}"), 1);
     }
     if let Ok(v) = HeaderValue::from_str(&policy) {
         parts.headers.insert(HeaderName::from_static("content-security-policy"), v);

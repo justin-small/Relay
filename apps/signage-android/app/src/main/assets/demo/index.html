@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay Signage demo</title>
+<style>
+  html, body { margin:0; height:100%; background:#000; overflow:hidden; }
+  #stage { position:fixed; top:0; right:0; bottom:0; left:0; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="player.js"></script>
+<script>
+(function () {
+  function slide(id, name) {
+    return { id: id, type: 'image', url: name + '.svg', label: name, duration_s: 8, transition: 'fade', fit: 'fit' };
+  }
+  new SignagePlayer(document.getElementById('stage'), {}).load({
+    screen: { slug: 'demo', name: 'Demo', sound: false, rotation: 0 },
+    items: [
+      slide(1, 'welcome'),
+      slide(2, 'events'),
+      { id: 3, type: 'countdown', heading: 'Service starts in', target_ms: Date.now() + 15 * 60000,
+        zero_text: 'Welcome', duration_s: 8, transition: 'fade' }
+    ],
+    today: '', utc_offset_min: -new Date().getTimezoneOffset(), server_time: Date.now()
+  });
+})();
+</script>
+</body>
+</html>

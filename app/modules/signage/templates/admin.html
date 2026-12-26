@@ -47,6 +47,22 @@
         </form>
       </section>
       <section>
+        <h3>Devices with the Relay Signage app</h3>
+        <div class="tablescroll">
+          <table>
+            <thead><tr><th>Device</th><th>Shows</th><th>State</th><th></th></tr></thead>
+            <tbody id="sgDevices"></tbody>
+          </table>
+        </div>
+        <p class="note" id="sgNoDevices" hidden>No devices yet. The app turns a TV, tablet or phone into a screen.
+          Open it there and it shows a code.</p>
+        <form class="row sg-manage" id="sgDeviceForm" style="align-items:flex-end">
+          <div class="field"><label for="sgDeviceCode">Code on the device</label><input id="sgDeviceCode" class="mono" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7Q PXM"></div>
+          <div class="field"><label for="sgDeviceScreen">Shows</label><select id="sgDeviceScreen"></select></div>
+          <div class="ctl"><button type="submit">Add device</button></div>
+        </form>
+      </section>
+      <section>
         <h3>Screen groups</h3>
         <div class="tablescroll">
           <table>

@@ -892,7 +892,9 @@ impl App {
             if let Some(cfg) = cfg {
                 a.rename(&announce::name_in(&json!({announce::NAME_KEY: cfg.get(announce::NAME_KEY)}), &self.install_name));
             }
-            a.update(at.map(|ip| announce::Where { ip, port }));
+            let modules: BTreeSet<String> = self.registry.listeners().iter().map(|l| format!("{}.{}", l.module, l.listener.name)).collect();
+            let listeners = self.server.groups().into_iter().filter(|g| modules.contains(&g.spec.key)).map(|g| (g.spec.key, g.port)).collect();
+            a.update(at.map(|ip| announce::Where { ip, port, listeners }));
         }
     }
 

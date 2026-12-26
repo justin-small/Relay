@@ -78,6 +78,7 @@
       : 'Restart Relay to open port ' + port.configured + ' for the screens. Until then they cannot be reached.';
     $('sgSum').textContent = data.screens.length ? data.screens.length + (data.screens.length === 1 ? ' screen' : ' screens') : '';
     renderScreens();
+    renderDevices();
     renderGroups();
     renderPlaylists();
     renderSchedule();
@@ -172,6 +173,76 @@
       if (editing) await send('PUT', '/api/admin/signage/screens/' + editing, payload);
       else await post('/api/admin/signage/screens', payload);
       editing = null; $('sgScreenForm').hidden = true;
+      await refresh();
+    });
+  };
+
+  /* ---------------------------------------------------------------- devices running the signage app (#1143, #1144) */
+  const DEVICE_ONLINE_S = 45;     // the app says hello every 10 seconds
+  function screenSelect(sel, value) {
+    sel.textContent = '';
+    if (!value) option(sel, '', 'Choose a screen', true);
+    for (const s of data.screens) option(sel, s.id, s.name, s.id === value);
+  }
+  function renderDevices() {
+    const body = $('sgDevices');
+    // A choice being made is left alone; the next look draws the list again.
+    if (body.contains(document.activeElement) && /^(SELECT|INPUT)$/.test(document.activeElement.tagName)) return;
+    body.textContent = '';
+    $('sgNoDevices').hidden = data.devices.length > 0;
+    const manage = can('signage.manage');
+    for (const d of data.devices) {
+      const path = '/api/admin/signage/devices/' + d.id;
+      const tr = el('tr');
+      const name = el('td');
+      if (manage) {
+        const box = el('input');
+        box.value = d.name;
+        box.maxLength = 80;
+        box.setAttribute('aria-label', 'Name of ' + d.name);
+        box.onkeydown = function (ev) { if (ev.key === 'Enter') box.blur(); };
+        box.onchange = function () {
+          const v = box.value.trim();
+          if (!v) { box.value = d.name; return; }
+          call(async function () { await send('PUT', path, { name: v }); d.name = v; await refresh(); });
+        };
+        name.appendChild(box);
+      } else {
+        name.appendChild(el('div', '', d.name));
+      }
+      name.appendChild(el('div', 'muted', [d.model, d.platform, d.app_version && 'app ' + d.app_version].filter(Boolean).join(' · ')));
+      tr.appendChild(name);
+      const shows = el('td'), sel = el('select');
+      sel.setAttribute('aria-label', 'Screen shown on ' + d.name);
+      screenSelect(sel, d.screen_id);
+      sel.disabled = !manage;
+      sel.onchange = function () {
+        const id = Number(sel.value);
+        sel.blur();
+        if (id) call(async function () { await send('PUT', path, { screen_id: id }); await refresh(); });
+      };
+      shows.appendChild(sel);
+      tr.appendChild(shows);
+      const online = d.seen_s !== null && d.seen_s <= DEVICE_ONLINE_S;
+      tr.appendChild(el('td', online ? '' : 'muted', online ? 'Online' : d.seen_s === null ? 'Not seen since Relay started' : 'Last seen ' + R.agoText(d.seen_s)));
+      const act = el('td');
+      if (manage) {
+        act.appendChild(button('Forget', 'danger', async function () {
+          if (!(await relayUI.confirm('Forget the device "' + d.name + '"? It stops showing its screen and shows a code again.'))) return;
+          call(async function () { await send('DELETE', path); await refresh(); });
+        }));
+      }
+      tr.appendChild(act);
+      body.appendChild(tr);
+    }
+    const pick = $('sgDeviceScreen');
+    if (document.activeElement !== pick) screenSelect(pick, Number(pick.value) || (data.screens.length === 1 ? data.screens[0].id : null));
+  }
+  $('sgDeviceForm').onsubmit = function (ev) {
+    ev.preventDefault();
+    call(async function () {
+      await post('/api/admin/signage/devices', { code: $('sgDeviceCode').value, screen_id: Number($('sgDeviceScreen').value) || null });
+      $('sgDeviceCode').value = '';
       await refresh();
     });
   };

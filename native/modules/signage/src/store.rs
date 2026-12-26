@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Column, Row, SqlitePool};
 
+use crate::devices::Devices;
 use crate::item::{self, Item};
 use crate::live::Live;
 use crate::media::{self, Media};
@@ -25,12 +26,13 @@ pub const NAME_MAX: usize = 80;
 pub const ITEMS_MAX: usize = 500;
 pub const SCREEN_KEY: &str = "signage:";
 
-const MIGRATIONS: [(&str, &str); 5] = [
+const MIGRATIONS: [(&str, &str); 6] = [
     ("0001_signage", include_str!("../../../../app/modules/signage/migrations/0001_signage.sql")),
     ("0002_schedule", include_str!("../../../../app/modules/signage/migrations/0002_schedule.sql")),
     ("0003_takeover", include_str!("../../../../app/modules/signage/migrations/0003_takeover.sql")),
     ("0004_slot_schedule_ref", include_str!("../../../../app/modules/signage/migrations/0004_slot_schedule_ref.sql")),
     ("0005_rotation_windows_countdown", include_str!("../../../../app/modules/signage/migrations/0005_rotation_windows_countdown.sql")),
+    ("0006_devices", include_str!("../../../../app/modules/signage/migrations/0006_devices.sql")),
 ];
 
 /// What a request signage refuses (the text is a fixed sentence for the admin page), or a database that is down.
@@ -169,6 +171,8 @@ pub struct Store {
     pub(crate) host: Host,
     /// Held while the library gains or loses a row and its file.
     pub(crate) library: tokio::sync::Mutex<()>,
+    /// The signage app's devices: codes being shown, and who was heard from.
+    pub(crate) devices: Devices,
 }
 
 impl Store {
@@ -187,7 +191,7 @@ impl Store {
             sqlx::query("insert into schema_migrations (namespace, version) values ('signage', ?)").bind(version).execute(&mut *tx).await?;
         }
         tx.commit().await?;
-        Ok(Self { media, pool, screens, live, host, library: tokio::sync::Mutex::default() })
+        Ok(Self { media, pool, screens, live, host, library: tokio::sync::Mutex::default(), devices: Devices::default() })
     }
 
     // ------------------------------------------------------------------ what the routes ask of the parts
