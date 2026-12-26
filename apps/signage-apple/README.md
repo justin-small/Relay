@@ -3,9 +3,11 @@
 Turns an iPad, iPhone (iOS 17 or newer) or Apple TV (tvOS 17 or newer) into a Relay signage screen. One app covers all of
 them. It does what the [Android app](../signage-android/README.md) does: it is added by a code on Relay's Signage page,
 keeps the screen awake, keeps playing uploaded images and videos while Relay is off, recovers by itself, and has a menu
-with an optional PIN and a demo. It shows no crew or operator pages.
+with an optional PIN and a demo. It can also be a [live display](../signage-android/README.md#live-display). It shows no
+crew or operator pages.
 
-To open the menu, hold the top left corner of an iPad or iPhone, or press Back on the Apple TV remote.
+To open the menu, hold the top left corner of an iPad or iPhone, or press Back on the Apple TV remote. On a live display,
+tap the screen and choose **Feeds** (on Apple TV press Back), then **Menu**.
 
 ## What Apple TV cannot show
 
@@ -13,6 +15,9 @@ Apple gives apps on Apple TV no way to show web content. There the app draws the
 countdowns, pushed files and alert banners. Web pages, YouTube, live captions, the service rundown and boards are skipped,
 and a screen with nothing else says so. tvOS may also delete the saved files when it runs short of space; the app fetches
 them again when Relay is there.
+
+A live display on Apple TV draws everything itself, captions and the service included. It cannot talk: tvOS gives apps no
+microphone.
 
 ## The Xcode project
 
@@ -55,4 +60,8 @@ It finds Relay and is given a screen in the same way as the [Android app](../sig
 - **Apple TV** has its own player (`TvPlayer.swift`), which follows the same state and events as `player.js`. A change to
   what a playlist can hold has to be made in both.
 
-Decisions with no Apple interface in them are in `Logic.swift` and `Reel.swift`, tested by `LogicTests.swift`.
+A live display is in `Live.swift`, `LiveView.swift`, `Feeds.swift`, `Wire.swift` and `PagingLink.swift`, file for file as in
+the Android app.
+
+Decisions with no Apple interface in them are in `Logic.swift`, `Reel.swift`, `Feeds.swift` and `Wire.swift`, tested by
+`LogicTests.swift` and `LiveTests.swift`.

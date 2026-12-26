@@ -7,7 +7,7 @@
 //! From then on the panel keeps that certificate's fingerprint and sends nothing to any other, and Relay keeps only the key's SHA-256.
 //!
 //! ```text
-//! POST /paging/_panel/state    {"panel", "key"}           {"state": "pair" | "no_room" | "ok", "room", "kids", "pages", "note", "more"}
+//! POST /paging/_panel/state    {"panel", "key"[, "whole"]} {"state": "pair" | "no_room" | "ok", "room", "kids", "pages", "note", "more"}
 //! POST /paging/_panel/page     {"panel", "key", "kid"}    {"ok": true, "page": {..}}
 //! POST /paging/_panel/arrived  {"panel", "key", "page"}   {"ok": true}
 //! ```
@@ -30,6 +30,8 @@ pub const PENDING_FOR: Duration = Duration::from_secs(60);
 pub const PENDING_MAX: usize = 64;
 /// The most children a panel is sent: what it has room for.
 pub const KIDS_MAX: usize = 60;
+/// The most children the signage app is sent (`"whole": true`): its list scrolls.
+pub const KIDS_WHOLE_MAX: usize = 500;
 
 pub fn is_key(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

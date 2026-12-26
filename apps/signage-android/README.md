@@ -12,8 +12,21 @@ The app opens a screen's own page from Relay, so it plays what a browser at that
   away, and finds the same Relay again at a new address if it was chosen from the list.
 - **A menu for whoever set it up.** Hold Back on a remote, or the top left corner of a touch screen. It can have a PIN.
 - **A demo** that needs no Relay.
+- **A live display** in place of a signage screen: what a caption panel shows, straight from Relay.
 
-It shows no crew or operator pages.
+It shows no crew or operator pages, and needs no account.
+
+## Live display
+
+**Use as a live display**, on the code page and in the menu, turns the app into something like a
+[caption panel](../../firmware/relay-display/README.md): captions, the service, lyrics, timers, clock, status, sound desk,
+microphones, tally, cameras, stage layouts, buttons, parent paging, signage, alerts and push to talk. It has none of a
+panel's layout or limits: any number of feeds, arranged to fit the screen, in any script, with words as large as you like.
+
+- Tick the feeds on the device, or set up to four on Relay's Panels page, where the display is listed with the panels. The
+  newest change wins. Names, locks, PINs, and leave to press buttons and talk are set there too.
+- Press a feed's name to give it the whole screen.
+- A locked display needs its PIN to change its feeds or open the menu.
 
 ## Build
 
@@ -100,4 +113,12 @@ adb reverse tcp:8090 tcp:8090
 - Everything is plain HTTP on the local network, as signage is for browsers.
 - The page runs in a WebView with no bridge into the app, because a playlist can hold any web page.
 
-Decisions with no Android in them are in `Logic.kt`, tested by `LogicTest.kt`.
+A live display talks to Relay as a caption panel does, so a change to a panel's messages has to be made here too:
+
+- It checks in at `/api/panels/checkin` on the viewer's port every half minute, follows `/api/panels/<id>/events`, and
+  reads each feed from `/stream`. `whole=1` asks for what a panel's small screen has no room for (`Live.kt`, `Wire.kt`).
+- Parent paging goes over HTTPS, to the one certificate seen when the display was paired (`PagingLink.kt`).
+- Talking sends the microphone's sound to Relay over plain HTTP while the button is held. Android asks for the microphone
+  the first time.
+
+Decisions with no Android in them are in `Logic.kt`, `Feeds.kt` and `Wire.kt`, tested by `LogicTest.kt` and `LiveTest.kt`.

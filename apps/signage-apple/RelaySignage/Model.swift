@@ -49,8 +49,11 @@ final class Model: ObservableObject {
     @Published private(set) var problem: LocalizedStringResource?
     @Published private(set) var hasPin = false
     @Published private(set) var isDemo = false
+    /// Set while this device is a live display and not a signage screen.
+    @Published private(set) var live: Live?
 
     let player: Player
+    private let keeper: Keeper
     private let settings = Settings()
     private let cache = Cache(root: Cache.place)
     private var finder: Finder?
@@ -62,15 +65,19 @@ final class Model: ObservableObject {
     private var waitUntil = ContinuousClock.now
 
     init() {
-        let keeper = Keeper(cache)
-        #if os(tvOS)
-        player = TvPlayer(keeper)
-        #else
-        player = WebPlayer(keeper)
-        #endif
+        keeper = Keeper(cache)
+        player = Self.player(keeper)
         hasPin = settings.pin != nil
         player.failed = { [weak self] in self?.playerFailed($0) }
         begin()
+    }
+
+    private static func player(_ keeper: Keeper) -> Player {
+        #if os(tvOS)
+        TvPlayer(keeper)
+        #else
+        WebPlayer(keeper)
+        #endif
     }
 
     /// The app is on screen, or is not.
@@ -80,6 +87,7 @@ final class Model: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = now
         if now {
             player.resume()
+            live?.start()
             hello()
             if card == .find { look() }
         } else {
@@ -87,18 +95,58 @@ final class Model: ObservableObject {
             finder?.stop()
             finder = nil
             player.pause()
+            live?.stop()
         }
     }
 
     /// Where the app is at a start: at its screen at once, with or without Relay, or at the first thing still to do.
     private func begin() {
         guard let relay = settings.relay else { return find() }
+        if settings.isLive { return showLive(relay) }
         guard let path = settings.path else {
             card = .status(Status(title: "Connecting", note: "Asking \(relay.name) which screen to show."))
             return
         }
         card = nil
         player.show(relay.address, path)
+    }
+
+    // MARK: - a live display
+
+    func startLive() {
+        hellos?.cancel()
+        settings.isLive = true
+        settings.path = nil
+        begin()
+    }
+
+    func endLive() {
+        dropLive()
+        settings.isLive = false
+        begin()
+        hello()
+    }
+
+    private func dropLive() {
+        live?.stop()
+        live = nil
+    }
+
+    private func showLive(_ relay: RelayServer) {
+        card = nil
+        player.stop()
+        if live?.relay.address == relay.address { return }
+        dropLive()
+        let fresh = Live(relay, settings, makePlayer: { [keeper] in Self.player(keeper) }, askViewer: { [weak self] in await self?.askViewer(relay) },
+                         missing: { [weak self] in self?.lookForMoved(relay) })
+        live = fresh
+        if active { fresh.start() }
+    }
+
+    /// Where Relay serves its caption pages, asked of its signage.
+    private func askViewer(_ relay: RelayServer) async -> Int? {
+        guard let url = relay.address.url("/signage/_/device"), let reply = try? await Http.post(url, about), reply.status == 200 else { return nil }
+        return Json(data: reply.body)["viewer_port"].number.map { Int($0) }
     }
 
     // MARK: - choosing a Relay
@@ -152,6 +200,7 @@ final class Model: ObservableObject {
 
     func leaveRelay() {
         isDemo = false
+        dropLive()
         hellos?.cancel()
         settings.relay = nil
         player.stop()
@@ -164,9 +213,8 @@ final class Model: ObservableObject {
     /// Ask Relay what this device shows, now and every few seconds.
     private func hello() {
         hellos?.cancel()
-        guard active, !isDemo, let relay = settings.relay, let url = relay.address.url("/signage/_/device") else { return }
-        let about = ["key": settings.key, "name": UIDevice.current.name, "model": Self.model,
-                     "platform": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)", "version": Self.version]
+        guard active, !isDemo, !settings.isLive, let relay = settings.relay, let url = relay.address.url("/signage/_/device") else { return }
+        let about = about
         hellos = Task {
             while !Task.isCancelled {
                 let reply = try? await Http.post(url, about)
@@ -176,6 +224,11 @@ final class Model: ObservableObject {
                 try? await Task.sleep(for: settings.path == nil ? Self.waiting : Self.playing)
             }
         }
+    }
+
+    private var about: [String: String] {
+        ["key": settings.key, "name": UIDevice.current.name, "model": Self.model,
+         "platform": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)", "version": Self.version]
     }
 
     private func answered(_ relay: RelayServer, _ said: Hello) {
@@ -235,7 +288,7 @@ final class Model: ObservableObject {
     private func lookForMoved(_ relay: RelayServer) {
         guard !relay.id.isEmpty, finder == nil else { return }
         finder = Finder { [weak self] found in
-            guard let self, settings.relay == relay, let moved = found.first(where: { $0.id == relay.id && $0.address != relay.address }) else { return }
+            guard let self, settings.relay?.id == relay.id, let moved = found.first(where: { $0.id == relay.id && $0.address != relay.address }) else { return }
             finder?.stop()
             finder = nil
             misses = 0
@@ -278,6 +331,11 @@ final class Model: ObservableObject {
 
     func openMenu() {
         guard !menuOpen else { return }
+        // Whoever may not change a live display may not leave it either.
+        if let live, live.isLocked {
+            live.isChoosing = true
+            return
+        }
         problem = nil
         hint = false
         card = settings.pin == nil ? .menu : .pin

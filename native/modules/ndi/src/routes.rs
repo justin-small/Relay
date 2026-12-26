@@ -92,6 +92,9 @@ async fn stream(State(slot): State<Slot>, Path(source): Path<String>) -> Respons
 struct PanelQuery {
     #[serde(default)]
     turn: u16,
+    /// `1`: the picture in its own shape instead of a panel's glass.
+    #[serde(default)]
+    whole: u8,
 }
 
 /// Source number `n` of the panel list as MJPEG of a panel's glass, without a sign-in: a panel has none, and only the
@@ -105,7 +108,7 @@ async fn panel_stream(State(slot): State<Slot>, Path(n): Path<i64>, Query(q): Qu
     }
     let opened = {
         let s = Arc::clone(&s);
-        tokio::task::spawn_blocking(move || s.open_panel(&source, q.turn)).await.ok().flatten()
+        tokio::task::spawn_blocking(move || if q.whole == 1 { s.open_panel_whole(&source) } else { s.open_panel(&source, q.turn) }).await.ok().flatten()
     };
     let Some(feed) = opened else { return error(StatusCode::SERVICE_UNAVAILABLE, "That video cannot be received.") };
     let (s2, f2) = (Arc::clone(&s), Arc::clone(&feed));

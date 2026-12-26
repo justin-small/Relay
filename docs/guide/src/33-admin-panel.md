@@ -537,6 +537,31 @@ On the device, hold **Back** on the remote, or hold the top left corner of a tou
 Apple TV press Back once. There you can set a PIN for the menu or connect to another Relay. On Android you can also make the
 app open when the device turns on.
 
+### To make a TV, tablet or phone a live display {#live-display}
+
+The same app can show Relay itself in place of a signage screen. A live display does what a
+[caption panel](#panels) does: captions in any language, the Planning Center service, lyrics, timers, the clock, the
+status view, the sound desk, tally lights, cameras, stage layouts, buttons, parent paging, alerts and push to talk. It
+arranges what you choose to fit its screen, and it can show any language, whatever letters it is written in.
+
+1. Open the app and choose your Relay, as above. When the code appears, press **Use as a live display**.
+2. Tick what the display shows. Choose as many as you like, then press **Done**.
+3. Press the name of a feed to give it the whole screen. Press it again to go back.
+
+To change it later, tap the screen and choose **Feeds**, or press **Back** on a remote.
+
+The display also appears on the **Panels** page. There you can name it, choose up to four of its feeds, lock it with a
+PIN, and let it press buttons and talk, with the same settings as a panel. To pair it with a room for parent paging, see
+[Parent paging from a room](#paging-panel).
+
+To go back to a signage screen, press **Menu** at the end of **Feeds**, then **Use as a signage screen**. A locked display
+asks for its PIN first.
+
+::: note
+An Apple TV cannot talk, because Apple gives its apps no microphone. Anyone who can see a live display can read it, so
+think about where you put one that shows children's names.
+:::
+
 ## Boards {#boards}
 
 A board is a screen you build yourself from widgets: live captions in any language, a clock, a countdown, a line of

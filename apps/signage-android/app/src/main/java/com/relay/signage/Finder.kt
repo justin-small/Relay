@@ -94,7 +94,7 @@ class Finder(context: Context, private val found: (List<RelayServer>) -> Unit) {
         val host = info.host?.hostAddress ?: return null
         fun said(key: String) = info.attributes[key]?.toString(Charsets.UTF_8).orEmpty()
         val port = said("signage.screens").toIntOrNull() ?: DEFAULT_PORT
-        return RelayServer(said("name").ifEmpty { info.serviceName }, Address(host, port), said("id"))
+        return RelayServer(said("name").ifEmpty { info.serviceName }, Address(host, port), said("id"), info.port.takeIf { it > 0 })
     }
 
     private companion object {

@@ -411,6 +411,19 @@ async fn the_picker_lists_only_what_is_live_and_the_operator_switches_targets() 
     s.captions.stop().await;
 }
 
+/// The signage app's list of feeds scrolls, so it is not cut to what a panel holds.
+#[tokio::test]
+async fn the_whole_list_of_feeds_is_there_for_who_asks_for_it() {
+    use relay_core::caps::{PanelScreens, PANEL_SCREENS};
+    let s = site_in("whole", config(false), vec![], false, true).await;
+    let host = s.api.host.as_ref().unwrap();
+    host.provide("demo", PANEL_SCREENS, Arc::new(PanelScreens(Box::new(|| (1..=20).map(|n| (n, format!("Screen {n}"))).collect()))));
+    let count = |t: &Value| t["signage"].as_array().map_or(0, Vec::len);
+    assert!(count(&s.viewer("/api/targets").await.json()) <= 8);
+    let whole = s.viewer("/api/targets?whole=1").await.json();
+    assert_eq!((count(&whole), &whole["signage"][19]), (20, &json!({"screen": 20, "name": "Screen 20"})));
+}
+
 #[tokio::test]
 async fn a_recorded_run_is_listed_downloaded_and_deleted() {
     let s = site("recordings", config(true), vec![say("Welcome home.")]).await;

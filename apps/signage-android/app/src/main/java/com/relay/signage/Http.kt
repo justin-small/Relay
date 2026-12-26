@@ -15,7 +15,7 @@ class Reply(val status: Int, val type: String, val policy: String?, val body: By
 
 /** Short requests to Relay on the local network. Every call blocks and throws [IOException] when Relay is out of reach. */
 object Http {
-    private const val TEXT_MAX = 4 * 1024 * 1024
+    const val TEXT_MAX = 4 * 1024 * 1024
 
     private fun open(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 4_000
@@ -30,11 +30,12 @@ object Http {
         disconnect()
     }
 
-    private fun InputStream.upTo(max: Int): ByteArray {
+    /** All of `from`, unless it is longer than `max` bytes. */
+    fun upTo(from: InputStream, max: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val block = ByteArray(16 * 1024)
         while (true) {
-            val n = read(block)
+            val n = from.read(block)
             if (n < 0) return out.toByteArray()
             if (out.size() + n > max) throw IOException("the answer is too long")
             out.write(block, 0, n)
@@ -43,17 +44,19 @@ object Http {
 
     private fun reply(from: HttpURLConnection): Reply {
         val status = from.responseCode
-        val body = (if (status >= 400) from.errorStream else from.inputStream)?.use { it.upTo(TEXT_MAX) } ?: ByteArray(0)
+        val body = (if (status >= 400) from.errorStream else from.inputStream)?.use { upTo(it, TEXT_MAX) } ?: ByteArray(0)
         return Reply(status, from.contentType.orEmpty(), from.getHeaderField("Content-Security-Policy"), body)
     }
 
     fun get(url: String): Reply = open(url).use(::reply)
 
-    fun post(url: String, json: JSONObject): Reply = open(url).use {
+    fun post(url: String, json: JSONObject): Reply = send(url, json.toString().toByteArray(), mapOf("Content-Type" to "application/json"))
+
+    fun send(url: String, body: ByteArray, headers: Map<String, String>): Reply = open(url).use {
         it.requestMethod = "POST"
         it.doOutput = true
-        it.setRequestProperty("Content-Type", "application/json")
-        it.outputStream.use { out -> out.write(json.toString().toByteArray()) }
+        for ((name, value) in headers) it.setRequestProperty(name, value)
+        it.outputStream.use { out -> out.write(body) }
         reply(it)
     }
 

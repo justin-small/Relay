@@ -28,9 +28,10 @@ import java.util.concurrent.Future
  * Shows a screen's own page from Relay in a WebView, so it plays exactly what a browser at that address would. What the page
  * asks Relay for is kept on the device as it passes, and answered from there while Relay is away.
  *
- * The WebView is given no bridge into the app: a playlist can hold any web page.
+ * The WebView is given no bridge into the app: a playlist can hold any web page. With `keepsAll` off, uploaded files are played
+ * from Relay and not kept.
  */
-class Player(private val activity: Activity, private val cache: Cache, private val failed: (Boolean) -> Unit) {
+class Player(private val activity: Activity, private val cache: Cache, private val keepsAll: Boolean = true, private val failed: (Boolean) -> Unit) {
     val view = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -276,7 +277,7 @@ class Player(private val activity: Activity, private val cache: Cache, private v
                     keep(screen.path, page)
                     main.post { if (showing == screen) build() }
                 }
-                cache.fetch(screen.address.base, mediaIn(state.text)) { showing != screen || Thread.currentThread().isInterrupted }
+                if (keepsAll) cache.fetch(screen.address.base, mediaIn(state.text)) { showing != screen || Thread.currentThread().isInterrupted }
             } catch (e: IOException) {
                 Log.i(TAG, "not kept up to date this time: ${e.message}")
             }

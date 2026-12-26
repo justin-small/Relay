@@ -835,6 +835,26 @@ async fn a_panel_is_paired_by_its_code_then_pages_its_own_room() {
     assert_eq!(r.post("/paging/_panel/state", ask(json!({}))).await.1, json!({"state": "pair"}));
 }
 
+#[tokio::test]
+async fn a_full_room_is_cut_for_a_panel_and_whole_for_the_signage_app() {
+    use relay_core::caps::{PanelCert, PanelsCap, PANELS, PANEL_CERT};
+    let r = rig();
+    let pc = Arc::new(FakePc::default());
+    let ids: Vec<&'static str> = (1..=70).map(|n| &*Box::leak(n.to_string().into_boxed_str())).collect();
+    pc.kids.lock().unwrap().insert("301".into(), ids.iter().map(|id| (*id, "Kid", "Stone", *id, Value::Null)).collect());
+    r.host.provide("planning_center", PLAN_CHECKINS, Arc::new(PlanCheckins(pc)));
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(OnePanel))));
+    r.host.provide("core", PANEL_CERT, Arc::new(PanelCert { fingerprint: Box::new(|| vec!["AA"; 32].join(":")), port: Box::new(|| 8443) }));
+    let (room, _) = r.add_room().await;
+    let (panel, key) = ("1".repeat(32), "b".repeat(32));
+    r.post("/paging/_panel/state", json!({"panel": panel, "key": key})).await;
+    assert_eq!(r.post(&format!("{A}/panels/{panel}/pair"), json!({"room": room["id"], "code": "A146 AAA4 616B B2F6"})).await.0, StatusCode::OK);
+    for (whole, sent, more) in [(json!(false), 60, 10), (json!(true), 70, 0)] {
+        let (_, st) = r.post("/paging/_panel/state", json!({"panel": panel, "key": key, "whole": whole})).await;
+        assert_eq!((st["kids"].as_array().map(Vec::len), st["more"].as_i64()), (Some(sent), Some(more)), "whole: {whole}");
+    }
+}
+
 #[test]
 fn the_panels_waiting_to_pair_are_kept_a_limited_number_at_a_time() {
     use relay_module_parent_paging::panels::{is_key, Pending, PENDING_MAX};
