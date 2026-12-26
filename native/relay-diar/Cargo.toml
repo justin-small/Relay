@@ -12,5 +12,10 @@ libloading = "0.8"
 [dev-dependencies]
 quickcheck = "1"
 
+# A stand-in for parakeet.cpp's library, for the test in src/ffi.rs.
+[[example]]
+name = "fake_engine"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true
