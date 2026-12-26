@@ -4,6 +4,12 @@
 //! and those of its modules. The program is `main.rs` and the desktop app runs the same [`launch`] in its own process
 //! (#664); everything they do is here.
 
+/// glibc's allocator keeps what a burst of requests used: memory grew to 1.5 GB on Linux and stayed there though little was in use (#1214). jemalloc
+/// gives it back within seconds, from a thread of its own. It is here and not in `main.rs` so that the desktop app has it too.
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub mod audio;
 pub use audio::{lanescap, routescap};
 /// Offline Talkback's speaker labels run Relay again in this mode; a program that embeds the server asks this first.

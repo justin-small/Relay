@@ -324,6 +324,8 @@ pub async fn yamaha_cl() -> Cl {
                         st.scene = num(2);
                         out.push_str(&format!("OK ssrecall_ex {} {}\nNOTIFY sscurrent_ex {} {}\n", t[1], t[2], t[1], t[2]));
                     }
+                    // What Relay asks a quiet desk. Unanswered, it calls the desk lost and connects again, over and over (#1211).
+                    Some("devstatus") if t.len() >= 2 => out.push_str(&format!("OK devstatus {} \"normal\"\n", t[1])),
                     Some("ssinfo_ex") if t.len() >= 3 => out.push_str(&format!("OK ssinfo_ex {} {} \"Scene {}\" \"\" 0\n", t[1], t[2], t[2])),
                     _ => {}
                 }

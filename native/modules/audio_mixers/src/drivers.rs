@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use crate::ah::{self, Ah, Midi, MidiParser, NrpnState, Sq, SqValue, Sysex};
 use crate::behringer as bh;
 use crate::mirror::{Heard, Mirror};
-use crate::models::{clean_name, parse_strip, wall, Model, OFF_DB};
+use crate::models::{clean_name, parse_strip, Model, OFF_DB};
 use crate::osc::{self, Arg};
 use crate::wing_meters::{self, Meters};
 use crate::yamaha::{self, Line, Val};
@@ -52,7 +52,7 @@ pub struct Tuning {
     pub name_poll: Duration,
     /// X32 /xremote and WING /*S last about ten seconds.
     pub keepalive: Duration,
-    /// A desk that is asked something every `keepalive` and said nothing for this long is not reached.
+    /// A desk that said nothing for this long, and left [`UNANSWERED`] asks unanswered, is not reached.
     pub lost: Duration,
     pub pace: Duration,
     /// Changes come in bursts (a scene recall): wait this long before the watchdog compares.
@@ -120,6 +120,31 @@ impl Cfg {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Asks a desk leaves unanswered before its silence counts. When Relay itself was held up (a computer too busy to run it, or asleep), time passed
+/// but the desk was not asked anything, so time alone would call a working desk lost.
+const UNANSWERED: u32 = 3;
+
+/// How long a desk has been quiet, and how often it was asked something meanwhile.
+struct Silence {
+    since: Instant,
+    asked: u32,
+}
+
+impl Silence {
+    fn new() -> Self {
+        Self { since: Instant::now(), asked: 0 }
+    }
+
+    fn asked(&mut self) {
+        self.asked = self.asked.saturating_add(1);
+    }
+
+    /// The silence that counts against the desk: none until it had its chances to answer.
+    fn counted(&self) -> Duration {
+        if self.asked >= UNANSWERED { self.since.elapsed() } else { Duration::ZERO }
+    }
 }
 
 enum SessErr {
@@ -223,6 +248,8 @@ pub struct Driver {
     stopping: AtomicBool,
     /// A UDP desk came up, or answered again after a silence: everything is to be asked for.
     reread: Notify,
+    /// Since a UDP desk last said something.
+    silence: Mutex<Silence>,
     /// A UDP desk has said a name since the last time everything was asked for.
     named: AtomicBool,
     ahnet_state: Mutex<String>,
@@ -255,6 +282,7 @@ pub fn make(cfg: Cfg, mirror: Arc<Mirror>, net: Net, tuning: Tuning) -> Arc<Driv
         aux: Mutex::new(None),
         stopping: AtomicBool::new(false),
         reread: Notify::new(),
+        silence: Mutex::new(Silence::new()),
         named: AtomicBool::new(false),
         ahnet_state: Mutex::new(ahnet.to_owned()),
         notice: Mutex::new(String::new()),
@@ -343,8 +371,7 @@ impl Driver {
     }
 
     pub fn connected(&self) -> bool {
-        let up = self.mirror.connected();
-        if self.family.udp() { up && wall() - self.mirror.heard_at() < self.tuning.lost.as_secs_f64() } else { up }
+        self.mirror.connected()
     }
 
     pub fn can_name(&self) -> bool {
@@ -456,7 +483,7 @@ impl Driver {
         let mut pending: VecDeque<Vec<u8>> = self.family.tcp_start(self).into();
         let mode = self.family.tick_mode(self);
         let now = Instant::now();
-        let (mut next_pace, mut next_tick, mut last) = (now, mode.map(|(d, _)| now + d), now);
+        let (mut next_pace, mut next_tick, mut silence) = (now, mode.map(|(d, _)| now + d), Silence::new());
         let mut buf = vec![0u8; 4096];
         loop {
             let pace_at = if pending.is_empty() { None } else { Some(next_pace) };
@@ -466,7 +493,7 @@ impl Driver {
                     if n == 0 {
                         return Err(SessErr::Io);
                     }
-                    last = Instant::now();
+                    silence = Silence::new();
                     self.tapped(Dir::Heard, &buf[..n]);
                     for reply in self.family.tcp_feed(self, &buf[..n]).map_err(|()| SessErr::Io)? {
                         self.tapped(Dir::Sent, &reply);
@@ -495,7 +522,11 @@ impl Driver {
                 () = sleep_to(next_tick), if next_tick.is_some() => {
                     let (d, _) = mode.unwrap_or((Duration::from_secs(1), false));
                     next_tick = Some(Instant::now() + d);
-                    pending.extend(self.family.tick(self, last.elapsed()).map_err(|()| SessErr::Io)?);
+                    let asks = self.family.tick(self, silence.counted()).map_err(|()| SessErr::Io)?;
+                    if !asks.is_empty() {
+                        silence.asked();
+                    }
+                    pending.extend(asks);
                 }
             }
         }
@@ -525,6 +556,7 @@ impl Driver {
         let _guard = Abort(reader);
         // One thing every desk answers, asked with each keepalive: a WING says nothing to `/*S`, and a desk switched on later has to be asked.
         let probe = self.family.osc_queries(self).into_iter().next().unwrap_or_default();
+        *lock(&self.silence) = Silence::new();
         self.family.osc_keepalive(self);
         self.ask(&probe);
         let mut beat = Instant::now() + self.tuning.keepalive;
@@ -537,14 +569,15 @@ impl Driver {
                 }
                 () = sleep_to(Some(beat)) => beat = Instant::now() + self.tuning.keepalive,
             }
-            self.family.osc_keepalive(self);
-            self.ask(&probe);
-            let quiet = wall() - self.mirror.heard_at();
-            if self.mirror.connected() && quiet > self.tuning.lost.as_secs_f64() {
+            let quiet = lock(&self.silence).counted();
+            if self.mirror.connected() && quiet > self.tuning.lost {
                 self.mirror.link(false);
                 self.set_error(&format!("The desk at {host} stopped answering."));
                 return Err(SessErr::Io);
             }
+            self.family.osc_keepalive(self);
+            self.ask(&probe);
+            lock(&self.silence).asked();
             if !self.mirror.connected() && self.mirror.heard_at() == 0.0 {
                 self.set_error(&format!("No answer from the desk at {host}:{}.", self.cfg.port));
             }
@@ -573,7 +606,8 @@ impl Driver {
             return;
         }
         // Back after missing a keepalive or two: it may have restarted, so what it holds is asked for again.
-        let silent = wall() - self.mirror.heard_at() > 2.5 * self.tuning.keepalive.as_secs_f64();
+        let before = std::mem::replace(&mut *lock(&self.silence), Silence::new());
+        let silent = before.since.elapsed() > self.tuning.keepalive.mul_f64(2.5);
         self.mirror.heard();
         let was_down = !self.mirror.connected();
         if was_down {
