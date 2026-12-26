@@ -981,7 +981,7 @@ unchanged.
   written, applied to the hub and reported (`blocklist_report`) in the same answer; a changed time zone is set in the captions' clock and wakes the
   scheduler (#723). The `config` it answers is the app's own `config.redacted()` (`/api/internal/config/redacted`,
   so each module still shows its own view of its settings), or this server's when the app does not answer. `GET /api/admin/ai` and
-  `GET /api/admin/ai/models` (Vercel's catalogue, kept an hour, a failed fetch keeps the last list) are the server's too. Hand-editing
+  `GET /api/admin/ai/models` (Vercel's catalogue, and OpenRouter's under `openrouter` once its key is saved; each kept an hour, a failed fetch keeps the last list) are the server's too. Hand-editing
   `blocklist.txt` still reloads it (`watch_blocklist`, as the app's `_watch_blocklist`); nothing else polls config.json.
 - **JSON is written compact** (`lines.jsonl`, the pairs and fine-tune files); Python put a space after each `,` and `:`. Either reads the same.
 - **A fatal error stops retrying** in both the session and the translator, as in Python; the translator's HTTP errors are `HTTP <status>: <detail>`
@@ -1372,7 +1372,8 @@ it holds by speaker id from each `speakers` message. **Reconnect:** the browser 
 (`reset: true`) means start over, and `lost` counts lines that left the ring of 200. A reader that falls 256 events behind is let go and reconnects the same way.
 
 **Where speakers come from.** Core's `Transcription` seam now takes an optional `SessionRequest::on_turn` (`caps.rs` `Turn`: `speaker`, `confidence`, `start`, `end` in seconds since the epoch). A backend that tells voices apart
-calls it as each turn ends: the `elevenlabs` backend (Scribe v3 Live with `diarize=true`, #876, `relay-captions` `transcribe.rs`; its own `elevenlabs_api_key`; **not yet run against ElevenLabs' live API**). Scribe v2 Realtime
+calls it as each turn ends: the `elevenlabs` backend (Scribe v3 Live with `diarize=true`, #876, `relay-captions` `transcribe.rs`; its own `elevenlabs_api_key`; **not yet run against ElevenLabs' live API**) and the `openrouter` backend (the same model and events relayed by
+OpenRouter, on `openrouter_api_key`; run live on 2026-12-26 with two voices, `tests/live.rs`; OpenRouter ends a session after 30 minutes and Relay reconnects). Scribe v2 Realtime
 and OpenAI send no turns, so their lines are `speaker: null`. A line is given to the speaker whose turns overlap it most (`speakers.rs`
 `Speakers::who`; a tie goes to whoever spoke first); a line that spans two speakers is **not** cut at the boundary, because the seam carries no word times to cut at. Speaker ids are the backend's and belong to one session: a start or
 restart begins with nobody, and lines already said keep the speaker and name they had. The roster holds at most 32 speakers per lane, a name at most 40 characters (control characters out, trimmed), and 64 turns are kept for matching.

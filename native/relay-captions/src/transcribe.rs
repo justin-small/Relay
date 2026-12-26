@@ -1,9 +1,10 @@
 //! Transcription backends: who turns the room's audio into source-language text (`app/transcribe.py`).
 //!
 //! A feed names a backend in `realtime.backend`; the pipeline asks the registry for it and gets a [`SessionSpec`] back: where to
-//! connect, what to say first, how audio goes, and which line-committing dialect the events are in. Three backends are built in:
+//! connect, what to say first, how audio goes, and which line-committing dialect the events are in. The backends built in are
 //! **scribe** (ElevenLabs Scribe v2 Realtime through the one Vercel AI Gateway key, the default), **openai** (`gpt-live-transcribe`,
-//! kept as a fallback) and **elevenlabs** (Scribe v3 Live on ElevenLabs' own API, the one that tells voices apart, #876). A module can add its own with [`Backends::register`]; core never names a module.
+//! kept as a fallback), **elevenlabs** (Scribe v3 Live on ElevenLabs' own API, which tells voices apart, #876), **openrouter** (the same
+//! model and events through an OpenRouter key) and **offline** (the engine on this computer). A module can add its own with [`Backends::register`]; core never names a module.
 //!
 //! An unknown backend, or one whose key is not set, falls back to OpenAI with a warning the operator sees ([`Backends::resolve`]).
 
@@ -28,6 +29,11 @@ pub const ELEVENLABS_WS: &str = "wss://api.elevenlabs.io/v1/speech-to-text/realt
 pub const ELEVENLABS_MODEL: &str = "scribe_v3_live";
 /// ElevenLabs' published price for Scribe v3 Live: $0.22 per hour of streamed audio.
 pub const ELEVENLABS_PRICE_PER_HOUR: f64 = 0.22;
+pub const OPENROUTER_BACKEND: &str = "openrouter";
+pub const OPENROUTER_WS: &str = "wss://openrouter.ai/api/alpha/realtime";
+pub const OPENROUTER_MODEL: &str = "elevenlabs/scribe-v3-live";
+/// OpenRouter's published price for Scribe v3 Live: $0.22 per hour the connection is open, audio or not.
+pub const OPENROUTER_PRICE_PER_HOUR: f64 = 0.22;
 /// The gateway's frame limit for one binary audio message.
 pub const MAX_AUDIO_FRAME_BYTES: usize = 65536;
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-live-transcribe";
@@ -59,6 +65,8 @@ pub struct SessionSpec {
     pub audio: Audio,
     pub dialect: Dialect,
     pub price_per_hour: Option<f64>,
+    /// The price is for the time the connection is open, not for the audio sent.
+    pub bills_connection: bool,
     pub idle_s: Option<f64>,
     pub max_idle_s: Option<f64>,
 }
@@ -141,6 +149,7 @@ fn openai_session(cfg: &Value, key: &str, source: &str) -> SessionSpec {
         audio: Audio::OpenAiAppend { commit_gap_s: 0.6, max_turn_s: 15.0 },
         dialect: Dialect::OpenAi,
         price_per_hour: None,
+        bills_connection: false,
         idle_s: secs(cfg, "segment_idle_s"),
         max_idle_s: secs(cfg, "segment_max_idle_s"),
     }
@@ -168,9 +177,15 @@ fn scribe_session(cfg: &Value, key: &str, source: &str) -> SessionSpec {
         audio: Audio::Binary,
         dialect: Dialect::Scribe,
         price_per_hour: Some(SCRIBE_PRICE_PER_HOUR),
+        bills_connection: false,
         idle_s: secs(cfg, "segment_idle_s"),
         max_idle_s: secs(cfg, "segment_max_idle_s"),
     }
+}
+
+/// Scribe v3 Live's settings, as ElevenLabs takes them in the URL. OpenRouter passes them on.
+fn live_settings(source: &str) -> String {
+    format!("audio_format=pcm_24000&language_code={}&commit_strategy=vad&vad_silence_threshold_secs=0.8&include_timestamps=true&diarize=true", source_iso(source))
 }
 
 /// Everything is in the URL, the key in a header, and there is no first frame.
@@ -178,18 +193,30 @@ fn elevenlabs_session(cfg: &Value, key: &str, source: &str) -> SessionSpec {
     SessionSpec {
         backend: ELEVENLABS_BACKEND.to_owned(),
         model: ELEVENLABS_MODEL.to_owned(),
-        url: format!(
-            "{ELEVENLABS_WS}?model_id={ELEVENLABS_MODEL}&audio_format=pcm_24000&language_code={}&commit_strategy=vad&vad_silence_threshold_secs=0.8&include_timestamps=true&diarize=true",
-            source_iso(source)
-        ),
+        url: format!("{ELEVENLABS_WS}?model_id={ELEVENLABS_MODEL}&{}", live_settings(source)),
         subprotocols: Vec::new(),
         headers: vec![("xi-api-key".to_owned(), key.to_owned())],
         start: Value::Null,
         audio: Audio::ElevenLabs,
         dialect: Dialect::ElevenLabs,
         price_per_hour: Some(ELEVENLABS_PRICE_PER_HOUR),
+        bills_connection: false,
         idle_s: secs(cfg, "segment_idle_s"),
         max_idle_s: secs(cfg, "segment_max_idle_s"),
+    }
+}
+
+/// Scribe v3 Live through OpenRouter, which relays ElevenLabs' own frames both ways: only the address, the key's header and the
+/// billing differ. It ends a session after 30 minutes, and the session loop opens the next one.
+fn openrouter_session(cfg: &Value, key: &str, source: &str) -> SessionSpec {
+    SessionSpec {
+        backend: OPENROUTER_BACKEND.to_owned(),
+        model: OPENROUTER_MODEL.to_owned(),
+        url: format!("{OPENROUTER_WS}?model={}&{}", quote(OPENROUTER_MODEL), live_settings(source)),
+        headers: vec![("Authorization".to_owned(), format!("Bearer {key}"))],
+        price_per_hour: Some(OPENROUTER_PRICE_PER_HOUR),
+        bills_connection: true,
+        ..elevenlabs_session(cfg, key, source)
     }
 }
 
@@ -207,6 +234,7 @@ fn offline_session(cfg: &Value, _key: &str, _source: &str) -> SessionSpec {
         audio: Audio::Binary,
         dialect: Dialect::Scribe,
         price_per_hour: None,
+        bills_connection: false,
         idle_s: secs(cfg, "segment_idle_s"),
         max_idle_s: secs(cfg, "segment_max_idle_s"),
     }
@@ -224,7 +252,7 @@ impl Default for Backends {
 }
 
 impl Backends {
-    /// Scribe, OpenAI, ElevenLabs and the offline engine.
+    /// Scribe, OpenAI, ElevenLabs, OpenRouter and the offline engine.
     pub fn builtin() -> Self {
         let mut b = Self { all: BTreeMap::new() };
         b.register(Backend {
@@ -252,6 +280,14 @@ impl Backends {
             session: Arc::new(elevenlabs_session),
         });
         b.register(Backend {
+            id: OPENROUTER_BACKEND.into(),
+            label: "ElevenLabs Scribe v3 Live (OpenRouter, speaker labels)".into(),
+            key_setting: Some("openrouter_api_key".into()),
+            key_label: "an OpenRouter API key".into(),
+            price_per_hour: Some(OPENROUTER_PRICE_PER_HOUR),
+            session: Arc::new(openrouter_session),
+        });
+        b.register(Backend {
             id: OFFLINE_BACKEND.into(),
             label: "Offline (runs on this computer)".into(),
             key_setting: None,
@@ -268,7 +304,7 @@ impl Backends {
 
     /// The built-in backends cannot be removed.
     pub fn unregister(&mut self, id: &str) -> Result<(), &'static str> {
-        if [DEFAULT_BACKEND, FALLBACK_BACKEND, ELEVENLABS_BACKEND, OFFLINE_BACKEND].contains(&id) {
+        if [DEFAULT_BACKEND, FALLBACK_BACKEND, ELEVENLABS_BACKEND, OPENROUTER_BACKEND, OFFLINE_BACKEND].contains(&id) {
             return Err("the built-in backends cannot be removed");
         }
         self.all.remove(id);

@@ -41,7 +41,7 @@ pub fn route(ctx: &Inner) -> Option<AiRoute> {
 }
 
 fn ready(ctx: &Inner) -> Result<AiRoute, Refusal> {
-    route(ctx).filter(|r| !r.key.is_empty()).ok_or((StatusCode::CONFLICT, "Add a Vercel AI Gateway key on the AI models page first."))
+    route(ctx).filter(|r| !r.key.is_empty()).ok_or((StatusCode::CONFLICT, "Save a key for the chat's AI provider on the Credentials page first."))
 }
 
 fn system(ctx: &Inner, who: &Caller) -> Value {

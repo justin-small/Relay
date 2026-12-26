@@ -908,6 +908,11 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <button type="button" data-remove-key="vercel_api_key" hidden>Remove Vercel key</button>
     </div>
     <div class="field">
+      <label for="orkey">OpenRouter API key <span id="orkeyState" class="muted"></span></label>
+      <input id="orkey" type="password" placeholder="(leave blank to keep current)" autocomplete="off">
+      <button type="button" data-remove-key="openrouter_api_key" hidden>Remove OpenRouter key</button>
+    </div>
+    <div class="field">
       <label for="ekey">ElevenLabs API key <span id="ekeyState" class="muted"></span></label>
       <input id="ekey" type="password" placeholder="(leave blank to keep current)" autocomplete="off">
       <button type="button" data-remove-key="elevenlabs_api_key" hidden>Remove ElevenLabs key</button>
@@ -935,15 +940,15 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'settings.manage' in perms %}
   <div class="page" id="page-aimodels" data-page="aimodels" hidden>
     <h2 class="title">AI models</h2>
-    <p class="sub">Every AI task goes through the one Vercel AI Gateway key. A task can be switched to the OpenAI key
-      instead, and uses it on its own when the Vercel key is not saved. Switching translation does not stop captions.</p>
+    <p class="sub">Every AI task goes through the Vercel AI Gateway key unless you switch it to OpenRouter or the OpenAI key.
+      It uses the OpenAI key on its own when the chosen provider's key is not saved. Switching translation does not stop captions.</p>
     <div class="field err" id="aiError" hidden></div>
     <section data-task="Transcription">
       <h3>Live transcription</h3>
       <div id="aiTranscription"></div>
-      <div class="note">Captions use ElevenLabs Scribe v2 Realtime through Vercel. Talkback speaker labels need
-        Scribe v3 Live, which runs on your own ElevenLabs key: save one under Credentials and pick it for the
-        talkback lane. Talkback uses this transcription unless its own page picks another.</div>
+      <div class="note">Captions use ElevenLabs Scribe v2 Realtime through Vercel unless you pick another. Talkback speaker
+        labels need Scribe v3 Live, which runs on an OpenRouter key or your own ElevenLabs key: save one under Credentials
+        and pick it for the talkback lane. OpenRouter charges for the whole time it is connected, silence included. Talkback uses this transcription unless its own page picks another.</div>
     </section>
     <section data-task="Text &amp; speech">
       <h3>Text and speech</h3>

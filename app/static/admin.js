@@ -301,6 +301,7 @@
     const payload = {};
     if ($('apikey').value.trim()) payload.openai_api_key = $('apikey').value.trim();
     if ($('vkey').value.trim()) payload.vercel_api_key = $('vkey').value.trim();
+    if ($('orkey').value.trim()) payload.openrouter_api_key = $('orkey').value.trim();
     if ($('ekey').value.trim()) payload.elevenlabs_api_key = $('ekey').value.trim();
     if (!Object.keys(payload).length) { alertMsg('Nothing to save.'); return; }
     try {
@@ -308,6 +309,7 @@
       cfg = body.config;
       $('apikey').value = '';
       $('vkey').value = '';
+      $('orkey').value = '';
       $('ekey').value = '';
       renderKeyState();
       okMsg('Saved. Restart capture to use the new key.');
@@ -397,7 +399,9 @@
     $('keyState').className = cfg && cfg.openai_api_key_set ? 'ok' : 'err';
     $('vkeyState').textContent = cfg && cfg.vercel_api_key_set ? '· set ' + cfg.vercel_api_key_hint : '· not set';
     $('vkeyState').className = cfg && cfg.vercel_api_key_set ? 'ok' : 'err';
-    // Only speaker labels need this one, so a missing key is not an error.
+    // Nothing needs these two unless it is picked, so a missing key is not an error.
+    $('orkeyState').textContent = cfg && cfg.openrouter_api_key_set ? '· set ' + cfg.openrouter_api_key_hint : '· not set';
+    $('orkeyState').className = cfg && cfg.openrouter_api_key_set ? 'ok' : 'muted';
     $('ekeyState').textContent = cfg && cfg.elevenlabs_api_key_set ? '· set ' + cfg.elevenlabs_api_key_hint : '· not set';
     $('ekeyState').className = cfg && cfg.elevenlabs_api_key_set ? 'ok' : 'muted';
     if ($('backupPassState')) {

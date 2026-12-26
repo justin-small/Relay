@@ -369,6 +369,26 @@ async fn the_close_reason_replaces_a_non_fatal_error_the_api_sent_first() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn openrouter_relays_scribe_v3_live_and_is_billed_for_the_time_connected() {
+    let r = rig("openrouter", json!({}), vec![Step::Held(Duration::from_mins(30)), Step::Socket(vec![json!({"message_type": "committed_transcript", "text": "Still here."})], None)]);
+    until("connected", || r.session.state() == "connected").await;
+    let req = r.server.requests.lock().unwrap()[0].clone();
+    assert_eq!(req.url, "wss://openrouter.ai/api/alpha/realtime?model=elevenlabs%2Fscribe-v3-live&audio_format=pcm_24000&language_code=en&commit_strategy=vad&vad_silence_threshold_secs=0.8&include_timestamps=true&diarize=true");
+    assert_eq!(req.headers, [("Authorization".to_owned(), "Bearer sk-test".to_owned())]);
+    // OpenRouter ends a session after 30 minutes; the next one carries on.
+    tokio::time::sleep(Duration::from_mins(60)).await; // allow-sleep: an hour on the paused clock
+    assert_eq!(*r.got.finals.lock().unwrap(), ["Still here."]);
+    assert_eq!(r.server.connections(), 2);
+    let h = r.session.health();
+    assert_eq!((h["backend"].clone(), h["price_per_hour"].clone()), (json!("openrouter"), json!(0.22)));
+    assert!((h["cost_usd"].as_f64().unwrap() - 0.22).abs() < 0.001, "an hour connected, nearly all of it silent: {h}");
+    r.session.stop().await;
+    let after = r.session.health()["cost_usd"].clone();
+    tokio::time::sleep(Duration::from_mins(60)).await; // allow-sleep: shows that a stopped session costs no more
+    assert_eq!(r.session.health()["cost_usd"], after);
+}
+
+#[tokio::test(start_paused = true)]
 async fn elevenlabs_is_sent_silence_to_end_a_turn_and_to_stay_connected() {
     let r = rig("elevenlabs", json!({}), vec![Step::Socket(vec![], None)]);
     until("connected", || r.session.state() == "connected").await;

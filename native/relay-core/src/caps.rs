@@ -1279,7 +1279,7 @@ pub struct SessionRequest {
     pub on_audio: Option<OnAudio>,
 }
 
-/// A start that cannot go ahead: `key` names the fixed sentence (`rehearsal`, `no_key`, `no_vercel_key`, `no_elevenlabs_key`, `no_backend_key`, `capture`), `message` is what to
+/// A start that cannot go ahead: `key` names the fixed sentence (`rehearsal`, `no_key`, `no_vercel_key`, `no_openrouter_key`, `no_elevenlabs_key`, `no_backend_key`, `capture`), `message` is what to
 /// show an operator (for `capture`, the device's own sentence).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRefused {
@@ -1442,7 +1442,7 @@ pub struct AiRoute {
     /// The provider's key; empty when none is saved.
     pub key: String,
     pub model: String,
-    /// `vercel` or `openai`.
+    /// `vercel`, `openrouter` or `openai`.
     pub provider: String,
     /// Why this is not what the operator chose.
     pub warning: Option<String>,

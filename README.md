@@ -59,7 +59,8 @@ Run Relay by saying what you want. Switch **Command Center** on in the Modules p
 
 - **Chat:** on the **Command Center** page, ask a question ("Which mic is assigned to Sarah, and what is its battery?",
   "What is feeding Videohub output 6?") or give an order ("Cut OBS to Worship and go to the next slide"). The model is
-  Claude Sonnet 5.5 through the Vercel AI Gateway unless you change it on the **AI models** page, which also holds the key.
+  Claude Sonnet 5.5 through the Vercel AI Gateway unless you change it on the **AI models** page (OpenRouter and OpenAI work too). Keys
+  are saved on the **Credentials** page.
   Your words, what the tools return and the names of your gear go to that provider.
 - **It asks first** before anything the room, a stream or a recording would see or hear, shows each call in plain words
   and then what it reads back. Some things, such as quitting ProPresenter, it can never do. In **Rehearsal** mode those

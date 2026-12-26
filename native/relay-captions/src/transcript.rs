@@ -55,7 +55,7 @@ pub enum Dialect {
     OpenAi,
     /// ElevenLabs Scribe through the Vercel gateway: the gateway commits each turn itself (`transcript-final`).
     Scribe,
-    /// ElevenLabs' own realtime API with `diarize=true`: events are named by `message_type`, and who spoke follows each committed
+    /// ElevenLabs' own realtime API with `diarize=true`, direct or relayed by OpenRouter: events are named by `message_type`, and who spoke follows each committed
     /// line in a `diarized_transcript` (#876).
     ElevenLabs,
 }
@@ -289,7 +289,8 @@ impl Transcript {
             }
             kind => {
                 if let Some((_, fatal)) = ELEVENLABS_ERRORS.iter().find(|(k, _)| *k == kind) {
-                    let said = field("error");
+                    // ElevenLabs sends the words alone; an error OpenRouter makes itself can hold them in an object.
+                    let said = evt.pointer("/error/message").and_then(Value::as_str).unwrap_or_else(|| field("error"));
                     let message = if said.is_empty() { kind.to_owned() } else { said.to_owned() };
                     let fatal = *fatal || is_fatal(&message);
                     return (out, Some(Fault { message, fatal }));
