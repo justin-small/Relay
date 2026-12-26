@@ -393,7 +393,7 @@ pub fn issues(devices: &[Value], sources: &[Value]) -> Vec<Value> {
         for p in g["ports"].as_array().into_iter().flatten() {
             let Some(warn) = p["warn"].as_str().filter(|w| !w.is_empty()) else { continue };
             let who = by_mac.get(p["client_mac"].as_str().unwrap_or("")).copied();
-            let named = who.map(&name).or_else(|| p["client"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)).unwrap_or_else(|| format!("Port {}", p["port"]));
+            let named = who.map(name).or_else(|| p["client"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)).unwrap_or_else(|| format!("Port {}", p["port"]));
             out.push(json!({"level": "warn", "kind": "port", "title": format!("{named}: {} port {}", name(g), p["port"]), "detail": warn,
                 "device": who.map_or(&g["id"], |w| &w["id"]), "port": p["port"], "switch": g["id"]}));
         }

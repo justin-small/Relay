@@ -96,6 +96,10 @@ x509-parser = "0.16"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
 
+# Memory for the server on Linux (#1214, `allocator` in src/lib.rs). It is built for one page size, so only for the processor it was tried on.
+[target.'cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))'.dependencies]
+tikv-jemallocator = { version = "0.6", features = ["background_threads"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 

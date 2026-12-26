@@ -1564,6 +1564,9 @@ No release needs Python. `launch.rs` is the whole start and stop; `relay-server`
   `.cargo/config.toml` and `build.rs` repeat the linker flags libwebrtc needs.
 - **Linux service.** The release publishes `Relay-server-<tag>-linux-{x64,arm64}.tar.gz`, built in a Debian 12 container.
   `tools/install-service.sh` installs the binary from it.
+- **Memory on Linux (#1214).** On x64 the server and the desktop app use jemalloc (`ALLOCATOR` in `lib.rs`), because glibc's
+  allocator keeps what a burst used. arm64 still uses glibc's: jemalloc is built for one memory page size, and arm64 computers
+  differ in theirs (a Raspberry Pi 5 uses 16 KB). macOS and Windows use the system's.
 - **Files beside the program.** `app/{templates,static}` and `app/modules/*/{templates,static}`, `config.example.json` and
   `blocklist.txt` (`tools/stage_files.py`).
 - **Not ported:** the network-settings move of #540 (it was never in a release), and Python's remaking of a deleted

@@ -640,6 +640,42 @@ async fn a_tcp_desk_that_stops_answering_is_not_connected() {
     assert_eq!(s.control("sq", "mute", Some("in1"), &json!(false)), NOT_CONNECTED, "a mute does not look done");
 }
 
+/// One thread for Relay and the desks, so that blocking it holds up everything, as a computer too busy to run Relay does (#1211).
+#[tokio::test]
+async fn a_desk_is_not_called_lost_because_relay_was_held_up() {
+    let (fah, fya, fsq) = (fakes::avantis().await, fakes::yamaha_cl().await, fakes::sq().await);
+    let (fx, fw) = (Osc::start(false).await, Osc::start(true).await);
+    fx.set("/ch/01/config/name", Arg::from("Lead"));
+    fw.set("/$ctl/lib/$actidx", Arg::Int(2));
+    fw.set("/ch/1/name", Arg::from("Choir"));
+    let waits = Tuning { keepalive: Duration::from_millis(100), lost: Duration::from_secs(1), ..tuning() };
+    let r = rig_with(
+        json!({"desks": [desk("av", "FOH", "avantis", fah.port), desk("cl", "Monitors", "cl5", fya.wire.port), desk("sq", "Youth", "sq5", fsq.wire.port),
+            desk("x", "Chapel", "x32", fx.port), desk("w", "Hall", "wing", fw.port)]}),
+        waits,
+    );
+    r.start().await;
+    let desks: Vec<_> = ["av", "cl", "sq", "x", "w"].into_iter().map(|id| (id, r.service().desk(id).expect("desk"))).collect();
+    wait_for("every desk is read", || desks.iter().all(|(_, d)| d.driver.connected() && d.mirror.strip("in1").is_some_and(|i| i.name.is_some() || i.muted.is_some()))).await;
+    // Twice, so that the second finds asks already counted.
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(1500)); // allow-sleep: holds up the one thread, longer than a silent desk is given
+        let heard = (fah.heard().len(), fya.wire.heard().len(), fsq.wire.heard().len(), fx.times_heard("/xremote"), fw.times_heard("/*S"));
+        wait_for("every desk is asked again", || {
+            for (id, d) in &desks {
+                assert!(d.driver.connected(), "{id} is not lost: Relay had not asked it anything");
+            }
+            fah.heard().len() > heard.0 && fya.wire.heard().len() > heard.1 && fsq.wire.heard().len() > heard.2 && fx.times_heard("/xremote") > heard.3 + 2 && fw.times_heard("/*S") > heard.4 + 2
+        })
+        .await;
+        // What was missed meanwhile is read: a UDP desk is asked for everything again after a gap.
+        fx.set("/ch/01/config/name", Arg::from("Alto"));
+        std::thread::sleep(Duration::from_millis(400)); // allow-sleep: a gap longer than two asks
+        wait_for("the X32 is read again", || desks[3].1.mirror.strip("in1").is_some_and(|i| i.name.as_deref() == Some("Alto"))).await;
+        fx.set("/ch/01/config/name", Arg::from("Lead"));
+    }
+}
+
 #[test]
 fn what_a_desk_said_before_an_outage_is_unknown_after_it() {
     let m = Mirror::new(model("avantis").unwrap());
