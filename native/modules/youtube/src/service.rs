@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use crate::account::{Account, Fail};
+use crate::expected::Watch;
 use crate::http::Http;
 use crate::settings::{clean_settings, public};
 use crate::{now, KEY};
@@ -121,6 +122,8 @@ pub struct Service {
     wake: Notify,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     waits: Waits,
+    /// The stream the operator expects (`expected.rs`).
+    expect: Mutex<Watch>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -129,7 +132,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Service {
     pub fn new(host: Host, account: Arc<Account>, http: Http, api: String, waits: Waits) -> Arc<Self> {
-        Arc::new(Self { host, account, http, api, state: Mutex::new(State::default()), wake: Notify::new(), task: Mutex::new(None), waits })
+        Arc::new(Self { host, account, http, api, state: Mutex::new(State::default()), wake: Notify::new(), task: Mutex::new(None), waits, expect: Mutex::default() })
+    }
+
+    pub(crate) fn expect(&self) -> std::sync::MutexGuard<'_, Watch> {
+        lock(&self.expect)
     }
 
     pub fn settings(&self) -> Value {
@@ -153,6 +160,7 @@ impl Service {
             let _ = t.await;
         }
         self.account.close().await;
+        *self.expect() = Watch::default();
         {
             let mut s = lock(&self.state);
             s.broadcasts.clear();
@@ -255,7 +263,7 @@ impl Service {
     }
 
     /// The last good answer is too old to say whether the channel is live.
-    fn stale(&self, at: f64) -> bool {
+    pub(crate) fn stale(&self, at: f64) -> bool {
         let checked = lock(&self.state).checked_at;
         checked == 0.0 || at - checked > self.waits.stale_checks * self.every()
     }
@@ -277,8 +285,18 @@ impl Service {
 
     // ---------------------------------------------------------------- one check
     pub async fn check(&self) {
+        self.check_as(false).await;
+    }
+
+    /// Check now: the expected stream is asked for too, whatever the time.
+    pub async fn check_now(&self) {
+        self.check_as(true).await;
+    }
+
+    async fn check_as(&self, asked: bool) {
         let at = now();
         if !self.account.connected() {
+            *self.expect() = Watch::default();
             {
                 let mut s = lock(&self.state);
                 s.broadcasts.clear();
@@ -293,7 +311,7 @@ impl Service {
             self.publish();
             return;
         }
-        let failed = match self.read(at).await {
+        let failed = match self.read(at, asked).await {
             Ok(failed) => failed,
             Err(Fail::NeedsSignIn(_)) => {
                 let mut s = lock(&self.state);
@@ -316,7 +334,7 @@ impl Service {
     }
 
     /// `true`: no usable answer, so try again soon.
-    async fn read(&self, at: f64) -> Result<bool, Fail> {
+    async fn read(&self, at: f64, asked: bool) -> Result<bool, Fail> {
         let token = self.account.token().await?;
         let url = format!("{}/liveBroadcasts?part=id,snippet,status&broadcastStatus=active&broadcastType=all&maxResults=5", self.api);
         let (status, d) = self.account.call(&url, None, &token).await?;
@@ -325,10 +343,13 @@ impl Service {
             if found.iter().any(|b| b.live) {
                 self.viewers(&mut found, &token).await?;
             }
-            let mut s = lock(&self.state);
-            s.broadcasts = found;
-            s.problem.clear();
-            s.checked_at = at;
+            {
+                let mut s = lock(&self.state);
+                s.broadcasts.clone_from(&found);
+                s.problem.clear();
+                s.checked_at = at;
+            }
+            self.check_expected(&found, at, asked).await;
             Ok(false)
         } else {
             Ok(self.refused(status, &d, at))
@@ -355,7 +376,7 @@ impl Service {
         Ok(())
     }
 
-    fn refused(&self, status: u16, d: &Value, at: f64) -> bool {
+    pub(crate) fn refused(&self, status: u16, d: &Value, at: f64) -> bool {
         let why = reasons(d);
         let mut s = lock(&self.state);
         if status == 401 {
@@ -460,7 +481,7 @@ impl Service {
     }
 }
 
-fn broadcasts_of(d: &Value) -> Vec<Broadcast> {
+pub(crate) fn broadcasts_of(d: &Value) -> Vec<Broadcast> {
     let cut = |v: &Value, n: usize| v.as_str().unwrap_or("").chars().take(n).collect::<String>();
     d["items"]
         .as_array()

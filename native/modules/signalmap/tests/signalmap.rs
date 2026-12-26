@@ -92,9 +92,53 @@ fn the_join_says_what_live_routing_does_with_each_line() {
     assert!(off["rows"].as_array().unwrap().iter().all(|r| r["live"]["state"] == "unknown"), "with Dante off every line is unknown");
     assert_eq!((&off["counts"], &off["unpatched"]), (&json!({"unknown": 5}), &json!([])));
     assert_eq!(join(&[], None)["counts"], json!({"unknown": 0}), "an empty list counted as Python did");
-    let twin = vec![json!({"name": "A", "reachable": true, "transmit": ["Kick"], "subscriptions": []}), json!({"name": "B", "reachable": true, "transmit": ["Kick"], "subscriptions": []})];
-    let live = &join(&rows[..1], Some(&twin))["rows"][0]["live"];
-    assert_eq!((live["source"].clone(), live["why"].as_str().unwrap().to_owned()), (json!("Kick@A"), "No receive channel listens to it. Another channel has the same name.".to_owned()), "the first of two channels with a name, and a word about the other");
+}
+
+/// #1227: two transmitters with one channel name, and the desk's receive channel on the second. The first used to be taken.
+#[test]
+fn two_channels_with_one_name_are_ambiguous_and_never_ok() {
+    let twin = vec![
+        json!({"key": "a", "name": "A", "model": "DT168", "ips": ["10.0.0.1"], "reachable": true, "transmit": ["Kick", "Snare"], "subscriptions": []}),
+        json!({"key": "b", "name": "B", "ips": ["10.0.0.2"], "reachable": false, "missed": 1, "transmit": ["kick"], "subscriptions": []}),
+        json!({"key": "desk", "name": "Desk", "reachable": true, "transmit": [], "subscriptions": [{"channel": 1, "status": "ok", "source": "Kick@A"}, {"channel": 2, "status": "ok", "source": "Snare@A"}]}),
+    ];
+    let rows: Vec<Value> = ["Kick", "Snare", "Kick@A"].iter().map(|n| json!({"ch": "1", "name": n, "port": "", "socket": "", "upstream": ""})).collect();
+    let j = join(&rows, Some(&twin));
+    assert_eq!(j["counts"], json!({"ambiguous": 1, "ok": 2}), "counted apart; a unique name and one written with its device are as they were");
+    let live = &j["rows"][0]["live"];
+    assert_eq!((&live["source"], &live["receivers"]), (&json!(""), &json!([])), "neither is chosen");
+    assert_eq!(live["why"], "2 Dante channels have this name. Write it as Kick@A in the patch list to say which one.");
+    let receiver = json!([{"device": "Desk", "channel": 1, "status": "ok", "relay": false}]);
+    assert_eq!(
+        live["candidates"],
+        json!([
+            {"source": "Kick@A", "device": "A", "ips": ["10.0.0.1"], "model": "DT168", "reachable": true, "missed": false, "via": null, "receivers": receiver},
+            {"source": "kick@B", "device": "B", "ips": ["10.0.0.2"], "model": "", "reachable": false, "missed": true, "via": null, "receivers": []}])
+    );
+    assert_eq!(j["unpatched"], json!([]));
+    let hops = patch::hops(j["rows"].as_array().unwrap(), &twin);
+    assert_eq!((&hops[0]["state"], &hops[0]["to"]["name"], &hops[1]["state"]), (&json!("unknown"), &json!("More than one channel has this name"), &json!("ok")));
+
+    // The old box leaves the list: the name is unique again. With Dante off nothing is known, so nothing is called ambiguous.
+    assert_eq!(join(&rows[..1], Some(&[twin[0].clone(), twin[2].clone()]))["counts"], json!({"ok": 1}));
+    assert_eq!(join(&rows, None)["counts"], json!({"unknown": 3}));
+}
+
+/// #1227: a box replaced by one of the same Dante name at another address, while UniFi still lists the old one. None of it needs a hardware address.
+#[test]
+fn a_replaced_devices_switch_port_follows_its_address_or_is_not_said() {
+    let boxed = |ip: &str| vec![json!({"name": "StageBox-1", "reachable": true, "transmit": ["Kick"], "subscriptions": [], "ips": [ip]})];
+    let mut list = unifi();
+    list.push(json!({"ip": "10.0.0.12", "name": "box", "uplink_mac": "sw", "uplink_port": 8}));
+    assert_eq!(patch::switch_ports(&boxed("10.0.0.12"), Some(&list))["StageBox-1"]["port"], 8, "the new address is the new port");
+    list.push(json!({"ip": "10.0.0.11", "name": "box", "uplink_mac": "sw", "uplink_port": 9}));
+    assert!(patch::switch_ports(&boxed("10.0.0.11"), Some(&list)).is_empty(), "one address on two ports: neither is said");
+    list.pop();
+    list.push(json!({"ip": "10.0.0.11", "name": "box again", "uplink_mac": "sw", "uplink_port": 7}));
+    // Entries that give no port are no second opinion.
+    list.push(json!({"ip": "10.0.0.11", "name": "no switch", "uplink_mac": "", "uplink_port": 9}));
+    list.push(json!({"ip": "10.0.0.11", "name": "no port", "uplink_mac": "other", "uplink_port": null}));
+    assert_eq!(patch::switch_ports(&boxed("10.0.0.11"), Some(&list))["StageBox-1"]["port"], 7, "two entries that agree");
 }
 
 fn unifi() -> Vec<Value> {
@@ -127,7 +171,7 @@ fn the_switch_port_a_dante_device_is_plugged_into() {
 }
 
 fn desk() -> Value {
-    json!({"desk": "d1", "name": "Avantis", "model": "avantis", "file": "show.tar.gz", "inputs": [
+    json!({"desk": "d1", "name": "Avantis", "model": "avantis", "file": "show.tar.gz", "read_at": 1000.5, "inputs": [
         {"channel": 1, "name": "Kick", "named": true, "source": {"kind": "io_port", "port": 1, "socket": 3, "label": "I/O Port 1 socket 3"}},
         {"channel": 2, "name": "2", "named": false, "source": {"kind": "local", "port": null, "socket": 2, "label": "Local XLR 2"}},
         {"channel": 3, "name": "Snare Top", "named": true, "source": {"kind": "local", "port": null, "socket": 3, "label": "Local XLR 3"}}]})
@@ -295,6 +339,25 @@ async fn a_second_save_replaces_the_first_and_an_empty_dante_is_not_scanned() {
 }
 
 #[tokio::test]
+async fn a_list_saved_before_origins_were_kept_is_still_there() {
+    let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    sqlx::raw_sql(include_str!("../../../../app/modules/signalmap/migrations/0001_patch.sql")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "create table schema_migrations (namespace text not null, version text not null, applied_at text not null default '', primary key (namespace, version));
+         insert into schema_migrations (namespace, version) values ('signalmap', '0001_patch');
+         insert into signalmap_patch (id, saved_at, saved_by, source) values (1, '2026-01-01T10:00:00Z', 'Ada', '1,Kick');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    migrate(&pool).await.unwrap();
+    migrate(&pool).await.unwrap();
+    let r = rig().await;
+    r.module.use_database(Some(pool));
+    assert_eq!(r.get().await.1["saved"], json!({"at": "2026-01-01T10:00:00Z", "by": "Ada", "text": "1,Kick", "origin": null}));
+}
+
+#[tokio::test]
 async fn without_a_database_the_page_says_so() {
     let r = rig().await;
     r.module.use_database(None);
@@ -310,7 +373,7 @@ async fn importing_a_desks_patch() {
     let d = desk();
     r.host.provide("audio_mixers", "patch.audio_mixers", Arc::new(PatchList(Box::new(move || vec![d.clone()]))));
     let (_, v) = r.get().await;
-    assert_eq!(v["desks"], json!([{"id": "d1", "name": "Avantis", "model": "avantis", "file": "show.tar.gz", "channels": 2}]), "the desk is offered");
+    assert_eq!(v["desks"], json!([{"id": "d1", "name": "Avantis", "model": "avantis", "file": "show.tar.gz", "read_at": 1000.5, "channels": 2}]), "the desk is offered");
     r.role("viewer");
     assert_eq!(r.post("import", json!({"desk": "d1"})).await.0, StatusCode::FORBIDDEN, "a viewer cannot import (403)");
     r.role("admin");
@@ -318,6 +381,15 @@ async fn importing_a_desks_patch() {
     let (s, v) = r.post("import", json!({"desk": "d1"})).await;
     assert_eq!((s, names(v["rows"].as_array().unwrap(), &["name"])), (StatusCode::OK, vec![row(&["Kick"]), row(&["Snare Top"])]), "the list is the desk's");
     assert!(r.board.notes.lock().unwrap().iter().any(|n| n == &("signalmap.save".to_owned(), "Imported Avantis's patch of 2 rows".to_owned())), "and it is in the audit trail");
+    let from = |newer: bool| json!({"desk": "d1", "name": "Avantis", "file": "show.tar.gz", "read_at": 1000.5, "newer": newer});
+    assert_eq!(v["saved"]["origin"], from(false), "with the show it came from and when that was read");
+    let mut again = desk();
+    again["read_at"] = json!(2000.0);
+    r.host.provide("audio_mixers", "patch.audio_mixers", Arc::new(PatchList(Box::new(move || vec![again.clone()]))));
+    assert_eq!(r.get().await.1["saved"]["origin"], from(true), "the desk's show was read again since: the list is still the old one, and says so");
+    r.host.withdraw_all("audio_mixers");
+    assert_eq!(r.get().await.1["saved"]["origin"], from(false), "it is kept with the sound desk module off");
+    assert_eq!(r.put(json!({"text": "1,Kick"})).await.1["saved"]["origin"], Value::Null, "a list saved by hand is nobody's show");
     let empty = json!({"desk": "e", "name": "Empty", "model": "x", "inputs": [{"channel": 1, "name": "1", "named": false, "source": {}}]});
     r.host.provide("audio_mixers", "patch.audio_mixers", Arc::new(PatchList(Box::new(move || vec![empty.clone()]))));
     assert_eq!(r.post("import", json!({"desk": "e"})).await, (StatusCode::BAD_REQUEST, json!({"detail": "That show has no named input channels."})), "a show with no names");

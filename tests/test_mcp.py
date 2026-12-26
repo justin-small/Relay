@@ -54,10 +54,10 @@ def waiting(person):
     return person.get(f"{API}/approvals").json()["approvals"]
 
 
-def answered(mcp, person, name, yes):
+def answered(mcp, person, name, yes, arguments=None):
     """Call a confirm tool, answer it on the page while it waits, and give what the client got."""
     got = {}
-    thread = threading.Thread(target=lambda: got.update(zip(("error", "text"), mcp.call(name))))
+    thread = threading.Thread(target=lambda: got.update(zip(("error", "text"), mcp.call(name, arguments))))
     thread.start()
     check("it waits on the page", wait_for(lambda: waiting(person)), waiting(person))
     asked = waiting(person)[0]
@@ -117,6 +117,18 @@ with Live(config={"modules": {"mcp": {"enabled": True}, "propresenter": {"enable
         got, _ = answered(mcp, owner, "captions-stop", True)
         eq("a yes runs it", got["error"], False)
         eq("nothing is left waiting", waiting(owner), [])
+
+    with section("a no changes nothing"):
+        def text_size():
+            return owner.get("/api/admin/state").json()["config"]["default_font_px"]
+
+        before = text_size()
+        wanted = {"default_font_px": before + 5}
+        got, _ = answered(mcp, owner, "captions-font_size", False, wanted)
+        eq("the write is not run", (got["error"], got["text"]), (True, "Not run: the person said no."))
+        eq("and the setting is as it was", text_size(), before)
+        got, _ = answered(mcp, owner, "captions-font_size", True, wanted)
+        eq("the same write with a yes changes it", (got["error"], text_size()), (False, before + 5))
 
     with section("a key cannot say yes"):
         held = {}

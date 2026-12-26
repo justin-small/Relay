@@ -4,6 +4,8 @@
 use serde_json::{json, Value};
 
 pub const MOST: usize = 512;
+/// Said of a device known only by its name at a new address.
+pub const NAME_ONLY: &str = "Matched by name at a new address. Its hardware address was not read, so it may be a replacement.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
@@ -58,6 +60,12 @@ pub fn merge(known: &mut Vec<Value>, answers: &[Seen], now: u64) {
             if fresh[table].as_array().is_some_and(Vec::is_empty) && old[table].is_array() {
                 fresh[table] = old[table].clone();
             }
+        }
+        // Only its name ties it to the old entry's hardware address, and it is somewhere new: an identical replacement looks just the same. It says so
+        // until a hardware address is read.
+        let moved = old["last"].as_u64() != Some(now) && !strings(&old["ips"]).contains(&seen.ip);
+        if seen.macs.is_empty() && !strings(&old["macs"]).is_empty() && (moved || old["note"] == NAME_ONLY) {
+            fresh["note"] = json!(NAME_ONLY);
         }
         // Seen twice in this search: it answers on both addresses.
         if old["last"].as_u64() == Some(now) {

@@ -35,7 +35,7 @@ use crate::service::{Service, Tuning};
 pub const MANIFEST: Manifest = Manifest {
     id: "unifi",
     name: "UniFi",
-    version: "1.1.0",
+    version: "1.2.0",
     summary: "Reads the church's UniFi network, read-only: internet health, switch ports and PoE, Wi-Fi, NDI and Dante traffic, firmware, the console's change log, and who is on the network.",
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#unifi",

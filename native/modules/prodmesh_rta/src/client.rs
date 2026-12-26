@@ -37,11 +37,52 @@ pub struct Timing {
     pub open: Duration,
     /// How long one read waits before the client looks at the clock again.
     pub poll: Duration,
+    /// How long a reading counts as current: as long as core's meters show one (`relay-audio`'s `EXTERNAL_STALE`).
+    pub fresh: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { backoff: [1, 2, 4, 8, 15].map(Duration::from_secs).to_vec(), quiet: Duration::from_secs(30), open: Duration::from_secs(5), poll: Duration::from_secs(1) }
+        Self { backoff: [1, 2, 4, 8, 15].map(Duration::from_secs).to_vec(), quiet: Duration::from_secs(30), open: Duration::from_secs(5), poll: Duration::from_secs(1), fresh: Duration::from_secs(5) }
+    }
+}
+
+/// What the analyser's messages amount to, apart from whether it is connected. Only a level or a spectrum is a reading: a signal state or a loudness
+/// figure is not one, and neither is a message Relay cannot read. A very quiet reading is still a reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Feed {
+    /// No message yet.
+    #[default]
+    Never,
+    /// Messages arrive, and none could be read.
+    Unrecognized,
+    /// Messages are read, and none has held a level or a spectrum.
+    SignalOnly,
+    Receiving,
+    /// There were readings, and there are none now. This outlives a connection, so an analyser that comes back without them is not called new.
+    Lost,
+}
+
+impl Feed {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Unrecognized => "unrecognized",
+            Self::SignalOnly => "signal_only",
+            Self::Receiving => "receiving",
+            Self::Lost => "lost",
+        }
+    }
+
+    /// What the page, the status and the test say while connected.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::Never => "Connected, but nothing has arrived yet.",
+            Self::Unrecognized => "Connected, but Relay cannot read what arrives.",
+            Self::SignalOnly => "Connected, but no sound level or spectrum has arrived.",
+            Self::Receiving => "Readings are arriving.",
+            Self::Lost => "Connected, but the readings have stopped.",
+        }
     }
 }
 
@@ -50,10 +91,24 @@ struct State {
     connected: bool,
     error: &'static str,
     signal: String,
-    lufs: Option<f64>,
+    lufs: Option<(f64, Instant)>,
     messages: u64,
     unknown: u64,
     samples: Vec<String>,
+    /// When the last level or spectrum came, on this connection or an earlier one.
+    read: Option<Instant>,
+}
+
+impl State {
+    fn feed(&self, fresh: Duration) -> Feed {
+        match self.read {
+            Some(at) if at.elapsed() <= fresh => Feed::Receiving,
+            Some(_) => Feed::Lost,
+            None if self.messages == 0 => Feed::Never,
+            None if self.messages == self.unknown => Feed::Unrecognized,
+            None => Feed::SignalOnly,
+        }
+    }
 }
 
 /// What the admin page shows of a client.
@@ -66,6 +121,9 @@ pub struct Seen {
     pub messages: u64,
     pub unknown: u64,
     pub samples: Vec<String>,
+    pub feed: Feed,
+    /// Whole seconds since the last reading.
+    pub reading_age: Option<u64>,
 }
 
 pub struct Client {
@@ -106,7 +164,26 @@ impl Client {
 
     pub fn seen(&self) -> Seen {
         let s = self.lock();
-        Seen { connected: s.connected, error: s.error, signal: s.signal.clone(), lufs: s.lufs, messages: s.messages, unknown: s.unknown, samples: s.samples.clone() }
+        Seen {
+            connected: s.connected,
+            error: s.error,
+            signal: s.signal.clone(),
+            lufs: s.lufs.filter(|(_, at)| at.elapsed() <= self.timing.fresh).map(|(v, _)| v),
+            messages: s.messages,
+            unknown: s.unknown,
+            samples: s.samples.clone(),
+            feed: s.feed(self.timing.fresh),
+            reading_age: s.read.map(|at| at.elapsed().as_secs()),
+        }
+    }
+
+    /// Take over when the last reading came from the client this one replaces, when both follow the same address: a changed network port does not make
+    /// a feed that worked a feed never heard.
+    pub fn follow_on(&self, old: &Self) {
+        if self.url == old.url {
+            let read = old.lock().read;
+            self.lock().read = read;
+        }
     }
 
     async fn run(&self) {
@@ -188,8 +265,11 @@ impl Client {
         if !got.signal.is_empty() {
             s.signal = got.signal;
         }
-        if got.lufs.is_some() {
-            s.lufs = got.lufs;
+        if let Some(lufs) = got.lufs {
+            s.lufs = Some((lufs, Instant::now()));
+        }
+        if !got.reading.is_empty() {
+            s.read = Some(Instant::now());
         }
         drop(s);
         if !got.reading.is_empty() {

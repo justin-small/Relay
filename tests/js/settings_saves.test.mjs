@@ -149,6 +149,51 @@ describe("the YouTube page", () => {
     assert.match(intro, /Relay reads whether it is live, and schedules streams if you turn that on\./);
     assert.doesNotMatch(intro, /only reads/);
   });
+
+  describe("the expected stream (#1224)", () => {
+    const watch = (id) => "https://www.youtube.com/watch?v=" + id;
+    const live = { account: { state: "connected" }, settings: { live_s: 60, idle_s: 600 }, broadcasts: [], live: true, checked_at: 1,
+      expected: { id: "AAAAAAAAAA1", title: "Sunday Worship", start: 1, watch: watch("AAAAAAAAAA1"), state: "ready", checked_at: 1, verdict: "waiting",
+        words: "YouTube says this stream has not started.", others: [{ title: "Last week", watch: watch("BBBBBBBBBB2") }],
+        encoder: { name: "Stream PC", sending: true, event: "different", words: "The encoder is set to a different stream." } },
+      choose: { id: "AAAAAAAAAA1", title: "Sunday Worship", start: 1, encoder: "enc_1", streams: [{ id: "CCCCCCCCCC3", title: "Evening", start: 2 }], encoders: [] } };
+    const open = async (data, manage = true) => {
+      const ticks = [];
+      const p = page("../../app/modules/youtube/static/youtube.js", async () => [200, data], { relayCan: () => manage, RelayOAuth: { mount() {} }, setInterval: (f) => ticks.push(f) });
+      await settle();
+      return { ...p, ticks };
+    };
+
+    it("links the expected stream first and names the other live one", async () => {
+      const p = await open(live, false);
+      const links = p.$("ytExpectedNow").all().filter((n) => n.tagName === "A").map((n) => [n.textContent.trim(), n.href || n.attrs.href]);
+      assert.match(links[0][0], /^Open the expected stream/);
+      assert.deepEqual(links.map((l) => l[1]), [watch("AAAAAAAAAA1"), watch("BBBBBBBBBB2")]);
+      const text = p.$("ytExpectedNow").textContent;
+      assert.match(text, /Not live/);
+      assert.match(text, /Stream PC, sending/);
+      assert.match(text, /set to a different stream/);
+      assert.match(text, /Also live, and not the expected stream: Last week/);
+      assert.equal(p.$("ytExpectedNow").all().some((n) => n.tagName === "BUTTON"), false, "nothing here can stop or start a stream");
+    });
+
+    it("keeps a saved stream and encoder that are not listed, and a choice across a refresh", async () => {
+      const p = await open(live);
+      const picks = () => p.$("ytExpectedForm").all().filter((n) => n.tagName === "SELECT");
+      assert.deepEqual(picks().map((s) => s.value), ["AAAAAAAAAA1", "enc_1"]);
+      picks()[0].value = "CCCCCCCCCC3";
+      p.ticks.forEach((f) => f());
+      await settle();
+      await p.find("ytExpectedForm", "Save").onclick();
+      assert.deepEqual(p.puts().at(-1), { method: "PUT", path: "/api/admin/youtube/expected", body: { id: "CCCCCCCCCC3", encoder: "enc_1" } });
+    });
+
+    it("shows no choice to someone who may not make it", async () => {
+      const { choose, ...seen } = live;
+      const p = await open(seen, false);
+      assert.equal(p.$("ytExpectedForm").hidden, true);
+    });
+  });
 });
 
 describe("Racks and closets", () => {

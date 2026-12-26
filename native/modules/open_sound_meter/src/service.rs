@@ -18,29 +18,83 @@ pub const SOURCE: &str = "open_sound_meter";
 pub const LABEL: &str = "Open Sound Meter";
 const MAX_UNKNOWN: usize = 5;
 const SAMPLE_BYTES: usize = 200;
-const HEARD: Duration = Duration::from_secs(5);
+/// How long a reading counts as current: as long as core's meters show one (`relay-audio`'s `EXTERNAL_STALE`).
+pub const FRESH: Duration = Duration::from_secs(5);
 const ERROR_PAUSE: Duration = Duration::from_millis(50);
+
+/// What the packets amount to. A packet arriving is not a reading: only one with a level in it is, however low the level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+    /// No packet yet.
+    Never,
+    /// Packets have come, and none held a level.
+    Unrecognized,
+    Receiving,
+    /// There were readings. Nothing at all arrives now.
+    Lost,
+    /// There were readings. Packets still arrive, and none holds a level.
+    LostUnrecognized,
+}
+
+impl Feed {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Unrecognized => "unrecognized",
+            Self::Receiving => "receiving",
+            Self::Lost | Self::LostUnrecognized => "lost",
+        }
+    }
+
+    /// What the page and the test say.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::Never => "Nothing heard yet. Check Open Sound Meter is broadcasting to this address and port.",
+            Self::Unrecognized => "Packets have arrived, but Relay found no sound level in them.",
+            Self::Receiving => "Readings are arriving.",
+            Self::Lost => "The readings have stopped. Nothing is arriving now.",
+            Self::LostUnrecognized => "The readings have stopped. Packets still arrive, but Relay finds no sound level in them.",
+        }
+    }
+}
 
 struct State {
     settings: Value,
     packets: u64,
     unknown: u64,
     samples: Vec<String>,
+    /// When the last packet of any kind came.
+    heard: Option<Instant>,
+    /// When the last packet with a level in it came.
     last: Option<Instant>,
     error: String,
     task: Option<JoinHandle<()>>,
     running: bool,
 }
 
+impl State {
+    fn feed(&self, fresh: Duration) -> Feed {
+        let recent = |at: Option<Instant>| at.is_some_and(|t| t.elapsed() <= fresh);
+        match (self.last.is_some(), self.heard.is_some()) {
+            (true, _) if recent(self.last) => Feed::Receiving,
+            (true, _) if recent(self.heard) => Feed::LostUnrecognized,
+            (true, _) => Feed::Lost,
+            (false, true) => Feed::Unrecognized,
+            (false, false) => Feed::Never,
+        }
+    }
+}
+
 pub struct Service {
     host: Host,
+    fresh: Duration,
     state: Mutex<State>,
 }
 
 impl Service {
-    pub fn new(host: Host) -> Arc<Self> {
-        let state = State { settings: clean_settings(&Value::Null), packets: 0, unknown: 0, samples: Vec::new(), last: None, error: String::new(), task: None, running: false };
-        Arc::new(Self { host, state: Mutex::new(state) })
+    pub fn new(host: Host, fresh: Duration) -> Arc<Self> {
+        let state = State { settings: clean_settings(&Value::Null), packets: 0, unknown: 0, samples: Vec::new(), heard: None, last: None, error: String::new(), task: None, running: false };
+        Arc::new(Self { host, fresh, state: Mutex::new(state) })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -73,12 +127,16 @@ impl Service {
         if let Some(t) = st.task.take() {
             t.abort();
         }
+        // Listening again in the same place (its network port moved) does not make a feed that worked a feed never heard.
+        if (&st.settings["port"], &st.settings["group"]) != (&settings["port"], &settings["group"]) {
+            st.last = None;
+        }
         st.settings = settings.clone();
         st.error.clear();
         st.packets = 0;
         st.unknown = 0;
         st.samples.clear();
-        st.last = None;
+        st.heard = None;
         let port = u16::try_from(settings["port"].as_i64().unwrap_or(0)).unwrap_or(0);
         let group = settings["group"].as_str().filter(|g| !g.is_empty()).and_then(|g| g.parse().ok());
         let options = UdpOptions { port, reuse: true, group, ..UdpOptions::default() };
@@ -109,6 +167,7 @@ impl Service {
         let task = {
             let mut st = self.lock();
             st.running = false;
+            st.last = None;
             st.task.take()
         };
         if let Some(t) = task {
@@ -130,6 +189,7 @@ impl Service {
         let (weighting, response, warn, limit) = {
             let mut st = self.lock();
             st.packets += 1;
+            st.heard = Some(Instant::now());
             let s = &st.settings;
             (s["weighting"].as_str().unwrap_or("A").to_owned(), s["response"].as_str().unwrap_or("slow").to_owned(), s["warn_db"].clone(), s["limit_db"].clone())
         };
@@ -158,7 +218,11 @@ impl Service {
         out["packets"] = json!(st.packets);
         out["unknown"] = json!(st.unknown);
         out["samples"] = json!(st.samples);
-        out["heard"] = json!(st.last.is_some_and(|t| t.elapsed() < HEARD));
+        let feed = st.feed(self.fresh);
+        out["heard"] = json!(feed == Feed::Receiving);
+        out["feed"] = json!(feed.id());
+        out["feed_detail"] = json!(feed.sentence());
+        out["reading_age"] = json!(st.last.map(|t| t.elapsed().as_secs()));
         out
     }
 
@@ -173,7 +237,12 @@ impl Service {
         if s["heard"] == json!(true) {
             return Health::new(HealthState::Ok, "Receiving readings");
         }
-        Health::new(HealthState::Warn, "Listening, nothing heard yet")
+        let detail = match s["feed"].as_str() {
+            Some("lost") => "Listening, but the readings have stopped",
+            Some("unrecognized") => "Listening, but no sound level was found in what arrived",
+            _ => "Listening, nothing heard yet",
+        };
+        Health::new(HealthState::Warn, detail)
     }
 
     /// The connection test (`Module.test`).
@@ -182,9 +251,6 @@ impl Service {
         if let Some(e) = s["error"].as_str().filter(|e| !e.is_empty()) {
             return json!({"ok": false, "detail": e});
         }
-        if s["heard"] == json!(true) {
-            return json!({"ok": true, "detail": "Readings are arriving."});
-        }
-        json!({"ok": false, "detail": "Nothing heard yet. Check Open Sound Meter is broadcasting to this address and port."})
+        json!({"ok": s["heard"], "detail": s["feed_detail"]})
     }
 }

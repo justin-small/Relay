@@ -140,6 +140,52 @@ async fn the_routes_run_the_clock_and_the_stream_follows_it() {
     assert!(module.stream("other", &Default::default(), &HeaderMap::default()).is_none());
 }
 
+fn relay() -> StageTimer {
+    let module = StageTimer::new();
+    let host = Host::new(Shutdown::new());
+    host.set_authorizer(Arc::new(Everyone));
+    module.attach(&host);
+    module
+}
+
+fn follow(m: &StageTimer) -> Body {
+    m.stream("stage", &Default::default(), &HeaderMap::default()).expect("its stream").into_body()
+}
+
+/// #1234: a screen that comes back is told of the same clock; after a restart it is told of another, which is clear.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_that_reconnects_gets_the_same_clock_and_after_a_restart_a_cleared_one() {
+    let before = relay();
+    send(&before, "POST", "/api/admin/stage-timer/do/set", r#"{"seconds":600,"label":"Sermon"}"#).await;
+    send(&before, "POST", "/api/admin/stage-timer/do/start", "").await;
+    send(&before, "POST", "/api/admin/stage-timer/do/message", r#"{"text":"Wrap up"}"#).await;
+    let first = next(&mut follow(&before)).await;
+    let again = next(&mut follow(&before)).await;
+    for key in ["at", "running", "total", "label", "message", "run"] {
+        assert_eq!(again[key], first[key], "{key} after a reconnect");
+    }
+    assert!(again["running"] == true && again["run"].is_u64());
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await; // allow-sleep: the next start is at a later millisecond
+    let after = next(&mut follow(&relay())).await;
+    assert_ne!(after["run"], first["run"]);
+    assert_eq!((&after["running"], &after["held"], &after["total"], &after["label"], &after["message"]), (&json!(false), &json!(0), &json!(0), &json!(""), &Value::Null));
+}
+
+/// The signage apps take anything on this stream for the clock, so only a follower that asks is sent more than a comment.
+#[tokio::test(start_paused = true)]
+async fn only_a_follower_that_asks_is_sent_a_heartbeat_it_can_read() {
+    let module = relay();
+    let asks = std::collections::BTreeMap::from([("ping".to_owned(), "1".to_owned())]);
+    let mut asked = module.stream("stage", &asks, &HeaderMap::default()).expect("its stream").into_body();
+    let mut quiet = follow(&module);
+    for (body, want) in [(&mut asked, "data: {\"type\":\"ping\"}\n\n"), (&mut quiet, ": keepalive\n\n")] {
+        next(body).await;
+        let frame = body.frame().await.expect("open").expect("frame").into_data().expect("data");
+        assert_eq!(&frame[..], want.as_bytes());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_countdown_outside_the_range_is_refused_and_leaves_the_running_clock_alone() {
     const SET: &str = "/api/admin/stage-timer/do/set";

@@ -51,7 +51,10 @@ const PAGES: &[AdminPage] = &[AdminPage {
 }];
 
 /// The table Python's migration made, applied the first time the module starts under the namespace `signalmap` (the same row `db.migrate` writes).
-const MIGRATIONS: [(&str, &str); 1] = [("0001_patch", include_str!("../../../../app/modules/signalmap/migrations/0001_patch.sql"))];
+const MIGRATIONS: [(&str, &str); 2] = [
+    ("0001_patch", include_str!("../../../../app/modules/signalmap/migrations/0001_patch.sql")),
+    ("0002_origin", include_str!("../../../../app/modules/signalmap/migrations/0002_origin.sql")),
+];
 
 #[derive(Default)]
 pub struct SignalMap {

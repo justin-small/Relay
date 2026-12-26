@@ -8,11 +8,12 @@
 //!
 //! A reading that fails says so on its own part of the page and does not stop the others.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
+use relay_core::timeline::{self, Kind, Level};
 use relay_core::Host;
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
@@ -34,6 +35,8 @@ pub const EVERY: [(&str, f64); 7] = [("internet", 60.0), ("gear", 60.0), ("neigh
 pub const AV_WINDOW_S: f64 = 300.0;
 /// Stream messages that mean a client came or went.
 const EVENT_KINDS: [&str; 3] = ["sta:sync", "client:sync", "events"];
+/// The most gear named on the timeline for one reading: a switch can take everything behind it down.
+const NAMED_MAX: usize = 5;
 const MONTH_MS: i64 = 30 * 86_400_000;
 
 /// Waits a test turns down.
@@ -83,6 +86,8 @@ struct Inner {
     part_at: Map<String, Value>,
     counters: readings::Counters,
     heard: Vec<Value>,
+    /// The gear the last good reading said was offline, by MAC address.
+    offline: BTreeSet<String>,
     stream: Map<String, Value>,
     sig: Option<String>,
     /// The local user's session on the console while the event stream is held, so a stop can sign it out.
@@ -96,6 +101,27 @@ fn stream_off() -> Map<String, Value> {
     m.insert("events".into(), json!(0));
     m.insert("since".into(), Value::Null);
     m
+}
+
+/// What to tell the timeline about gear that went offline or came back since the last good reading (#1232), bringing `was` up
+/// to date. A controller that does not answer gives no reading, so its own outage blames no gear.
+fn gone_and_back(was: &mut BTreeSet<String>, gear: &[Value]) -> Vec<(Level, String)> {
+    let mac = |g: &Value| g["mac"].as_str().unwrap_or("").to_owned();
+    let is: BTreeSet<String> = gear.iter().filter(|g| g["online"] != json!(true)).map(mac).collect();
+    let mut out = Vec::new();
+    for (level, state, off) in [(Level::Warning, "offline", true), (Level::Info, "online again", false)] {
+        let changed = gear.iter().filter(|g| is.contains(&mac(g)) == off && was.contains(&mac(g)) != off);
+        let names: Vec<&str> = changed.map(|g| g["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("a device")).collect();
+        let named = names.iter().take(NAMED_MAX).copied().collect::<Vec<_>>().join(", ");
+        match names.len() {
+            0 => {}
+            1 => out.push((level, format!("UniFi says {named} is {state}"))),
+            2..=NAMED_MAX => out.push((level, format!("UniFi says {named} are {state}"))),
+            n => out.push((level, format!("UniFi says {n} devices are {state}, {named} among them"))),
+        }
+    }
+    *was = is;
+    out
 }
 
 pub struct Service {
@@ -218,6 +244,7 @@ impl Service {
                 i.parts.clear();
                 i.part_problems.clear();
                 i.counters.clear();
+                i.offline.clear();
                 i.api.clear();
                 i.sig = Some(sig);
             }
@@ -342,10 +369,17 @@ impl Service {
                 };
                 let g = readings::gear(&devices, &clients, &before);
                 let wifi = readings::wifi(&g, &clients, &heard);
-                let mut i = lock(&self.inner);
-                i.counters = readings::counters(&g);
-                i.parts.insert("gear".into(), Value::Array(g));
-                i.parts.insert("wifi".into(), wifi);
+                let changed = {
+                    let mut i = lock(&self.inner);
+                    let changed = gone_and_back(&mut i.offline, &g);
+                    i.counters = readings::counters(&g);
+                    i.parts.insert("gear".into(), Value::Array(g));
+                    i.parts.insert("wifi".into(), wifi);
+                    changed
+                };
+                for (level, text) in changed {
+                    timeline::add(&self.host, KEY, Kind::Connection, level, &text);
+                }
             }
             "neighbours" => {
                 let heard = ctl.neighbours().await?;

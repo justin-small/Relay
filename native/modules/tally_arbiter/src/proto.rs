@@ -74,3 +74,37 @@ pub fn cameras_from(devices: &[Value], buses: &[Value], states: &BTreeMap<String
     }
     out
 }
+
+/// A camera number an admin fixed to one Tally Arbiter device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub n: u64,
+    pub device: String,
+    /// The device's name when it was pinned, to say which one is missing.
+    pub name: String,
+}
+
+/// The number the device `id` has by its place in the list.
+pub fn place(devices: &[Value], id: &str) -> Option<u64> {
+    devices.iter().take(MAX_DEVICES).position(|d| d["id"] == id).and_then(|i| u64::try_from(i + 1).ok())
+}
+
+/// The cameras with the pinned numbers put in. A pinned number is its device's, found by id alone, or nobody's: it is left out while that device is not
+/// listed, so no screen shows another camera under it. Every other number stays the place in the list.
+pub fn pinned(by_place: Vec<Value>, devices: &[Value], pins: &[Pin]) -> Vec<Value> {
+    if pins.is_empty() {
+        return by_place;
+    }
+    let fixed: Vec<Value> = pins
+        .iter()
+        .filter_map(|p| {
+            let at = place(devices, &p.device)?;
+            let mut cam = by_place.iter().find(|c| c["n"] == at)?.clone();
+            cam["n"] = json!(p.n);
+            Some(cam)
+        })
+        .collect();
+    let mut out: Vec<Value> = by_place.into_iter().filter(|c| !pins.iter().any(|p| c["n"] == p.n)).chain(fixed).collect();
+    out.sort_by_key(|c| c["n"].as_u64());
+    out
+}

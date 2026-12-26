@@ -11,6 +11,20 @@
 
   const send = relayUI.api;
 
+  /* What Relay's check found, a line for each fact: whether the address answers and whether it may be framed are two
+     questions, and an error page that may be framed is no success. */
+  const TONE = { ok: 'ok', error: 'err', blocked: 'err', gone: 'err', offline: 'warn' };
+  function line(state, text) { return relayUI.el('div', 'note ' + (TONE[state] || ''), text); }
+  function found(link) {
+    const c = link.check || {};
+    if (c.http && c.frame) {
+      return [line(c.http.state, 'Address: ' + c.http.note),
+        line(c.frame.state === 'ok' && c.http.state !== 'ok' ? '' : c.frame.state, 'Framing: ' + c.frame.note)];
+    }
+    // A web page last checked by an older Relay, which called an error page that may be framed ok.
+    return [line(link.kind === 'web' && c.state === 'ok' ? '' : c.state, c.note || 'Not checked yet.')];
+  }
+
   function row(link, manage) {
     const d = document.createElement('div');
     d.className = 'lrow wraps';
@@ -22,11 +36,7 @@
     const meta = document.createElement('div');
     meta.className = 'note';
     meta.textContent = KIND[link.kind] + ' · ' + link.url;
-    const c = link.check || {};
-    const state = document.createElement('div');
-    state.className = 'note ' + (c.state === 'ok' ? 'ok' : (c.state === 'blocked' || c.state === 'gone' ? 'err' : ''));
-    state.textContent = c.note || 'Not checked yet.';
-    info.append(name, meta, state);
+    info.append(name, meta, ...found(link));
     d.appendChild(info);
     if (manage) {
       const check = document.createElement('button');

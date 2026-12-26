@@ -7,7 +7,7 @@ use relay_core::caps::{MeteringCap, METERING};
 use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 
-use crate::client::{Client, Timing, SOURCE};
+use crate::client::{Client, Feed, Timing, SOURCE};
 use crate::settings::clean_settings;
 use crate::KEY;
 
@@ -51,10 +51,10 @@ impl Service {
     pub fn start(self: &Arc<Self>) {
         self.register();
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.open();
+        self.open(None);
     }
 
-    fn open(&self) {
+    fn open(&self, before: Option<&Client>) {
         let s = self.settings();
         let running = *self.running.lock().unwrap_or_else(PoisonError::into_inner);
         let url = s["url"].as_str().unwrap_or("");
@@ -62,15 +62,19 @@ impl Service {
             return;
         }
         let client = Client::new(self.host.clone(), url, s["warn_db"].as_f64().unwrap_or(85.0), s["limit_db"].as_f64().unwrap_or(95.0), self.timing.clone());
+        if let Some(old) = before {
+            client.follow_on(old);
+        }
         client.start();
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
     }
 
-    async fn close(&self) {
+    async fn close(&self) -> Option<Arc<Client>> {
         let old = self.client.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(c) = old {
+        if let Some(c) = &old {
             c.close().await;
         }
+        old
     }
 
     pub async fn stop(&self) {
@@ -82,8 +86,8 @@ impl Service {
     /// Connect again to what the settings say now.
     pub async fn restart(&self) {
         let _one = self.changing.lock().await;
-        self.close().await;
-        self.open();
+        let old = self.close().await;
+        self.open(old.as_deref());
     }
 
     /// What the admin page shows.
@@ -98,6 +102,9 @@ impl Service {
         out["messages"] = json!(seen.messages);
         out["unknown"] = json!(seen.unknown);
         out["samples"] = json!(seen.samples);
+        out["feed"] = json!(seen.feed.id());
+        out["feed_detail"] = json!(seen.feed.sentence());
+        out["reading_age"] = json!(seen.reading_age);
         out
     }
 
@@ -108,7 +115,7 @@ impl Service {
             return json!({"ok": false, "detail": "Enter the analyser's address first."});
         }
         if s["connected"] == json!(true) {
-            return json!({"ok": true, "detail": "Connected."});
+            return json!({"ok": s["feed"] == json!(Feed::Receiving.id()), "detail": s["feed_detail"]});
         }
         let why = s["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("Not connected yet.");
         json!({"ok": false, "detail": why})
@@ -120,6 +127,10 @@ impl Service {
             return Health::new(HealthState::Warn, "Not set up: enter the analyser's address");
         }
         if s["connected"] == json!(true) {
+            // A warning on the module's card and never an error: an error raises an alert, and a stopped feed is not to raise one.
+            if s["feed"] != json!(Feed::Receiving.id()) {
+                return Health::owned(HealthState::Warn, s["feed_detail"].as_str().unwrap_or("").trim_end_matches('.').to_owned());
+            }
             return match s["signal"].as_str().filter(|g| !g.is_empty()) {
                 Some(signal) => Health::owned(HealthState::Ok, format!("Connected, signal {signal}")),
                 None => Health::new(HealthState::Ok, "Connected"),

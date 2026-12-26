@@ -30,6 +30,16 @@ pub enum Source {
 }
 
 impl Source {
+    /// How it was at the first answer, for the timeline.
+    pub fn at_first(self) -> &'static str {
+        match self {
+            Self::Unknown => "but it does not say where its power comes from",
+            Self::Mains => "on mains power",
+            Self::Battery => "on battery",
+            Self::Bypass => "on bypass",
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",

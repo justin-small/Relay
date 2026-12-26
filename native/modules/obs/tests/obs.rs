@@ -687,3 +687,34 @@ async fn two_saves_at_once_both_stick() {
         assert_eq!((saved["machines"][0]["name"].as_str(), saved["machines"][0]["screen_on"].as_bool()), (Some(name), Some(true)), "{saved}");
     }
 }
+
+/// The encoder feed another module compares with the event it expects (#1224).
+#[tokio::test]
+async fn the_event_obs_is_set_to_is_offered_without_its_key_and_a_removed_one_is_noticed() {
+    let r = rig("hunter2").await;
+    r.configure(json!({}), "hunter2");
+    r.start().await;
+    assert!(until(6.0, || r.machine().is_connected()).await);
+    let feed = r.host.using::<relay_core::caps::EncoderFeed>("stream.encoder.obs").expect("offered while on");
+    assert_eq!(feed.permission, "obs.view");
+    let one = || (feed.now)().into_iter().next().expect("one computer");
+    let e = one();
+    assert_eq!((e.id.as_str(), e.name.as_str(), e.sending, e.event.as_str()), ("obs_m1", "Stream PC", Some(false), "dQw4w9WgXcQ"));
+    assert!(e.heard.is_some_and(|a| a.as_secs() < 5));
+    let all = format!("{e:?}");
+    assert!(!all.contains("SECRET-KEY") && !all.contains("rtmps://"), "never the key or the server: {all}");
+
+    r.fake.lock().stream["outputActive"] = json!(true);
+    assert!(until(4.0, || one().sending == Some(true)).await, "sending is told apart from the event");
+    // OBS sends no event for this: it is noticed because Relay asks again.
+    r.fake.lock().broadcast_id = serde_json::Value::Null;
+    assert!(until(4.0, || one().event.is_empty()).await, "the event was removed in OBS");
+    assert_eq!(one().sending, Some(true), "and it is still sending");
+
+    r.fake.lock().refuse.push("GetVersion"); // so it cannot connect again
+    r.fake.drop_clients();
+    assert!(until(4.0, || one().sending.is_none()).await, "no connection: not known");
+    assert_eq!((one().event, one().heard), (String::new(), None));
+    r.stop().await;
+    assert!(r.host.using::<relay_core::caps::EncoderFeed>("stream.encoder.obs").is_none(), "off: not offered");
+}

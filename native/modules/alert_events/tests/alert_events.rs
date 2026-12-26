@@ -359,7 +359,7 @@ async fn the_test_route_sends_a_test_event_and_says_what_happened() {
     let url = format!("http://127.0.0.1:{}/t", h.port);
     r.store.replace("alert_events", &json!({"webhook": {"enabled": true, "url": url}, "osc": {"enabled": true, "host": "127.0.0.1", "port": port}})).unwrap();
     let (s, v) = r.send(Method::POST, &format!("{A}/test"), None).await;
-    assert_eq!((s, v), (StatusCode::OK, json!({"ok": true, "detail": "A test event was sent."})));
+    assert_eq!((s, v), (StatusCode::OK, json!({"ok": true, "detail": "A test event was sent. OSC gives no receipt: check that the receiver got it."})));
     let body: Value = serde_json::from_slice(&h.got.lock().unwrap()[0].1).unwrap();
     assert_eq!((body["event"].clone(), body["button"].clone()), (json!("test"), json!("Test")));
     assert_eq!(recv(&udp).await.unwrap(), osc_message("/relay/test", &[Arg::from("Relay")]));
@@ -477,4 +477,106 @@ async fn a_refused_save_is_not_reported_as_saved() {
     let (code, said) = r.send(axum::http::Method::POST, "/api/admin/alert-events", Some(serde_json::json!({}))).await;
     r.store.assert_refused(&before, code, &said);
     assert!(said.to_string().contains("could not be saved"), "{said}");
+}
+
+// ------------------------------------------------------------------ what is left to read afterwards (#1232)
+type Kept = Arc<Mutex<Vec<(&'static str, String)>>>;
+
+/// The incident timeline, as the server offers it: the level and the sentence of each entry.
+fn timeline(host: &Host) -> Kept {
+    let kept = Kept::default();
+    let into = Arc::clone(&kept);
+    let keep = relay_core::timeline::Timeline(Box::new(move |e| into.lock().unwrap().push((e.level.word(), e.summary))));
+    host.provide("core", relay_core::timeline::TIMELINE, Arc::new(keep));
+    kept
+}
+
+#[tokio::test]
+async fn a_failed_webhook_can_still_be_read_after_a_later_success() {
+    let r = rig();
+    let kept = timeline(&r.host);
+    let refuses = hook(500).await;
+    let save = |port: u16| r.store.replace("alert_events", &json!({"webhook": {"enabled": true, "url": format!("http://127.0.0.1:{port}/hooks/T0PSECRET?token=abc")}})).unwrap();
+    save(refuses.port);
+    r.start().await;
+    let service = r.module.service().unwrap();
+    for n in 1..=3 {
+        r.alerts.say(&json!({"event": "alert.sent", "button": "Private words"}));
+        assert!(until(3.0, || service.sent() == n).await);
+    }
+    let ok = hook(200).await;
+    save(ok.port);
+    r.alerts.say(&json!({"event": "alert.sent", "button": "Private words"}));
+    assert!(until(3.0, || service.sent() == 4).await);
+    r.alerts.say(&json!({"event": "alert.ended", "button": "Private words"}));
+    assert!(until(3.0, || service.sent() == 5).await);
+    assert_eq!(service.last_error(), "", "the page has forgotten it");
+
+    assert_eq!(
+        *kept.lock().unwrap(),
+        [
+            ("warning", format!("An alert event did not reach the webhook at 127.0.0.1:{}. The webhook answered with an error.", refuses.port)),
+            ("info", format!("Alert events reach the webhook at 127.0.0.1:{} again. Not delivered before that: 3.", ok.port)),
+        ],
+        "one entry when it starts, one when it ends, and no address path, token or message text"
+    );
+    assert_eq!(refuses.got.lock().unwrap().len(), 3, "nothing was sent a second time");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_webhook_address_with_a_password_in_it_is_told_by_its_host_only() {
+    let r = rig();
+    let kept = timeline(&r.host);
+    let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    r.store.replace("alert_events", &json!({"webhook": {"enabled": true, "url": format!("http://pat:hunter2@127.0.0.1:{port}/hooks/T0PSECRET?token=abc")}})).unwrap();
+    r.start().await;
+    r.alerts.say(&json!({"event": "alert.sent", "button": "FOH"}));
+    assert!(until(3.0, || !kept.lock().unwrap().is_empty()).await);
+    let said = kept.lock().unwrap()[0].1.clone();
+    assert_eq!(said, format!("An alert event did not reach the webhook at 127.0.0.1:{port}. The webhook could not be reached."));
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_full_queue_is_one_entry_however_many_events_are_dropped() {
+    let r = rig();
+    let kept = timeline(&r.host);
+    // A webhook that never answers keeps the worker busy while the queue fills.
+    let stuck = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = stuck.local_addr().unwrap().port();
+    r.store.replace("alert_events", &json!({"webhook": {"enabled": true, "url": format!("http://127.0.0.1:{port}/")}})).unwrap();
+    r.start().await;
+    for _ in 0..(relay_module_alert_events::service::QUEUE_MAX * 3) {
+        r.alerts.say(&json!({"event": "alert.sent", "button": "FOH"}));
+    }
+    let service = r.module.service().unwrap();
+    assert!(until(5.0, || service.sent() >= 2).await, "and two that waited timed out");
+    let said: Vec<String> = kept.lock().unwrap().iter().map(|k| k.1.clone()).collect();
+    assert_eq!(
+        said,
+        [
+            format!("An alert event did not reach the webhook at 127.0.0.1:{port}. Events are arriving faster than they can be sent; one was dropped."),
+            format!("An alert event did not reach the webhook at 127.0.0.1:{port}. The webhook could not be reached."),
+        ],
+        "each cause once, and nothing about OSC, which is off"
+    );
+    r.stop().await;
+    drop(stuck);
+}
+
+/// OSC over UDP has no receipt. "Sent" is only that the message left Relay: with nobody listening it looks the same.
+#[tokio::test]
+async fn an_osc_message_nobody_receives_looks_the_same_as_one_that_arrives() {
+    let r = rig();
+    let kept = timeline(&r.host);
+    let (udp, port) = osc_socket().await;
+    r.store.replace("alert_events", &json!({"osc": {"enabled": true, "host": "127.0.0.1", "port": port}})).unwrap();
+    let (_, heard) = r.send(Method::POST, &format!("{A}/test"), None).await;
+    assert!(recv(&udp).await.is_some(), "the recipient has it");
+    drop(udp);
+    let (_, unheard) = r.send(Method::POST, &format!("{A}/test"), None).await;
+    assert_eq!((&heard["ok"], &heard), (&json!(true), &unheard), "nobody has it, and Relay is told nothing");
+    assert!(heard["detail"].as_str().unwrap().contains("OSC gives no receipt"), "so the test says so: {heard}");
+    assert!(kept.lock().unwrap().is_empty());
 }

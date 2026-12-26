@@ -181,7 +181,7 @@ impl Web {
         let host = url.host_str().ok_or(FetchError::Private)?;
         let https = url.scheme() == "https";
         let port = url.port_or_known_default().ok_or(FetchError::Private)?;
-        let found = relay_core::net::resolve_all(host.trim_start_matches('[').trim_end_matches(']'), port).await.map_err(|_| FetchError::Private)?;
+        let found = relay_core::net::resolve_all(host.trim_start_matches('[').trim_end_matches(']'), port).await.map_err(|_| FetchError::Unreachable)?;
         let ipv4only = if found.iter().any(IpAddr::is_ipv6) { relay_core::net::resolve_all("ipv4only.arpa", port).await.unwrap_or_default() } else { Vec::new() };
         let prefixes = nat64_prefixes(&ipv4only);
         if found.is_empty() || !found.iter().all(|a| is_public_on(*a, &prefixes)) {
@@ -229,31 +229,59 @@ impl Fetch for Web {
     }
 }
 
-/// What a check found: `state` is one of ok, blocked, unsure, gone, offline; `title` is YouTube's name for the video, when it gave one.
+/// One thing a check found out: `state` is one of [`crate::links::FACTS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub state: &'static str,
+    pub note: String,
+}
+
+fn fact(state: &'static str, note: impl Into<String>) -> Fact {
+    Fact { state, note: note.into() }
+}
+
+/// The two things asked about a web page (#1222). Neither says that a screen plays it: only a look at the screen does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    /// What the address answered Relay with: ok, error, offline or untested.
+    pub http: Fact,
+    /// What that answer's headers say of framing: ok, blocked, unsure or untested.
+    pub frame: Fact,
+}
+
+/// What a check found: `state` is one of [`crate::links::STATES`], a web page's two facts in one word (`error` is an address that
+/// answers with an error page which may be framed); `title` is YouTube's name for the video, when it gave one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     pub state: &'static str,
     pub note: String,
     pub title: String,
+    /// `None` for YouTube, whose one answer is about embedding.
+    pub site: Option<Site>,
 }
 
 fn verdict(state: &'static str, note: impl Into<String>) -> Verdict {
-    Verdict { state, note: note.into(), title: String::new() }
+    Verdict { state, note: note.into(), title: String::new(), site: None }
+}
+
+fn of_site(state: &'static str, http: Fact, frame: Fact) -> Verdict {
+    Verdict { state, note: format!("{} {}", http.note, frame.note), title: String::new(), site: Some(Site { http, frame }) }
 }
 
 pub async fn check_web(fetch: &dyn Fetch, url: &str) -> Verdict {
     match fetch.get(url).await {
-        Ok(reply) if reply.status < 300 => {
-            let (state, note) = frame_verdict(&reply.headers);
-            verdict(state, note)
-        }
-        // A site that answers with an error can still allow framing.
         Ok(reply) => {
-            let (state, note) = frame_verdict(&reply.headers);
-            if state == "ok" { verdict(state, format!("The site answered with an error ({}), but allows framing.", reply.status)) } else { verdict(state, note) }
+            let (framing, said) = frame_verdict(&reply.headers);
+            if reply.status < 300 {
+                return of_site(framing, fact("ok", format!("Relay got an answer (HTTP {}).", reply.status)), fact(framing, said));
+            }
+            // An error page's framing headers need not be those of the page that was meant.
+            let said = if framing == "ok" { "The error page may be shown in a frame. The real page may differ." } else { said };
+            let state = if framing == "blocked" { framing } else { "error" };
+            of_site(state, fact("error", format!("Relay got an error (HTTP {}).", reply.status)), fact(framing, said))
         }
-        Err(FetchError::Private) => verdict("unsure", "This address is on a private network, so Relay doesn't check it. Add it to a playlist and look at a screen."),
-        Err(FetchError::Unreachable) => verdict("offline", "Relay couldn't reach this address to check it."),
+        Err(FetchError::Private) => of_site("unsure", fact("untested", "This address is on a private network, so Relay doesn't check it."), fact("untested", "Not tested.")),
+        Err(FetchError::Unreachable) => of_site("offline", fact("offline", "Relay couldn't reach this address to check it."), fact("untested", "Not tested.")),
     }
 }
 
@@ -264,7 +292,7 @@ pub async fn check_youtube(fetch: &dyn Fetch, url: &str) -> Verdict {
     let offline = || verdict("offline", "Relay couldn't reach YouTube to check this.");
     match fetch.get(&api).await {
         Ok(reply) if reply.status < 300 => match serde_json::from_slice::<Value>(&reply.body) {
-            Ok(data) => Verdict { state: "ok", note: "YouTube allows this to be embedded.".into(), title: data["title"].as_str().unwrap_or("").to_owned() },
+            Ok(data) => Verdict { title: data["title"].as_str().unwrap_or("").to_owned(), ..verdict("ok", "YouTube allows this to be embedded.") },
             Err(_) => offline(),
         },
         Ok(reply) => match reply.status {

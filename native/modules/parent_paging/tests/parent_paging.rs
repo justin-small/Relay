@@ -195,13 +195,16 @@ fn rig() -> Rig {
 }
 
 fn rig_on(net: Net) -> Rig {
-    let store = Arc::new(Store::default());
+    rig_with(net, Arc::new(Store::default()), FakePp::new())
+}
+
+/// A Relay with these saved settings, beside a ProPresenter that may have been running before it.
+fn rig_with(net: Net, store: Arc<Store>, pp: Arc<FakePp>) -> Rig {
     let host = Host::new(Shutdown::new()).with_store(std::sync::Arc::clone(&store) as _).with_net(net);
     let board = Arc::new(Board::default());
     host.set_authorizer(std::sync::Arc::clone(&board) as _);
     let pc = Arc::new(FakePc::default());
     pc.kids.lock().unwrap().insert("301".into(), vec![("1", "Emma", "Stone", "x7k", Value::Null), ("2", "Liam", "", "B2M", Value::Null), ("3", "Gone", "Home", "Q9Q", json!("2026-11-15T10:00:00Z")), ("4", "No", "Code", "", Value::Null)]);
-    let pp = FakePp::new();
     host.provide("planning_center", PLAN_CHECKINS, Arc::new(PlanCheckins(pc)));
     host.provide("propresenter", PRO_MESSAGES, Arc::new(ProMessages(std::sync::Arc::clone(&pp) as _)));
     host.provide("core", PAGES, Arc::new(PagesCap(Arc::new(Pages))));
@@ -634,6 +637,40 @@ async fn a_page_times_out_from_when_it_went_up() {
     r.pager.sync().await;
     assert_eq!(r.pager.expire_at(before + 299.0), 0);
     assert_eq!(r.pager.expire_at(pager::now() + 301.0), 1, "that long after Show");
+}
+
+/// Relay is killed with a code up (#1229). Pages are kept in memory only, so the next Relay does not know the code: it neither clears
+/// it nor shows it again, and the booth hides the message in ProPresenter. The next page replaces the old code.
+#[tokio::test]
+async fn a_relay_that_was_killed_leaves_the_code_to_the_booth_and_never_replays_it() {
+    for (mode, wrote) in [("queue", "post"), ("auto", "post"), ("fill", "put")] {
+        let before = rig();
+        let (_, path) = before.add_room().await;
+        before.put(&format!("{A}/settings"), json!({"mode": mode})).await;
+        let show = async |r: &Rig, kid: &str| {
+            r.phone_state(&path).await;
+            let (_, v) = r.post(&format!("{path}/page"), json!({"kid": kid})).await;
+            if mode == "queue" {
+                r.post(&format!("{A}/pages/{}/show", v["page"]["id"].as_str().unwrap()), json!({})).await;
+            }
+            r.pager.sync().await;
+        };
+        show(&before, "1").await;
+        let up = before.pp.log();
+        assert!(up.last().is_some_and(|l| l.starts_with(wrote) && l.contains("X7K")), "{mode}: {up:?}");
+
+        // Nothing is stopped or cleared: the first Relay is simply gone.
+        let after = rig_with(Net::unrouted(), Arc::clone(&before.store), Arc::clone(&before.pp));
+        drop(before);
+        after.pager.sync().await;
+        after.pager.sync().await;
+        assert_eq!(after.pp.log(), up, "{mode}: the old code is neither cleared nor sent again");
+        assert_eq!((after.phone_state(&path).await["pages"].clone(), after.pager.error()), (json!([]), ""), "{mode}: the room's link works and no page is up");
+
+        show(&after, "2").await;
+        let last = after.pp.log().last().unwrap().clone();
+        assert!(last.starts_with(wrote) && last.contains("B2M") && !last.contains("X7K"), "{mode}: a new page replaces the old code: {last}");
+    }
 }
 
 #[tokio::test]

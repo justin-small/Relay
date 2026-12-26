@@ -1168,6 +1168,39 @@ try:
                 eq(f"{role}: no script or console error on the page", (seen["errors"], seen["console"]), ([], []))
                 octx.close()
 
+        with section("stage timer: the stage can read that Relay is gone, and that a restart cleared the clock (#1234)"), \
+                Live(config={"security": ROOMY, "modules": {"stage_timer": {"enabled": True}}}) as stage:
+            boss = stage.owner()
+            for action, body in (("set", {"seconds": 600, "label": "Sermon"}), ("start", {}),
+                                 ("message", {"text": "Please bring the band back on stage now"})):
+                eq(f"{action} is taken", boss.post("/api/admin/stage-timer/do/" + action, json=body).status_code, 200)
+            sctx = browser.new_context(viewport={"width": 1920, "height": 1080})
+            page = sctx.new_page()
+            page.goto(stage.viewer_url + "/static/modules/stage_timer/screen.html", wait_until="load")
+            page.wait_for_function("() => document.getElementById('message').textContent !== ''")
+            seconds = "() => { const [m, s] = document.getElementById('clock').textContent.split(':'); return m * 60 + +s; }"
+            colour = "id => getComputedStyle(document.getElementById(id)).color"
+            plain = page.evaluate(colour, "clock")
+            stage.stop()
+            page.wait_for_function("() => document.querySelector('main').dataset.link === 'lost'")
+            check("the digits go grey", page.evaluate(colour, "clock") != plain)
+            left = page.evaluate(seconds)
+            page.wait_for_function(f"left => ({seconds})() < left", arg=left)
+            check("and are still counted", 500 < page.evaluate(seconds) < left)
+            check("the message is still there", page.is_visible("#message"))
+            for w, h in ((320, 568), (1024, 768), (1920, 1080)):
+                page.set_viewport_size({"width": w, "height": h})
+                page.wait_for_function("""w => innerWidth === w && ['label', 'clock', 'message', 'link'].every(id => {
+                    const b = document.getElementById(id).getBoundingClientRect();
+                    return b.width > 0 && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight; })""", arg=w)
+            tall = page.evaluate("parseFloat(getComputedStyle(document.getElementById('link')).fontSize) / innerHeight")
+            check(f"the warning is large enough for a room ({tall:.3f} of the height)", tall > 0.04)
+            stage._run_server("restart")
+            page.wait_for_function("() => document.querySelector('main').dataset.link === 'cleared'")
+            eq("the cleared clock says why", (page.text_content("#clock"), page.text_content("#link"), page.is_visible("#message")),
+               ("0:00", "Relay restarted and cleared the clock.", False))
+            sctx.close()
+
         with section("the stage view: LIVE only for a slide Relay has just said is up (#1209)"), \
                 Live(config={"security": ROOMY, "modules": {"propresenter": {"enabled": True}},
                              "propresenter": {"enabled": True, "view": {"public": True},

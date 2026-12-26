@@ -15,8 +15,9 @@
       $('osmGroup').value = s.group; $('osmPort').value = s.port; $('osmWeighting').value = s.weighting;
       $('osmResponse').value = s.response; $('osmWarn').value = s.warn_db; $('osmLimit').value = s.limit_db;
     }
-    $('osmSum').textContent = s.error ? 'problem' : (s.heard ? 'receiving' : (s.listening ? 'listening' : 'not listening'));
-    $('osmStatus').textContent = s.error || (s.heard ? 'Readings are arriving.' : (s.listening ? 'Listening. Nothing heard yet.' : 'Not listening.'));
+    const FEED = { never: 'listening', unrecognized: 'cannot read it', receiving: 'receiving', lost: 'readings lost' };
+    $('osmSum').textContent = s.error ? 'problem' : (s.listening ? FEED[s.feed] || 'listening' : 'not listening');
+    $('osmStatus').textContent = s.error || (s.listening ? s.feed_detail + (s.feed === 'lost' ? ' Last reading ' + s.reading_age + ' s ago.' : '') : 'Not listening.');
     $('osmCounts').textContent = s.packets + ' packets heard, ' + s.unknown + ' not understood.';
     $('osmSamples').textContent = (s.samples || []).join('\n');
     ['osmGroup', 'osmPort', 'osmWeighting', 'osmResponse', 'osmWarn', 'osmLimit', 'osmSave'].forEach(function (id) {

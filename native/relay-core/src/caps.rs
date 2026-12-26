@@ -1046,6 +1046,30 @@ pub struct TraceSource {
 
 pub type TraceFn = dyn Fn() -> BoxFuture<'static, Vec<Value>> + Send + Sync;
 
+/// `Arc<EncoderFeed>` provided as `stream.encoder.<module>`: the encoders that module follows, and the event each one is set to send to (#1224). A
+/// module that knows the scheduled event compares the two. Read-only: nothing here starts, stops or changes an encoder.
+pub const ENCODERS: &str = "stream.encoder.";
+
+/// Shown only to a caller who has `permission`, like a [`TraceSource`].
+pub struct EncoderFeed {
+    pub permission: &'static str,
+    pub now: Box<dyn Fn() -> Vec<EncoderSeen> + Send + Sync>,
+}
+
+/// One encoder, as its module last heard it. Never a stream key or a server address.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EncoderSeen {
+    /// Lower-case letters, digits, `_` and `-`, the same after a restart.
+    pub id: String,
+    pub name: String,
+    /// Whether it is sending a stream; `None`: not known.
+    pub sending: Option<bool>,
+    /// The platform's ID of the event it is set to; `""`: it names none.
+    pub event: String,
+    /// How long ago `event` was read; `None`: not read on this connection.
+    pub heard: Option<std::time::Duration>,
+}
+
 // ---------------------------------------------------------------------------------------------------------------- schedules (#723)
 /// `schedules.used.<module>`: where a module picks a named schedule, for the Schedules page's "used by" and to keep a schedule in use from
 /// being deleted. Called with the ref (`schedule:relay:<id>`), it gives `[{"where": "Signage", "what": "Slot on all screens"}]`.

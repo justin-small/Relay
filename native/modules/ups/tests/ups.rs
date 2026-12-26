@@ -123,3 +123,88 @@ fn an_alert_nobody_answered_is_raised_again_after_five_minutes() {
     assert!(!due(false, true, ago(3600)), "somebody answered it");
     assert!(due(true, true, ago(1)), "something got worse");
 }
+
+type Kept = Arc<Mutex<Vec<(&'static str, String)>>>;
+
+/// A Relay with one UPS and an incident timeline that outlives it, as `relay.db` does.
+fn relay(port: u16, kept: &Kept) -> (Host, Ups, Arc<Alerts>) {
+    let host = Host::new(Shutdown::new()).with_store(Arc::new(relay_core::testkit::Store::default()));
+    let board = Arc::new(Alerts::new(&[("b1", "power")]));
+    let cap: Arc<dyn AlertButtons> = Arc::clone(&board) as Arc<dyn AlertButtons>;
+    host.provide("core", ALERT_BUTTONS, Arc::new(AlertButtonsCap(cap)));
+    let into = Arc::clone(kept);
+    let keep = relay_core::timeline::Timeline(Box::new(move |e| into.lock().unwrap().push((e.level.word(), e.summary))));
+    host.provide("core", relay_core::timeline::TIMELINE, Arc::new(keep));
+    host.replace_settings("ups", &json!({"units": [{"name": "Rack", "host": "127.0.0.1", "port": port}], "community": "secret", "button": "Power"})).unwrap();
+    let module = Ups::new();
+    module.attach(&host);
+    (host, module, board)
+}
+
+/// #1232: a night with the power out, read back in the morning from the timeline, though Relay restarted twice.
+#[tokio::test]
+async fn an_overnight_outage_can_be_read_back_after_a_restart() {
+    let device = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = device.local_addr().unwrap().port();
+    // The power source, the charge, and whether it answers at all.
+    let says = Arc::new(Mutex::new((3, 100, true)));
+    let now = Arc::clone(&says);
+    tokio::spawn(async move {
+        let mut buffer = vec![0; snmp::DATAGRAM_MAX];
+        loop {
+            let (len, from) = device.recv_from(&mut buffer).await.unwrap();
+            let (_, _, id, _) = snmp::read_request(&buffer[..len]).unwrap();
+            let (source, charge, answers) = *now.lock().unwrap();
+            if answers {
+                let _ = device.send_to(&snmp::response("secret", id, &[(SOURCE, &Value::Int(source)), (CHARGE, &Value::Int(charge))]), from).await;
+            }
+        }
+    });
+    let kept = Kept::default();
+    let set = |source, charge, answers| *says.lock().unwrap() = (source, charge, answers);
+
+    let (_host, module, board) = relay(port, &kept);
+    let service = module.service().unwrap();
+    service.poll().await;
+    set(5, 80, true);
+    service.poll().await;
+    service.poll().await;
+    set(5, 20, true);
+    service.poll().await;
+    assert_eq!(board.presses().len(), 1, "it was still flashing for the battery when the battery ran low");
+    module.stop().await;
+
+    // Relay restarts while the battery is low: the trouble is found again and alerted again.
+    let (_host, module, board) = relay(port, &kept);
+    let service = module.service().unwrap();
+    assert_eq!(service.view()["events"], json!([]), "the page's own list starts empty");
+    service.poll().await;
+    assert_eq!((board.presses().len(), board.flashing("b1")), (1, true));
+    board.answer("b1");
+    set(5, 10, false);
+    for _ in 0..reading::MISSES {
+        service.poll().await;
+    }
+    assert_eq!((board.presses().len(), board.flashing("b1")), (2, true), "answered, but not answering is worse");
+    module.stop().await;
+
+    // The mains are back while Relay is off: nothing changes for the new Relay, so its first reading says how it is.
+    set(3, 40, true);
+    let (_host, module, board) = relay(port, &kept);
+    let service = module.service().unwrap();
+    service.poll().await;
+    service.poll().await;
+    assert!(board.presses().is_empty(), "no alert for a UPS that is well");
+
+    let kept = kept.lock().unwrap().clone();
+    let want = [
+        ("info", "Rack: Relay started watching it, on mains power"),
+        ("warning", "Rack is running on battery"),
+        ("error", "Rack has a low battery"),
+        ("warning", "Rack is running on battery"),
+        ("error", "Rack has a low battery"),
+        ("error", "Rack stopped answering"),
+        ("info", "Rack: Relay started watching it, on mains power"),
+    ];
+    assert_eq!(kept, want.map(|(level, text)| (level, text.to_owned())));
+}

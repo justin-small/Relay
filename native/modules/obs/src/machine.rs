@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use futures_util::StreamExt;
-use relay_core::caps::{AlertButtonsCap, StreamEntry, StreamsCap, TallyCap, ALERT_BUTTONS, STREAMS, TALLY};
+use relay_core::caps::{AlertButtonsCap, EncoderSeen, StreamEntry, StreamsCap, TallyCap, ALERT_BUTTONS, STREAMS, TALLY};
 use relay_core::text::same_name;
 use relay_core::Host;
 use serde_json::{json, Value};
@@ -106,6 +106,8 @@ pub struct Timing {
     pub preview_min: Duration,
     /// How long after Start a reconnect may still begin what OBS did not: later than this, going live would surprise.
     pub start_retry: Duration,
+    /// How often OBS is asked again which service and event it streams to: it sends no event when that is changed.
+    pub service_every: Duration,
 }
 
 impl Default for Timing {
@@ -119,6 +121,7 @@ impl Default for Timing {
             unexpected: Duration::from_secs(600),
             preview_min: Duration::from_millis(500),
             start_retry: Duration::from_mins(15),
+            service_every: Duration::from_secs(30),
         }
     }
 }
@@ -248,6 +251,8 @@ struct State {
     replay_last: String,
     service: String,
     youtube: String,
+    /// When `service` and `youtube` were last read.
+    service_at: Option<Instant>,
     inputs: Vec<String>,
     /// The inputs that capture from a device, which a cable can reach.
     captures: BTreeSet<String>,
@@ -296,6 +301,7 @@ impl State {
             replay_last: String::new(),
             service: String::new(),
             youtube: String::new(),
+            service_at: None,
             inputs: Vec::new(),
             captures: BTreeSet::new(),
             muted: HashMap::new(),
@@ -535,6 +541,7 @@ impl Machine {
                 let mut st = lock(&self.state);
                 st.error = outcome.err().map_or_else(|| "The connection to OBS closed.".to_owned(), |e| e.0);
                 st.link = Link::Unreachable;
+                st.service_at = None;
                 st.samples.clear();
                 st.last_bytes = None;
             }
@@ -563,8 +570,12 @@ impl Machine {
         sender.spawn(Arc::clone(self).send_captions(Arc::clone(conn)));
         self.retry_outputs().await;
         let result = async {
-            let mut refused = 0;
+            let (mut refused, mut asked) = (0, Instant::now());
             while !conn.is_closed() {
+                if asked.elapsed() >= self.timing.service_every {
+                    asked = Instant::now();
+                    self.read_service(conn).await;
+                }
                 match self.poll(conn, false).await {
                     Ok(()) => refused = 0,
                     Err(e) if e.is_refusal() && refused < POLLS_REFUSED => refused += 1,
@@ -631,6 +642,20 @@ impl Machine {
         let mut st = lock(&self.state);
         st.youtube = if name.to_lowercase().contains("youtube") { bid.to_owned() } else { String::new() };
         st.service = name;
+        st.service_at = Some(Instant::now());
+    }
+
+    /// Whether it is sending and the event it is set to, for a module that compares the event with the one it expects. Without a connection neither is known.
+    pub fn encoder(&self) -> EncoderSeen {
+        let st = lock(&self.state);
+        let on = st.link == Link::Connected;
+        EncoderSeen {
+            id: self.source(),
+            name: self.cfg().name.clone(),
+            sending: on.then(|| flag(&st.stream["outputActive"])),
+            event: if on { st.youtube.clone() } else { String::new() },
+            heard: st.service_at.filter(|_| on).map(|at| at.elapsed()),
+        }
     }
 
     /// Every input that has audio (`GetInputMute` answers only for those), and the mute of each. The watched ones are always asked for and kept.

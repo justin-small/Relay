@@ -78,4 +78,31 @@ describe("the Signal map page", () => {
     await p.refresh(state({ rows: [line("ok")] }));
     assert.equal(p.$("smSum").textContent, "all received");
   });
+
+  it("counts a name two devices share apart, and says which devices they are", async () => {
+    const twin = line("ambiguous");
+    twin.live.candidates = [
+      { source: "Pastor@A", device: "A", ips: ["10.0.0.1"], model: "DT168", reachable: true, missed: false, via: { switch: "Stage", port: 7, label: "" }, receivers: [{ device: "Desk", channel: 1 }] },
+      { source: "Pastor@B", device: "B", ips: ["10.0.0.2"], model: "", reachable: false, missed: true, via: null, receivers: [] },
+    ];
+    const p = await page(state({ rows: [line("ok"), twin] }));
+    assert.equal(p.$("smSum").textContent, "1 ambiguous");
+    for (const id of ["smRows", "smGraph"]) {
+      assert.match(p.$(id).textContent, /Pastor@A · 10\.0\.0\.1 · DT168 · Stage port 7 · received by Desk 1/, id);
+      assert.match(p.$(id).textContent, /Pastor@B · 10\.0\.0\.2 · not found by the last look · nobody receives it/, id);
+    }
+  });
+
+  it("says when an imported list was read, and that a newer show is there", async () => {
+    const origin = { desk: "d1", name: "Avantis", file: "easter.tar.gz", read_at: 1000, newer: false };
+    const saved = { text: "saved list", at: "2026-01-01T10:00:00Z", by: "", origin };
+    const p = await page(state({ saved }));
+    const read = new Date(1000 * 1000).toLocaleString();
+    assert.ok(p.$("smSaved").textContent.includes("From Avantis's show file easter.tar.gz, read " + read + "."), p.$("smSaved").textContent);
+    assert.doesNotMatch(p.$("smSaved").textContent, /newer show/);
+    const desks = [{ id: "d1", name: "Avantis", file: "easter2.tar.gz", channels: 3, read_at: 2000 }];
+    await p.refresh(state({ saved: { ...saved, origin: { ...origin, newer: true } }, desks }));
+    assert.match(p.$("smSaved").textContent, /A newer show has been read for this desk/);
+    assert.ok(p.$("smDesk").textContent.includes("read " + new Date(2000 * 1000).toLocaleString()));
+  });
 });

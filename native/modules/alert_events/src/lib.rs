@@ -29,7 +29,7 @@ use crate::service::Service;
 pub const MANIFEST: Manifest = Manifest {
     id: "alert_events",
     name: "Alert events out",
-    version: "1.1.0",
+    version: "1.2.0",
     summary: "Sends a webhook or an OSC message when an alert or stage message is sent or an alert is acknowledged, and shows alert state to Bitfocus Companion.",
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#alert-events-out",

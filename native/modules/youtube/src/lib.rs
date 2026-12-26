@@ -12,6 +12,7 @@ pub const KEY: &str = "youtube";
 
 pub mod account;
 mod commands;
+pub mod expected;
 pub mod http;
 pub mod routes;
 pub mod schedule;
@@ -40,7 +41,7 @@ pub fn now() -> f64 {
 pub const MANIFEST: Manifest = Manifest {
     id: "youtube",
     name: "YouTube",
-    version: "1.1.0",
+    version: "1.2.0",
     summary: "Shows whether the church's YouTube channel is live and how many are watching, schedules its live streams ahead of time, and puts each stream's link in Planning Center Publishing.",
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#youtube",

@@ -17,6 +17,7 @@ pub mod settings;
 pub mod web;
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use axum::Router;
 use relay_core::future::BoxFuture;
@@ -56,11 +57,18 @@ const PAGES: &[AdminPage] = &[AdminPage {
 #[derive(Default)]
 pub struct OpenSoundMeter {
     ctx: OnceLock<Ctx>,
+    fresh: Option<Duration>,
 }
 
 impl OpenSoundMeter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// With readings that go out of date sooner (a test does not wait five seconds).
+    #[must_use]
+    pub fn with_fresh(self, fresh: Duration) -> Self {
+        Self { fresh: Some(fresh), ..self }
     }
 
     pub fn service(&self) -> Option<&std::sync::Arc<Service>> {
@@ -105,14 +113,14 @@ impl Module for OpenSoundMeter {
     }
 
     fn attach(&self, host: &Host) {
-        let _ = self.ctx.set(Ctx { host: host.clone(), service: Service::new(host.clone()) });
+        let _ = self.ctx.set(Ctx { host: host.clone(), service: Service::new(host.clone(), self.fresh.unwrap_or(service::FRESH)) });
     }
 
     /// Relay stopping, or a source an earlier run left: off the meters.
     fn detach(&self, host: &Host) {
         match self.ctx.get() {
             Some(c) => c.service.unregister(),
-            None => Service::new(host.clone()).unregister(),
+            None => Service::new(host.clone(), service::FRESH).unregister(),
         }
         host.withdraw_all(MANIFEST.id);
     }

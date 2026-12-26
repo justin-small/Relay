@@ -118,6 +118,25 @@ test("a video that errors or stops moving after it started is left", () => {
   }
 });
 
+// #1222: what Relay can know from the reports. It is why the setup guide sends the operator to look at the screen.
+test("beside a working slide, a web page that is skipped is never named, and one that loads counts as showing", () => {
+  for (const reached of [false, true]) {
+    const { player, posted, fire } = load();
+    const p = player({ nowUrl: "/now" });
+    const layer = () => ({ style: {}, appendChild() {}, innerHTML: "", offsetWidth: 0 });
+    Object.assign(p, { layers: [layer(), layer()], front: 0, index: -1, failures: 0, images: {}, showing: null, _clear: () => {},
+      items: [{ id: 1, type: "image", label: "Welcome", duration_s: 10 }, { id: 2, type: "page", label: "Menu", duration_s: 10, probe: "x" }] });
+    // Only the drawing is stood in for: a page that is reached is done when its frame loads, and a frame that shows an error
+    // page or a refusal loads too.
+    p._element = (item, done) => done(item.type === "image" || reached ? { parentNode: null } : null);
+    p.next();
+    for (let i = 0; i < 12; i++) fire();
+    const said = new Set(posted.map(([, body]) => body.label));
+    assert.deepEqual([...said], reached ? ["Welcome", "Menu"] : ["Welcome"]);
+    assert.ok(posted.length > 2, "and the screen goes on being seen");
+  }
+});
+
 test("a pushed file that will not load is reported and tried again, less often each time", () => {
   const { player, posted, fire } = load();
   const p = player({ nowUrl: "/now" });

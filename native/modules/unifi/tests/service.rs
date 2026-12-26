@@ -315,3 +315,39 @@ async fn a_silent_event_stream_is_opened_again() {
     assert!(until(5.0, || c.state.stream_cookies.lock().unwrap().len() >= 2).await);
     r.stop().await;
 }
+
+/// #1232: one switch that goes offline is told on the incident timeline, and is not mistaken for the controller being out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_offline_is_told_apart_from_a_controller_outage() {
+    type Kept = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, String)>>>;
+    let (c, r) = (console().await, rig().await);
+    let kept = Kept::default();
+    let into = std::sync::Arc::clone(&kept);
+    let keep = relay_core::timeline::Timeline(Box::new(move |e| into.lock().unwrap().push((e.level.word(), e.summary))));
+    r.host.provide("core", relay_core::timeline::TIMELINE, std::sync::Arc::new(keep));
+    r.save(trusted(&c));
+    let look = async || {
+        r.service().check().await;
+        r.service().extras(true).await;
+    };
+    let said = || std::mem::take(&mut *kept.lock().unwrap());
+
+    look().await;
+    assert!(said().is_empty(), "all of it answers");
+    c.state.down.lock().unwrap().push(fake::SW);
+    look().await;
+    look().await;
+    assert_eq!(said(), [("warning", "UniFi says Booth switch is offline".to_owned())], "once, however often it is read");
+    assert_eq!(r.health().state, HealthState::Warn, "one switch is not the controller");
+
+    *c.state.cut.lock().unwrap() = true;
+    look().await;
+    assert_eq!(r.health().state, HealthState::Error, "the controller is out: the server puts this on the timeline as the module's own trouble");
+    assert!(said().is_empty(), "and no switch is blamed for it");
+
+    // The switch comes back while the controller is out: told at the first reading after.
+    c.state.down.lock().unwrap().clear();
+    *c.state.cut.lock().unwrap() = false;
+    look().await;
+    assert_eq!(said(), [("info", "UniFi says Booth switch is online again".to_owned())]);
+}

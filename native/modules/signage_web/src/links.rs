@@ -11,7 +11,10 @@ pub const MAX_LINKS: usize = 200;
 pub const YOUTUBE_HOSTS: [&str; 7] =
     ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtube-nocookie.com", "youtube-nocookie.com"];
 pub const EMBED_HOST: &str = "https://www.youtube-nocookie.com";
-const STATES: [&str; 5] = ["ok", "blocked", "unsure", "gone", "offline"];
+/// A check in one word.
+pub const STATES: [&str; 6] = ["ok", "blocked", "unsure", "gone", "offline", "error"];
+/// Each of the two facts a web page's check has, `http` and `frame`.
+pub const FACTS: [&str; 6] = ["ok", "error", "offline", "blocked", "unsure", "untested"];
 
 /// A link Relay refuses: a fixed sentence for the admin page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +140,14 @@ pub fn clean_stored(raw: &Value) -> Value {
         let c = &link["check"];
         let state = c["state"].as_str().filter(|s| STATES.contains(s)).unwrap_or("");
         let text = |k: &str, n: usize| c[k].as_str().unwrap_or("").chars().take(n).collect::<String>();
-        let check = json!({"state": state, "note": text("note", 200), "at": text("at", 30)});
+        let mut check = json!({"state": state, "note": text("note", 200), "at": text("at", 30)});
+        // A check saved by an older Relay has neither: the page then shows its note alone.
+        for part in ["http", "frame"] {
+            if let Some(state) = c[part]["state"].as_str().filter(|s| FACTS.contains(s)) {
+                let note: String = c[part]["note"].as_str().unwrap_or("").chars().take(200).collect();
+                check[part] = json!({"state": state, "note": note});
+            }
+        }
         link["check"] = check;
         out.push(link);
     }
