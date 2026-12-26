@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::church;
 use crate::device::{toggle, Action, Device, Ports};
 use crate::link::Link;
 use crate::{atem_fake as bm, camera_fake as camera, dante_fake as dante,mixer_fake as mixers, obs_fake as obs, propresenter_fake as pp, reaper_fake as reaper, unifi_fake as unifi};
@@ -64,8 +65,13 @@ fn shown(v: Option<Arg>) -> Value {
     }
 }
 
-pub async fn obs(ports: Ports) -> Result<Vec<Device>, String> {
+pub async fn obs(ports: Ports, church: bool) -> Result<Vec<Device>, String> {
     let fake = obs::Fake::start(OBS_PASSWORD).await;
+    if church {
+        let mut s = fake.lock();
+        s.scenes = church::SCENES.map(str::to_owned).to_vec();
+        "Message".clone_into(&mut s.program);
+    }
     let link = Link::tcp(ports.at(1), fake.port).await?;
     let (see, act) = (Arc::clone(&fake), Arc::clone(&fake));
     Ok(vec![Device::new("obs", "OBS Studio", "OBS")
@@ -101,9 +107,13 @@ pub async fn obs(ports: Ports) -> Result<Vec<Device>, String> {
         })])
 }
 
-pub async fn propresenter(ports: Ports) -> Result<Vec<Device>, String> {
+pub async fn propresenter(ports: Ports, church: bool) -> Result<Vec<Device>, String> {
     let fake = pp::Fake::start().await;
-    fake.lock().default_song();
+    if church {
+        fake.lock().song(church::SONG, "Songs", church::slides());
+    } else {
+        fake.lock().default_song();
+    }
     let link = Link::tcp(ports.at(2), fake.port).await?;
     let (see, act) = (Arc::clone(&fake), Arc::clone(&fake));
     Ok(vec![Device::new("propresenter", "ProPresenter", "ProPresenter")

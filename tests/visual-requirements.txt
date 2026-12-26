@@ -1,0 +1,5 @@
+# What tests/visual.py needs besides requirements.txt (docs/visual-testing.md). A newer browser draws text a little
+# differently, so after changing playwright here, look at the report and record the pictures again.
+-r ../requirements.txt
+playwright==1.65.2
+pillow==13.0.0

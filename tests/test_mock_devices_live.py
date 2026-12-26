@@ -2,114 +2,27 @@
 from __future__ import annotations
 
 import json
-import os
-import queue
 import shutil
-import subprocess
 import sys
-import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness import SKIP_MARK, check, done, eq, section, skip, wait_for  # noqa: E402
-from _live import NATIVE, Live, free_port, skip_without_server  # noqa: E402
-
-MOCK = NATIVE / "target" / "debug" / "examples" / ("relay-mock.exe" if os.name == "nt" else "relay-mock")
-
-LIGHTKEY = ("lightkey:Main:Walk-in", "lightkey:Main:Worship", "lightkey:Main:Strobe")
-VISTA = ("vista:EX.1.0.1.0.0", "vista:EX.1.0.1.0.1", "vista:EX.1.0.1.0.2")
-OSC_CUES = LIGHTKEY + VISTA
+from _live import Live, skip_without_server  # noqa: E402
+from _mock import LIGHTKEY, VISTA, Mock, switch_findable  # noqa: E402
 
 skip_without_server()
 if shutil.which("cargo") is None:
     skip("cargo is not installed")
-built = subprocess.run(["cargo", "build", "--locked", "-p", "relay-server", "--example", "relay-mock"], cwd=NATIVE,
-                       capture_output=True, text=True, timeout=900)  # allow-timeout: a cold build compiles every dependency
-if built.returncode != 0:
-    raise RuntimeError("relay-mock does not build:\n" + built.stdout + built.stderr)
-
-
-def start_mock(osm_port: int) -> tuple[subprocess.Popen, str]:
-    proc = subprocess.Popen([str(MOCK), "--base", "0", "--osm", str(osm_port)], stdout=subprocess.PIPE, text=True)
-    lines: queue.Queue[str] = queue.Queue()
-    threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
-    while True:
-        line = lines.get(timeout=5)
-        if line.startswith("Control page: "):
-            return proc, line.split(": ", 1)[1].strip().rstrip("/")
-
-
-def switch_findable(d: dict) -> bool:
-    """Whether the mock got port 161, the only one discovery asks: macOS and Linux usually refuse it to an ordinary user."""
-    return dict(d["snmp_switch"]["setup"])["Range to search"] == "127.0.0.1"
-
-
-def config_for(d: dict) -> dict:
-    """The settings file of a Relay that has typed in everything the mock's page says."""
-    def at(device: str, field: str = "Port") -> str:
-        return dict(d[device]["setup"])[field]
-
-    def port(device: str) -> int:
-        return int(at(device))
-
-    host = "127.0.0.1"
-    modules = ["obs", "propresenter", "reaper", "blackmagic", "unifi", "dante", "audio_mixers", "lighting", "wireless_mics",
-               "tally_arbiter", "prodmesh_rta", "open_sound_meter", "planning_center", "youtube", "cameras", "alert_events",
-               "ups", "network_discovery"]
-    config: dict = {"modules": {m: {"enabled": True} for m in modules}}
-    config["ups"] = {"units": [{"name": "Rack", "host": host, "port": port("ups")}], "interval_s": 5}
-    if switch_findable(d):
-        config["network_discovery"] = {"ranges": [host]}
-    config["obs"] = {"machines": [{"id": "m1", "name": "OBS", "host": host, "port": port("obs")}],
-                     "passwords": json.dumps({"m1": at("obs", "Password")})}
-    config["propresenter"] = {"enabled": True, "computers": [{"id": "main", "name": "Pro", "host": host, "port": port("propresenter")}]}
-    config["reaper"] = {"machines": [{"id": "r1", "name": "REAPER", "host": host, "port": port("reaper"),
-                                      "listen_port": int(at("reaper", "Listen port"))}]}
-    config["blackmagic"] = {"devices": [{"id": k, "name": k, "kind": k, "host": host, "port": port(k), "enabled": True}
-                                        for k in ("atem", "hyperdeck", "videohub")]}
-    config["unifi"] = {"host": host, "port": port("unifi"), "api_key": at("unifi", "API key"),
-                       "fingerprint": at("unifi", "Certificate fingerprint")}
-    if "allen_heath" in d:
-        config["audio_mixers"] = {"desks": [{"id": i, "name": i, "model": m, "host": host, "port": p} for i, m, p in
-                                            [("a", "avantis", port("allen_heath")), ("y", "cl5", port("yamaha")),
-                                             ("x", "x32", 0), ("w", "wing", 0)]]}
-    config["lighting"] = {"programs": [{"id": k, "name": k, "backend": b, "host": host, "port": port(k)} for k, b in
-                                       [("tlc", "thelightingcontroller"), ("qlcplus", "qlcplus"), ("lightkey", "lightkey"), ("vista", "vista")]],
-                          "passwords": json.dumps({"tlc": at("tlc", "Password")}),
-                          # Lightkey and Vista list nothing, so their cues are typed onto a page: only those can be pressed.
-                          "pages": [{"id": "osc", "name": "OSC", "cues": [{"id": c, "name": c} for c in OSC_CUES]}]}
-    config["wireless_mics"] = {"receivers": [{"id": "a1", "name": "Rack", "host": host, "port": port("shure"), "channels": 2}]}
-    config["tally_arbiter"] = {"host": host, "port": port("tally_arbiter")}
-    config["prodmesh_rta"] = {"url": at("rta", "Address")}
-    config["open_sound_meter"] = {"port": int(at("open_sound_meter"))}
-    config["planning_center"] = {"app_id": "mock", "secret": "mock"}
-    config["youtube"] = {"client_id": "mock", "client_secret": "mock"}
-    video, preset = at("camera_rtsp", "Address"), [{"number": 1, "name": "Wide", "token": "p1"}, {"number": 2, "name": "Tight", "token": "p2"}]
-    config["cameras"] = {"cameras": [
-        {"id": "c1", "name": "Door", "url": video},
-        {"id": "c2", "name": "Balcony", "url": video, "ptz": "onvif", "ptz_address": at("camera_onvif", "ONVIF address"), "presets": preset},
-        {"id": "c3", "name": "Stage", "url": video, "ptz": "visca", "ptz_address": at("camera_visca", "PTZ address"), "presets": preset},
-    ]}
-    return config
-
 
 with section("relay-mock and Relay together"):
-    # The mock takes ports up to 65000, and the system hands out ones above that too.
-    mock, url = start_mock(next(p for p in iter(free_port, 0) if p <= 65000))
-    try:
-        import httpx2 as httpx
-
-        page = httpx.Client(base_url=url, timeout=5)
-
-        def devices() -> dict:
-            return {x["id"]: x for x in page.get("/state").json()}
-
+    with Mock() as mock:
+        page, devices = mock.page, mock.devices
         d = devices()
-        env = dict(pair for x in d.values() for pair in x["env"])
         # The webhook hears of an event only when there is one, and Lightkey and Vista only when a cue is pressed.
         quiet = ("webhook", "lightkey", "vista") + (() if switch_findable(d) else ("snmp_switch",))
         talked_to = [k for k, v in d.items() if v["online"] is not None and k not in quiet]
-        with Live(config=config_for(d), env=env) as relay:
+        with Live(config=mock.config(), env=mock.env) as relay:
             owner = relay.owner()
             # These three are asked only when someone looks, so the test looks.
             eq("the lighting page loads", owner.get("/api/admin/lighting").status_code, 200)
@@ -416,8 +329,5 @@ with section("relay-mock and Relay together"):
             eq("a fake can be taken offline", devices()["obs"]["online"], False)
             eq("a form post from another site is refused", page.post("/act/obs/online", data={"value": ""}).status_code, 415)
             eq("another name for this computer is refused", page.get("/state", headers={"Host": "evil.example"}).status_code, 403)
-    finally:
-        mock.terminate()
-        mock.wait(timeout=5)
 
 done()

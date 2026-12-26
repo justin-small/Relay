@@ -28,6 +28,7 @@ mod reaper_fake;
 #[path = "../../../modules/unifi/tests/fake/mod.rs"]
 mod unifi_fake;
 
+mod church;
 mod device;
 mod devices;
 mod link;
@@ -42,9 +43,11 @@ const HELP: &str = "relay-mock: fake gear and services for Relay.
   --base <port>   the first of the ports used (default 47000); the control page is on it; 0 takes any free ports
   --sq            the Allen & Heath desk is an SQ rather than an Avantis (they share a port)
   --no-mixers     leave out the desks, whose ports are the makers' own
-  --osm <port>    where Relay listens for Open Sound Meter (default 9999)";
+  --osm <port>    where Relay listens for Open Sound Meter (default 9999)
+  --church        a full made-up Sunday: a whole plan and team, more OBS scenes and a longer song";
 
 struct Options {
+    church: bool,
     base: u16,
     sq: bool,
     mixers: bool,
@@ -52,13 +55,14 @@ struct Options {
 }
 
 fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let mut out = Options { base: 47000, sq: false, mixers: true, osm: 9999 };
+    let mut out = Options { church: false, base: 47000, sq: false, mixers: true, osm: 9999 };
     let mut args = args;
     while let Some(arg) = args.next() {
         let mut port = || args.next().and_then(|v| v.parse::<u16>().ok()).filter(|p| *p == 0 || (1024..=65000).contains(p)).ok_or_else(|| format!("{arg} needs a port, 1024 to 65000."));
         match arg.as_str() {
             "--base" => out.base = port()?,
             "--osm" => out.osm = port()?,
+            "--church" => out.church = true,
             "--sq" => out.sq = true,
             "--no-mixers" => out.mixers = false,
             _ => return Err(HELP.to_owned()),
@@ -75,8 +79,8 @@ async fn start(o: &Options) -> (Vec<Device>, Vec<String>) {
         Ok(devices) => all.extend(devices),
         Err(e) => problems.push(format!("{name} is not running: {e}")),
     };
-    add("OBS", devices::obs(ports).await);
-    add("ProPresenter", devices::propresenter(ports).await);
+    add("OBS", devices::obs(ports, o.church).await);
+    add("ProPresenter", devices::propresenter(ports, o.church).await);
     add("REAPER", devices::reaper(ports).await);
     add("Blackmagic", devices::blackmagic(ports).await);
     add("UniFi", devices::unifi(ports).await);
@@ -91,7 +95,7 @@ async fn start(o: &Options) -> (Vec<Device>, Vec<String>) {
     add("Webhook", others::webhook(ports).await);
     add("UPS", others::ups(ports).await);
     add("SNMP switch", others::snmp_switch(ports).await);
-    add("Planning Center", others::planning_center(ports).await);
+    add("Planning Center", others::planning_center(ports, o.church).await);
     add("YouTube", others::youtube(ports).await);
     add("Cameras", devices::cameras(ports).await);
     (all, problems)

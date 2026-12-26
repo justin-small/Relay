@@ -176,6 +176,19 @@ while working. It does **not** run `cargo test` or the JS tests, so also run:
 After changing a template on purpose, re-record the page renders and read the diff:
 `RELAY_RECORD_PAGES=1 cargo nextest run -p relay-server --test pages` (from `native/`).
 
+## Look at the pages after changing the interface
+
+`tests/visual.py` opens every page of a made-up church on a real Relay and the fake gear, compares each with a kept picture, and
+does an operator's jobs (`docs/visual-testing.md`). `run_all.py` does not run it. After a change to a template, style, page script
+or `relay-mock`, run it, read `test-results/visual/index.html`, and keep the pictures you meant to change:
+
+```bash
+.venv/bin/python tests/visual.py            # add -k <part of a name> to narrow it
+.venv/bin/python tests/visual.py --update   # only after looking at the report
+```
+
+Never let a picture show a real name, address or device: they are committed.
+
 ## Run the security scans before every push
 
 CI's Security workflow runs the same scans via `tests/run_security.py --strict`: bandit (Python in `tools/`), gitleaks
