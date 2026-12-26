@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use relay_captions::aimodels::{normalize, resolve, OPENAI_CHAT_URL, VERCEL_CHAT_URL};
+use relay_captions::aimodels::{normalize, resolve, OPENAI_CHAT_URL, OPENROUTER_CHAT_URL, VERCEL_CHAT_URL};
 use relay_captions::translate::{check, iso, prompt_name, Chat, Setup, Translator};
 use relay_core::future::BoxFuture;
 use serde_json::{json, Value};
@@ -295,10 +295,26 @@ fn the_translation_route_follows_the_keys() {
 }
 
 #[test]
+fn a_task_moved_to_openrouter_runs_there_on_its_own_model() {
+    let ai = json!({"tasks": {"translation": {"provider": "openrouter", "openrouter_model": "google/x:free", "model": "a/b"}, "command_center": {"provider": "openrouter"}}});
+    let cfg = json!({"vercel_api_key": "v", "openrouter_api_key": " r ", "ai": ai});
+    let r = resolve(&cfg, "translation").unwrap();
+    assert_eq!((r.provider, r.model.as_str(), r.key.as_str(), r.url, r.label(), r.warning), ("openrouter", "google/x:free", "r", OPENROUTER_CHAT_URL, "OpenRouter", None));
+    assert_eq!(resolve(&cfg, "command_center").unwrap().model, "anthropic/claude-sonnet-5.5", "none picked: the task's own");
+    // Its key is not saved: the OpenAI key is used, as for Vercel, and never Vercel's.
+    let r = resolve(&json!({"vercel_api_key": "v", "openai_api_key": "o", "ai": ai}), "translation").unwrap();
+    assert_eq!((r.provider, r.key.as_str()), ("openai", "o"));
+    assert!(r.warning.unwrap().contains("set to OpenRouter, but its key is not saved"));
+    let r = resolve(&json!({"vercel_api_key": "v", "ai": ai}), "translation").unwrap();
+    assert_eq!((r.provider, r.key.as_str(), r.warning), ("openrouter", "", None));
+}
+
+#[test]
 fn a_config_from_before_495_keeps_its_translation_model() {
     let n = normalize(None, "gpt-5-mini");
     assert_eq!(n["tasks"]["translation"]["openai_model"], "gpt-5-mini");
     assert_eq!(n["tasks"]["translation"]["model"], "openai/gpt-5-mini");
+    assert_eq!(n["tasks"]["translation"]["openrouter_model"], "openai/gpt-5-mini");
     // A model id with a space is not a model id.
     let n = normalize(Some(&json!({"tasks": {"translation": {"model": "bad id", "provider": "nope"}}})), "");
     assert_eq!((n["tasks"]["translation"]["model"].clone(), n["tasks"]["translation"]["provider"].clone()), (json!("openai/gpt-6-luna"), json!("vercel")));

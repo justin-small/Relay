@@ -218,4 +218,6 @@ fn elevenlabs_errors_say_whether_to_retry() {
     assert_eq!(fault("auth_error", "Bad key"), Some(("Bad key".to_owned(), true)));
     assert_eq!(fault("rate_limited", ""), Some(("rate_limited".to_owned(), false)));
     assert_eq!(fault("warning", "x"), None);
+    let relayed = json!({"message_type": "error", "error": {"code": "provider_unavailable", "message": "Try again."}});
+    assert_eq!(t.handle(&relayed, 0.0, 0.0).1.map(|f| (f.message, f.fatal)), Some(("Try again.".to_owned(), false)), "OpenRouter's own");
 }

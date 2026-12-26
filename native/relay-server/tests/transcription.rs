@@ -162,7 +162,7 @@ async fn the_page_lists_what_to_pick_from() {
     assert_eq!(env["lanes"], json!([{"lane": 3, "name": "Talkback"}, {"lane": 4, "name": "Room"}]), "the lanes, in order, with what is not a lane left out");
     assert_eq!((env["max_lane"].clone(), env["bus_running"].clone(), env["main_backend"].clone(), env["source_language"].clone()), (json!(32), json!(false), json!("scribe"), json!("ENGLISH")));
     let backends: BTreeMap<String, bool> = env["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap().to_owned(), b["available"].as_bool().unwrap())).collect();
-    assert_eq!(backends, BTreeMap::from([("elevenlabs".to_owned(), false), ("offline".to_owned(), true), ("openai".to_owned(), false), ("scribe".to_owned(), true)]), "a backend is available when its key is saved, or needs none");
+    assert_eq!(backends, BTreeMap::from([("elevenlabs".to_owned(), false), ("offline".to_owned(), true), ("openai".to_owned(), false), ("openrouter".to_owned(), false), ("scribe".to_owned(), true)]), "a backend is available when its key is saved, or needs none");
     assert_eq!(r.seam.main_billed(), json!({"running": false, "audio_s": 0.0, "cost_usd": null}), "the captions have streamed nothing");
     assert!(!r.seam.demo());
 }
@@ -173,6 +173,8 @@ async fn a_backend_without_its_key_is_refused_or_falls_back() {
     let (key, message) = refused(r.seam.plan("", ""));
     assert_eq!((key, message.as_str()), ("no_vercel_key", "No Vercel AI Gateway API key set. Add one in the admin panel, or pick OpenAI to transcribe."), "the captions' backend wants a key it lacks");
     assert_eq!(refused(r.seam.plan("openai", "")).0, "no_key");
+    let (key, message) = refused(r.seam.plan("openrouter", ""));
+    assert_eq!((key, message.as_str()), ("no_openrouter_key", "No OpenRouter API key set. Add one in the admin panel, or pick another way to transcribe."));
     let r = rig(json!({"openai_api_key": "sk-1"})).await;
     let planned = r.seam.plan("", "").unwrap();
     assert_eq!(planned["label"], json!("OpenAI"), "with only an OpenAI key, OpenAI runs");

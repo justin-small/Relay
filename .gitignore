@@ -51,6 +51,9 @@ unifi-test.env
 # Vercel AI Gateway / OpenAI live-test credentials (#725)
 vercel-test.env
 
+# OpenRouter live-test credentials (native/relay-captions/tests/live.rs)
+openrouter-test.env
+
 # UI audit findings, screenshots and demo harness (local only)
 docs/ui-audit/*
 # The shared-style exceptions (#463) are committed; the rest of the audit stays local.

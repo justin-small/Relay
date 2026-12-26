@@ -476,6 +476,7 @@ impl TranscriptionForModules {
             let refusal = match b.key_setting.as_deref() {
                 Some("openai_api_key") => "no_key",
                 Some("vercel_api_key") => "no_vercel_key",
+                Some("openrouter_api_key") => "no_openrouter_key",
                 Some("elevenlabs_api_key") => "no_elevenlabs_key",
                 _ => "no_backend_key",
             };

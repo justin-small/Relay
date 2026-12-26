@@ -493,6 +493,8 @@ pub struct CaptionsApi {
     pub settings: Arc<ConfigSettings>,
     /// Vercel's model list, for the AI models page.
     pub catalogue: Catalogue,
+    /// OpenRouter's, for the same page.
+    pub openrouter_catalogue: Catalogue,
     pub fetch: Arc<dyn Get>,
     /// Transcription on this computer, and the connection every session is opened through.
     pub offline: Arc<Offline>,
@@ -677,7 +679,7 @@ pub fn assemble(a: Assemble) -> Api {
     scheduler.run(a.shutdown.clone());
     campus.run();
     watch_blocklist(&campus, &a.settings, a.shutdown);
-    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, catalogue: Catalogue::default(), fetch: a.fetch, offline: a.offline, campus })
+    Arc::new(CaptionsApi { acc: a.acc, captions, scheduler, host, registry: registry_for_pages, streams: Arc::new(streams), settings: a.settings, catalogue: Catalogue::default(), openrouter_catalogue: Catalogue::openrouter(), fetch: a.fetch, offline: a.offline, campus })
 }
 
 /// Rehearsal mode (`RELAY_DEMO=1`, as `app/main.py` does): the scripted transcript feeds the hub until shutdown, and no session is opened.

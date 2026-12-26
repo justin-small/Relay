@@ -1,6 +1,6 @@
 //! The AI models page's reads (`app/aimodels.py`'s `price`, `trim` and `routes`): a picker's prices, its order and each task's route.
 
-use relay_captions::aimodels::{price, routes, trim};
+use relay_captions::aimodels::{price, routes, trim, trim_openrouter};
 use serde_json::{json, Value};
 
 fn shown(pricing: Value) -> (String, Option<bool>) {
@@ -43,6 +43,31 @@ fn the_list_keeps_what_a_picker_takes_free_first_and_in_a_steady_order() {
     let long = json!({"id": "x".repeat(200), "name": "n".repeat(200), "type": "language"});
     let got = trim(&[long]);
     assert_eq!((got[0]["id"].as_str().unwrap().len(), got[0]["name"].as_str().unwrap().len()), (120, 80));
+}
+
+#[test]
+fn openrouters_list_reads_like_vercels() {
+    let model = |id: &str, out: Value, prompt: &str, completion: &str| json!({"id": id, "name": id.to_uppercase(), "architecture": {"output_modalities": out}, "pricing": {"prompt": prompt, "completion": completion}});
+    let got = trim_openrouter(&[
+        model("a/paid", json!(["text"]), "0.0000001", "0.0000005"),
+        model("a/gift:free", json!(["text"]), "0", "0"),
+        model("a/router", json!(["text"]), "-1", "-1"),
+        model("a/draws", json!(["image", "text"]), "0", "0"),
+        model("a/listens", json!(["transcription"]), "0.0001", "0"),
+        model("b/voice", json!(["speech"]), "0.000015", "0"),
+        model("b/voice-tokens", json!(["speech"]), "0.0000005", "0.00001"),
+        json!({"id": "a/bare"}),
+        json!("junk"),
+    ]);
+    let rows: Vec<_> = got.iter().map(|m| (m["id"].as_str().unwrap(), m["type"].as_str().unwrap(), m["price"].as_str().unwrap(), m["free"].as_bool().unwrap())).collect();
+    assert_eq!(rows, [
+        ("a/gift:free", "language", "free", true),
+        ("a/paid", "language", "$0.10 in, $0.50 out per 1M tokens", false),
+        ("a/router", "language", "price not listed", false),
+        ("b/voice", "speech", "$15.00 per 1M characters", false),
+        ("b/voice-tokens", "speech", "$0.50 in, $10.00 out per 1M tokens", false),
+    ]);
+    assert_eq!(got[0]["name"], "A/GIFT:FREE");
 }
 
 #[test]

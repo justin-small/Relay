@@ -91,6 +91,25 @@ describe("the AI models page while a model downloads (FE-05)", () => {
     assert.equal(provider.value, "openai");
     assert.match(p.$("aiTranscription").textContent, /Downloading: 4 MB of 9 MB/);
   });
+
+  it("moves a task to OpenRouter with a model from its own list", async () => {
+    const model = (id) => ({ id, name: id, type: "language", price: "free", free: true });
+    const p = page("../../app/static/aimodels.js", (method, path) => {
+      if (method === "POST") return [200, {}];
+      const s = state();
+      s.keys.openrouter = true;
+      s.tasks[0].openrouter_model = "x/one";
+      return [200, path === "/api/admin/ai" ? s : { models: [model("a/b")], error: null, openrouter: { models: [model("x/one"), model("x/two")], error: null } }];
+    });
+    await settle();
+    const [provider, , openrouter] = p.tags("aiTasks", "SELECT");
+    provider.value = "openrouter";
+    openrouter.value = "x/two";
+    p.find("aiTasks", "Save").on.click();
+    await settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(p.posts()[0].body.ai.tasks.t)), { provider: "openrouter", model: "a/b", openrouter_model: "x/two", openai_model: "c" });
+    assert.match(p.$("aiCatalogue").textContent, /1 models from Vercel's list.*2 models from OpenRouter's list/);
+  });
 });
 
 describe("the Audio bus page (FE-13)", () => {

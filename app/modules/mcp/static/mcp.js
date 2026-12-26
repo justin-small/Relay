@@ -174,7 +174,7 @@
     $('ccRehearsal').hidden = !s.rehearsal;
     if (s.ai.ready) $('ccModel').textContent = 'Model: ' + s.ai.model + (s.ai.warning ? '. ' + s.ai.warning : '');
     else {
-      $('ccModel').replaceChildren(el('span', '', 'The chat needs a Vercel AI Gateway key. '), can('credentials.manage')
+      $('ccModel').replaceChildren(el('span', '', 'The chat needs a Vercel AI Gateway key, or one for the provider picked on the AI models page. '), can('credentials.manage')
         ? el('a', { href: '#credentials' }, 'Save one on the Credentials page') : el('span', '', 'Ask an Owner to save one on the Credentials page.'));
     }
     drawApprovals(s.approvals);

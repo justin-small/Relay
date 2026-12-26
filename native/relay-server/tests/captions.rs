@@ -112,6 +112,9 @@ struct Gateway {
 impl Get for Gateway {
     fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
+            if url == "https://openrouter.ai/api/v1/models?output_modalities=all" {
+                return Ok(json!({"data": [{"id": "openai/gpt-6-luna", "architecture": {"output_modalities": ["text"]}, "pricing": {"prompt": "0.0000001", "completion": "0.0000005"}}]}));
+            }
             assert_eq!(url, "https://ai-gateway.vercel.sh/v1/models");
             self.asked.fetch_add(1, Ordering::SeqCst);
             self.answer.lock().unwrap().clone()
@@ -642,10 +645,10 @@ async fn the_ai_page_lists_each_task_the_backends_and_which_keys_are_saved() {
     let tasks = page["tasks"].as_array().unwrap();
     assert_eq!(tasks.iter().map(|t| t["id"].as_str().unwrap()).collect::<Vec<_>>(), ["translation", "command_center", "summaries", "speech"]);
     assert_eq!((tasks[0]["label"].clone(), tasks[0]["kind"].clone(), tasks[0]["running_provider"].clone(), tasks[0]["has_key"].clone()), (json!("Translation"), json!("language"), json!("vercel"), json!(true)));
-    assert_eq!(page["keys"], json!({"vercel": true, "openai": false, "elevenlabs": false}));
+    assert_eq!(page["keys"], json!({"vercel": true, "openai": false, "openrouter": false, "elevenlabs": false}));
     let t = &page["transcription"];
     assert_eq!((t["backend"].clone(), t["running"].clone(), t["warning"].clone()), (json!("scribe"), json!("scribe"), Value::Null));
-    assert_eq!(t["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap(), b["available"].as_bool().unwrap())).collect::<Vec<_>>(), [("scribe", true), ("openai", false), ("elevenlabs", false), ("offline", true)]);
+    assert_eq!(t["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap(), b["available"].as_bool().unwrap())).collect::<Vec<_>>(), [("scribe", true), ("openai", false), ("elevenlabs", false), ("offline", true), ("openrouter", false)]);
     assert_eq!(t["openai_model"], relay_config::settings::defaults()["realtime"]["transcribe_model"]);
 }
 
@@ -657,6 +660,7 @@ async fn the_model_list_is_trimmed_priced_cached_and_refreshed_on_request() {
     let admin = s.cookie("pat", "admin").await;
     let list = s.admin(Method::GET, "/api/admin/ai/models", &admin, None).await.json();
     assert_eq!(list["error"], Value::Null);
+    assert_eq!(list["openrouter"], Value::Null, "OpenRouter is not asked without its key");
     let models = list["models"].as_array().unwrap();
     assert_eq!(models.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["openai/gpt-oss", "openai/gpt-6-luna", "elevenlabs/scribe-v2-realtime"], "language first, free first, no image model");
     assert_eq!((models[0]["price"].clone(), models[0]["free"].clone()), (json!("free"), json!(true)));
@@ -672,6 +676,12 @@ async fn the_model_list_is_trimmed_priced_cached_and_refreshed_on_request() {
     let list = s.admin(Method::GET, "/api/admin/ai/models?refresh=1", &admin, None).await.json();
     assert_eq!(list["models"].as_array().unwrap().len(), 3);
     assert_eq!(list["error"], "Vercel's model list could not be read, so only the saved models are offered.");
+    // With its key saved, OpenRouter's list comes beside it.
+    let owner = s.cookie("olive", "owner").await;
+    let r = s.admin(Method::POST, "/api/admin/config", &owner, Some(json!({"openrouter_api_key": "or-test"}))).await;
+    assert_eq!(r.json()["config"]["openrouter_api_key_set"], true, "{}", r.json());
+    let list = s.admin(Method::GET, "/api/admin/ai/models", &admin, None).await.json();
+    assert_eq!((list["openrouter"]["error"].clone(), list["openrouter"]["models"][0]["id"].clone(), list["openrouter"]["models"][0]["price"].clone()), (Value::Null, json!("openai/gpt-6-luna"), json!("$0.10 in, $0.50 out per 1M tokens")));
 }
 
 // ---------------------------------------------------------------- the scheduler (#723)

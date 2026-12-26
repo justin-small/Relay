@@ -24,7 +24,7 @@ use crate::private;
 use crate::secretbox::{self, SecretBox};
 
 /// Secrets core keeps sealed in config.json. A module adds its own with [`Settings::add_secret`].
-pub const SECRET_KEYS: [&str; 5] = ["openai_api_key", "vercel_api_key", "elevenlabs_api_key","admin_token", "backup_key"];
+pub const SECRET_KEYS: [&str; 6] = ["openai_api_key", "vercel_api_key", "openrouter_api_key", "elevenlabs_api_key", "admin_token", "backup_key"];
 
 pub const LANES: i64 = 32;
 
@@ -38,6 +38,7 @@ pub fn defaults() -> Value {
     json!({
         "openai_api_key": "",
         "vercel_api_key": "",
+        "openrouter_api_key": "",
         "elevenlabs_api_key": "",
         "ai": {},
         "admin_token": "",
@@ -602,6 +603,7 @@ impl Settings {
         let take = |c: &mut Object, key: &str| c.remove(key).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let key = take(c, "openai_api_key");
         let vkey = take(c, "vercel_api_key");
+        let rkey = take(c, "openrouter_api_key");
         let ekey = take(c, "elevenlabs_api_key");
         c.remove("admin_token");
         let backup = take(c, "backup_key");
@@ -615,6 +617,8 @@ impl Settings {
         c.insert("openai_api_key_hint".into(), json!(hint(&key)));
         c.insert("vercel_api_key_set".into(), json!(!vkey.is_empty()));
         c.insert("vercel_api_key_hint".into(), json!(hint(&vkey)));
+        c.insert("openrouter_api_key_set".into(), json!(!rkey.is_empty()));
+        c.insert("openrouter_api_key_hint".into(), json!(hint(&rkey)));
         c.insert("elevenlabs_api_key_set".into(), json!(!ekey.is_empty()));
         c.insert("elevenlabs_api_key_hint".into(), json!(hint(&ekey)));
         Ok(cfg)

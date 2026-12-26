@@ -174,6 +174,8 @@ struct State {
     up_since: Option<Instant>,
     reconnects: u64,
     audio_s: f64,
+    /// How long the connections that have ended were open.
+    open_s: f64,
     /// The offline engine reads slower than people speak.
     behind: bool,
 }
@@ -181,6 +183,22 @@ struct State {
 impl State {
     fn warning(&self) -> Option<&'static str> {
         (self.behind && self.up_since.is_some()).then_some(BEHIND)
+    }
+
+    /// The connection has ended. How long it was open.
+    fn ended(&mut self) -> Duration {
+        let up = self.up_since.take().map_or(Duration::ZERO, |t| t.elapsed());
+        self.open_s += up.as_secs_f64();
+        up
+    }
+
+    /// The seconds the provider charges for.
+    fn billed_s(&self, spec: &SessionSpec) -> f64 {
+        if spec.bills_connection {
+            self.open_s + self.up_since.map_or(0.0, |t| t.elapsed().as_secs_f64())
+        } else {
+            self.audio_s
+        }
     }
 }
 
@@ -220,7 +238,7 @@ impl Session {
                 on_status,
                 on_turn: None,
                 on_merge: None,
-                state: Mutex::new(State { state: "idle", error: None, fatal: false, last_delta_ts: None, connected_at: None, up_since: None, reconnects: 0, audio_s: 0.0, behind: false }),
+                state: Mutex::new(State { state: "idle", error: None, fatal: false, last_delta_ts: None, connected_at: None, up_since: None, reconnects: 0, audio_s: 0.0, open_s: 0.0, behind: false }),
                 dropped: Mutex::new(None),
             }),
             stop,
@@ -285,6 +303,7 @@ impl Session {
             if tokio::time::timeout(wait, &mut task).await.is_err() {
                 tracing::warn!("[{}] did not stop in time", self.shared.name);
                 task.abort();
+                lock(&self.shared.state).ended();
             }
         }
         self.shared.set_state("idle", None);
@@ -307,7 +326,7 @@ impl Session {
             "backend": spec.backend,
             "audio_s": (s.audio_s * 10.0).round() / 10.0,
             "price_per_hour": spec.price_per_hour,
-            "cost_usd": spec.price_per_hour.map(|p| (s.audio_s / 3600.0 * p * 10_000.0).round() / 10_000.0),
+            "cost_usd": spec.price_per_hour.map(|p| (s.billed_s(spec) / 3600.0 * p * 10_000.0).round() / 10_000.0),
             // Frames this session lost to a stalled uplink (see the capture).
             "dropped_audio": lock(&self.shared.dropped).as_ref().map_or(0, |q| q.dropped.load(Ordering::Relaxed)),
         })
@@ -378,8 +397,8 @@ async fn run(shared: Arc<Shared>, mut audio: AudioFeed, mut stop: watch::Receive
             }
             Some(Ok(conn)) => {
                 let ended = connection(&shared, conn, &mut transcript, &mut audio, &mut stop, epoch).await;
-                let up = lock(&shared.state).up_since.take();
-                if up.is_some_and(|t| t.elapsed() >= HEALTHY) {
+                let up = lock(&shared.state).ended();
+                if up >= HEALTHY {
                     // A connection that stayed up starts the backoff again at a second.
                     backoff = 1.0;
                 }

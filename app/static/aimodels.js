@@ -1,5 +1,5 @@
-/* The AI models page (#495): each AI task's provider (the Vercel AI Gateway key or the OpenAI key) and model,
-   picked from Vercel's own model list with each model's price, free models first. Live transcription picks a
+/* The AI models page (#495): each AI task's provider (the Vercel AI Gateway, OpenRouter or OpenAI key) and model,
+   picked from the provider's own model list with each model's price, free models first. Live transcription picks a
    transcription backend instead, because a module can add its own. Every change goes through the server, which
    normalises it; switching translation moves only the translator, so captions keep running. Everything from the
    server is set as text. */
@@ -11,14 +11,15 @@
   const h = relayUI.el;
   const request = relayUI.client({ cache: 'no-store', status: true, session: true });
   const showError = relayUI.note('aiError');
-  const PROVIDERS = [['vercel', 'Vercel AI Gateway'], ['openai', 'OpenAI key']];
+  const PROVIDERS = [['vercel', 'Vercel AI Gateway'], ['openrouter', 'OpenRouter'], ['openai', 'OpenAI key']];
   let state = null;
-  let models = [];
+  let models = [];             // Vercel's list
+  let openrouterModels = [];   // OpenRouter's; empty until its key is saved
   let drawn = {};   // card id -> the card and the saved values it shows: only a card whose values change is redrawn
   let timer = 0;
 
-  /* A model <select>: the free ones, then the priced ones, then the ones Vercel lists no price for. The saved id is
-     always offered, so a model Vercel no longer lists still shows what is saved. */
+  /* A model <select>: the free ones, then the priced ones, then the ones listed with no price. The saved id is
+     always offered, so a model no longer listed still shows what is saved. */
   function modelSelect(list, saved, strip) {
     const sel = h('select');
     const groups = [['Free', function (m) { return m.free; }],
@@ -41,8 +42,8 @@
     return sel;
   }
 
-  function ofType(type, filter) {
-    return models.filter(function (m) { return m.type === type && (!filter || filter(m)); });
+  function ofType(type, filter, list) {
+    return (list || models).filter(function (m) { return m.type === type && (!filter || filter(m)); });
   }
   function openaiOnly(m) { return m.id.indexOf('openai/') === 0; }
 
@@ -69,27 +70,34 @@
   function running(t) {
     if (t.warning) return h('p', 'note warn', t.warning);
     if (!t.has_key) return h('p', 'note err', 'No key is saved for this provider, so this task cannot run.');
-    return h('p', 'note', 'Runs on ' + (t.running_provider === 'vercel' ? 'the Vercel AI Gateway' : 'the OpenAI key') +
-      ' with ' + t.running_model + '.');
+    const names = { vercel: 'the Vercel AI Gateway', openrouter: 'OpenRouter', openai: 'the OpenAI key' };
+    return h('p', 'note', 'Runs on ' + names[t.running_provider] + ' with ' + t.running_model + '.');
   }
 
   function taskCard(t) {
     const prov = providerSelect(t.provider);
     const vModel = modelSelect(ofType(t.kind), t.model, '');
+    const rModel = modelSelect(ofType(t.kind, null, openrouterModels), t.openrouter_model, '');
     const oModel = modelSelect(ofType(t.kind, openaiOnly), t.openai_model, 'openai/');
     const vField = relayUI.field('Model through Vercel', vModel);
+    const rField = relayUI.field('Model through OpenRouter', rModel);
     const oField = relayUI.field('Model through the OpenAI key', oModel);
     const said = h('span', 'note');
-    function shown() { vField.hidden = prov.value !== 'vercel'; oField.hidden = prov.value !== 'openai'; }
+    function shown() {
+      vField.hidden = prov.value !== 'vercel';
+      rField.hidden = prov.value !== 'openrouter';
+      oField.hidden = prov.value !== 'openai';
+    }
     prov.addEventListener('change', shown);
     shown();
     const body = { ai: { tasks: {} } };
     const btn = relayUI.button('Save', function () {
-      body.ai.tasks[t.id] = { provider: prov.value, model: vModel.value, openai_model: oModel.value };
+      body.ai.tasks[t.id] = { provider: prov.value, model: vModel.value, openrouter_model: rModel.value,
+        openai_model: oModel.value };
       return save(body, t.id);
     }, 'primary');
     return { said: said, node: h('section', '', h('h3', '', t.label), h('p', 'note', t.note),
-      h('div', 'row', relayUI.field('Provider', prov), vField, oField), running(t), h('div', 'ctl', btn, said)) };
+      h('div', 'row', relayUI.field('Provider', prov), vField, rField, oField), running(t), h('div', 'ctl', btn, said)) };
   }
 
   function megabytes(bytes) { return Math.round(bytes / 1e6) + ' MB'; }
@@ -185,7 +193,7 @@
 
   /* The card for `id`, kept while the values it shows are the same. */
   function card(id, values, make) {
-    const key = JSON.stringify([state.keys, models, values]);
+    const key = JSON.stringify([state.keys, models, openrouterModels, values]);
     if (!drawn[id] || drawn[id].key !== key) drawn[id] = { key: key, card: make() };
     return drawn[id].card;
   }
@@ -204,16 +212,22 @@
     place($('aiTasks'), state.tasks.map(function (t) { return card(t.id, t, function () { return taskCard(t); }).node; }));
   }
 
+  function listNote(whose, list, error) {
+    const free = list.filter(function (m) { return m.free; }).length;
+    return error || (list.length + ' models from ' + whose + '\'s list, ' + free + ' of them free. Prices are ' +
+      whose + '\'s and are read once an hour.');
+  }
+
   async function load(refresh) {
     try {
       const got = await Promise.all([request('GET', '/api/admin/ai'),
         request('GET', '/api/admin/ai/models' + (refresh ? '?refresh=1' : ''))]);
       state = got[0];
       models = got[1].models || [];
-      const free = models.filter(function (m) { return m.free; }).length;
-      $('aiCatalogue').textContent = got[1].error ||
-        (models.length + ' models from Vercel\'s list, ' + free + ' of them free. Prices are Vercel\'s and are read ' +
-         'once an hour.');
+      const openrouter = got[1].openrouter;   // null until its key is saved
+      openrouterModels = (openrouter && openrouter.models) || [];
+      $('aiCatalogue').textContent = [listNote('Vercel', models, got[1].error),
+        openrouter ? listNote('OpenRouter', openrouterModels, openrouter.error) : ''].filter(Boolean).join(' ');
       render();
     } catch (e) { showError(e.message); }
   }

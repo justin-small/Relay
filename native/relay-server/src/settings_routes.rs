@@ -18,7 +18,7 @@ use crate::accounts::detail;
 use crate::captions::{guard, Api, Ext};
 
 /// What each field of `POST /api/admin/config` needs. A field that is not here is not applied. The order is the audit entry's.
-pub const CONFIG_PERMISSIONS: [(&str, &str); 15] = [
+pub const CONFIG_PERMISSIONS: [(&str, &str); 16] = [
     ("audio_lane", "audio.manage"),
     ("source_language", "audio.manage"),
     ("default_font_px", "settings.manage"),
@@ -30,6 +30,7 @@ pub const CONFIG_PERMISSIONS: [(&str, &str); 15] = [
     ("ai", "settings.manage"),
     ("openai_api_key", "credentials.manage"),
     ("vercel_api_key", "credentials.manage"),
+    ("openrouter_api_key", "credentials.manage"),
     ("elevenlabs_api_key", "credentials.manage"),
     ("backup_passphrase", "credentials.manage"),
     ("recording", "recordings.manage"),
@@ -46,6 +47,8 @@ const ZONE: &str = "Pick a US time zone.";
 const PASSPHRASE_SHORT: &str = "The backup passphrase needs at least 10 characters.";
 const NOT_SAVED: &str = "The settings could not be saved right now. Try again in a moment.";
 const BODY_LIMIT: usize = 1 << 20;
+/// The AI providers' keys.
+const AI_KEYS: [&str; 4] = ["openai_api_key", "vercel_api_key", "openrouter_api_key", "elevenlabs_api_key"];
 
 /// Python's `bool(value)`.
 fn truthy(v: &Value) -> bool {
@@ -229,7 +232,7 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         }
         updates.insert("timezone".to_owned(), zone.clone());
     }
-    for field in ["openai_api_key", "vercel_api_key", "elevenlabs_api_key"] {
+    for field in AI_KEYS {
         // Null removes the saved key; an empty box leaves it alone.
         if payload.get(field).is_some_and(Value::is_null) {
             updates.insert(field.to_owned(), Value::Null);
@@ -328,7 +331,7 @@ pub async fn admin_config(State(api): State<Api>, conn: Ext, req: Request) -> Re
         // The lane set here is the first building's.
         if engine.running() && (differs("source_language") || differs("realtime") || (first && differs("audio_lane"))) {
             engine.restart().await;
-        } else if engine.running() && has(&["openai_api_key", "vercel_api_key", "elevenlabs_api_key"]) {
+        } else if engine.running() && has(&AI_KEYS) {
             // Captions keep running; only a session that gave up is opened again.
             engine.apply_keys().await;
         } else if engine.running() && has(&["ai"]) {
@@ -368,11 +371,11 @@ pub async fn admin_ai(State(api): State<Api>, conn: Ext, req: Request) -> Respon
             "backends": backends.list().iter().map(|b| json!({"id": b.id, "label": b.label, "available": b.available(&cfg), "price_per_hour": b.price_per_hour})).collect::<Vec<_>>(),
         })
     };
-    let has = |k: &str| cfg.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    let has = |k: &str| key_of(cfg.get(k)).is_some();
     Json(json!({
         "tasks": relay_captions::aimodels::routes(&cfg),
         "transcription": transcription,
-        "keys": {"vercel": has("vercel_api_key"), "openai": has("openai_api_key"), "elevenlabs": has("elevenlabs_api_key")},
+        "keys": {"vercel": has("vercel_api_key"), "openai": has("openai_api_key"), "openrouter": has("openrouter_api_key"), "elevenlabs": has("elevenlabs_api_key")},
     }))
     .into_response()
 }
@@ -393,7 +396,8 @@ pub async fn admin_offline_download(State(api): State<Api>, conn: Ext, req: Requ
     }
 }
 
-/// Vercel's model list for the pickers, with each model's price and whether it is free (cached for an hour).
+/// Vercel's model list for the pickers, with each model's price and whether it is free (cached for an hour), and OpenRouter's under
+/// `openrouter`, which is only asked for once its key is saved (`null` until then).
 pub async fn admin_ai_models(State(api): State<Api>, conn: Ext, Query(q): Query<Vec<(String, String)>>, req: Request) -> Response {
     if let Err(r) = guard(&api, conn, req.headers(), "settings.manage").await {
         return r;
@@ -404,5 +408,14 @@ pub async fn admin_ai_models(State(api): State<Api>, conn: Ext, Query(q): Query<
         Some(v) if ["0", "false", "f", "no", "n", "off", ""].contains(&v.as_str()) => false,
         Some(_) => return detail(422, NOT_VALID),
     };
-    Json(api.catalogue.get(api.fetch.as_ref(), refresh).await).into_response()
+    let openrouter = async {
+        if key_of(api.settings.get_value().get("openrouter_api_key")).is_some() {
+            api.openrouter_catalogue.get(api.fetch.as_ref(), refresh).await
+        } else {
+            Value::Null
+        }
+    };
+    let (mut list, openrouter) = tokio::join!(api.catalogue.get(api.fetch.as_ref(), refresh), openrouter);
+    list["openrouter"] = openrouter;
+    Json(list).into_response()
 }
