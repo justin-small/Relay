@@ -691,14 +691,15 @@ fn planning_center_answer(path: &str, service_type: &str) -> (u16, Value) {
     (200, doc)
 }
 
-pub async fn planning_center(ports: Ports) -> Result<Vec<Device>, String> {
+pub async fn planning_center(ports: Ports, church: bool) -> Result<Vec<Device>, String> {
     let log = Log::default();
     let l = Arc::clone(&log);
     let service_type = Arc::new(Mutex::new("Sunday Morning".to_owned()));
     let named = Arc::clone(&service_type);
     let link = http(ports.at(50), move |r, _| {
         note(&l, format!("{} {}", r.method, r.path));
-        planning_center_answer(&r.path, &lock(&named))
+        let full = if church { crate::church::planning_center(&r.path) } else { None };
+        full.map_or_else(|| planning_center_answer(&r.path, &lock(&named)), |doc| (200, doc))
     })
     .await?;
     Ok(vec![Device::new("planning_center", "Planning Center", "Planning Center")

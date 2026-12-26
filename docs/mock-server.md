@@ -29,6 +29,7 @@ be sent elsewhere by it.
 | `--sq` | The Allen & Heath desk is an SQ rather than an Avantis. |
 | `--no-mixers` | Leave out the desks. Their ports are the makers' own (51325, 49280, 10023, 2223, and 2222 for the WING's meters), so none has to be typed. When 51325 or 49280 cannot be used (Windows can reserve them for its virtual networks), that desk takes another port: enter the one the mock shows. |
 | `--osm <port>` | Where Relay listens for Open Sound Meter (default 9999). |
+| `--church` | Hold a whole made-up service (plan, team, slides, scenes) in place of the one-song one, as the visual tests do ([visual-testing.md](visual-testing.md)). |
 
 ## What is covered
 

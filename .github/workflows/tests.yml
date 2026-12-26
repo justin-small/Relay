@@ -16,6 +16,11 @@ on:
   schedule:
     - cron: '17 7 * * *'
   workflow_dispatch:
+    inputs:
+      record_visual:
+        description: Record the Linux pictures of the visual tests (docs/visual-testing.md)
+        type: boolean
+        default: false
   # release.yml runs this whole workflow on the tagged commit before it publishes anything.
   workflow_call:
 
@@ -181,6 +186,56 @@ jobs:
         env:
           RELAY_REQUIRE_TOOLS: chromium
         run: python tests/test_rust_hardening.py
+
+  # Every page of a made-up church looked at in a browser, and an operator's jobs done on the fake gear (docs/visual-testing.md).
+  visual:
+    name: Tests (visual)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        timeout-minutes: 3
+      - run: pip install -r tests/visual-requirements.txt
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          shared-key: server          # written by the "Tests" job
+          save-if: false
+      - name: libwebrtc build tools
+        run: bash tools/ci_webrtc_linux.sh
+        timeout-minutes: 5
+      - run: python -m playwright install --with-deps chromium-headless-shell
+      # Two commands: built together, cargo builds the server with other features and the test would build it again.
+      - name: Build the mock
+        run: cargo build --locked -p relay-server --example relay-mock
+        working-directory: native
+      - name: Build the server
+        run: cargo build --locked -p relay-server
+        working-directory: native
+      - name: Look at every page
+        env:
+          UPDATE: ${{ inputs.record_visual && '--update' || '' }}
+        run: python tests/visual.py ${UPDATE:+"$UPDATE"}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: visual-report
+          path: |
+            test-results/visual
+            tests/visual_baselines/linux
+          if-no-files-found: warn
 
   # The desktop app's own Rust unit tests (desktop/src-tauri), which start the server inside it (#664). macOS, because
   # on Linux the Tauri crates need the WebKitGTK development packages just to compile.
