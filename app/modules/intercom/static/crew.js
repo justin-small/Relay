@@ -234,7 +234,10 @@
         st.tries = 0;
         if (m.credential) setCred(m.credential);
         st.channels = m.channels || []; st.production = m.production || ''; st.activity = m.activity || {};
-        showRemote(m.remote); setOnline(true); startPing(); syncRooms(); render();
+        showRemote(m.remote); setOnline(true); startPing();
+        // Rooms that lost their server along with the socket take long to give up: join them again now.
+        Array.from(st.rooms).forEach(function (r) { if (r[1].lost) leave(r[0]); });
+        syncRooms(); render();
         break;
       case 'remote': showRemote(m.online); break;
       case 'config':
@@ -366,10 +369,18 @@
         retryJoins();
       }
     });
-    room.on(LK.RoomEvent.Reconnecting, function () {
-      if (st.rooms.get(m.channel) === slot) lost(m.channel, 'Reconnecting to the intercom server.');
+    // It first tries to carry on where it was (SignalReconnecting), then starts over.
+    [LK.RoomEvent.SignalReconnecting, LK.RoomEvent.Reconnecting].forEach(function (event) {
+      room.on(event, function () {
+        if (st.rooms.get(m.channel) !== slot) return;
+        slot.lost = true;
+        lost(m.channel, 'Reconnecting to the intercom server.');
+      });
     });
-    room.on(LK.RoomEvent.Reconnected, function () { st.down.delete(m.channel); render(); });
+    room.on(LK.RoomEvent.Reconnected, function () {
+      if (st.rooms.get(m.channel) !== slot) return;
+      slot.lost = false; st.down.delete(m.channel); render();
+    });
     // Relay allows publishing after the join, so a first try may have been refused.
     room.on(LK.RoomEvent.ParticipantPermissionsChanged, function () {
       slot.again = true;
@@ -527,8 +538,11 @@
   }
   function paintChip() {
     const bad = st.online ? mediaText() : '';
-    $('icLocal').textContent = !st.online ? 'Local: offline' : bad || 'Local: connected' + (st.rtt === null ? '' : ' · ' + st.rtt + ' ms');
-    $('icLocal').className = 'chip ' + (st.online && !bad ? 'ok' : 'bad');
+    // Relay answers before the channels' audio is there: nobody would be heard yet.
+    const joining = wantedRooms(st.channels).some(function (id) { const s = st.rooms.get(id); return !s || s.joining; });
+    $('icLocal').textContent = !st.online ? 'Local: offline' : bad || (joining ? 'Local: connecting audio…' :
+      'Local: connected' + (st.rtt === null ? '' : ' · ' + st.rtt + ' ms'));
+    $('icLocal').className = 'chip ' + (!st.online || bad ? 'bad' : joining ? 'warn' : 'ok');
   }
   const el = relayUI.el;
   // Shown only while something lets crew in from outside; Relay says nothing otherwise.

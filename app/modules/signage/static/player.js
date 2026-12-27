@@ -23,6 +23,8 @@
   var STALL_STEP_MS = 5000;
   var STALL_STEPS = 3;          // a video that has not moved for this many steps is broken
   var RETRY_MAX_MS = 60000;
+  var FRAME_RETRY_MS = 600000;  // a page whose frame failed is left out this long
+  var SKIPPED_MAX = 8;
   var ENDED_MAX = 50;
   var QUIET_MS = 45000;         // Relay says something on a screen's stream at least every 15 seconds
   var FILL = 'position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;border:0;background:#000';
@@ -40,6 +42,8 @@
     this.timer = null;
     this.failures = 0;
     this.images = {};           // url -> decoded <img>, kept so they show without the network
+    this.skipped = [];          // ids of the items that would not load on their last turn, for the Signage page
+    this.frameWait = {};        // item id -> when a page whose frame failed is tried again
     this.turn = 0;              // degrees the screen is turned
     this.wasOnly = false;       // the item on screen was scheduled as the only one
     this.stage = document.createElement('div');
@@ -114,6 +118,8 @@
     // The item on screen, or the one loading to take its place: a new state that still has it carries on.
     var keepId = this.showing && this.showing.id;
     this.items = (state.items || []).slice();
+    var ids = this.items.map(function (it) { return it.id; });
+    this.skipped = this.skipped.filter(function (id) { return ids.indexOf(id) !== -1; });
     // Drop decoded images nothing plays any more.
     var wanted = {};
     for (var i = 0; i < this.items.length; i++) if (this.items[i].url) wanted[this.url(this.items[i].url)] = true;
@@ -252,6 +258,8 @@
       v.src = src;
       v.load();
     } else if (item.type === 'page') {
+      // The site does not let itself be shown: its frame would be blank, or hold the device's own error page.
+      if (item.refused || this.frameWait[item.id] > Date.now()) { done(null); return; }
       var go = function () {
         var f = document.createElement('iframe');
         f.style.cssText = css;
@@ -262,6 +270,7 @@
         f.onload = function () { if (!item.port) f.style.background = '#fff'; done(f); };
         // `port`: a page Relay serves on another of its own ports, on the host this screen was opened from.
         f.src = item.port ? location.protocol + '//' + location.hostname + ':' + item.port + item.url : self.url(self.sound && item.url_sound ? item.url_sound : item.url);
+        f.sgFailed = function () { done(null); };
         if (host) host.appendChild(f);   // a frame only loads once it is in the page; the hidden layer lets it
         setTimeout(function () { done(f); }, 8000);   // a page that never says it loaded still gets shown
       };
@@ -273,6 +282,30 @@
     } else {
       done(null);
     }
+  };
+
+  /* The signage app says that `url` failed, which a page cannot tell by itself, or without one that some frame was refused: the
+     item's own, unless that has frames inside it. It may be on screen already. */
+  SignagePlayer.prototype.frameFailed = function (url) {
+    var item = this.showing;
+    if (!item || item.type !== 'page') return;
+    var up = !!this.current && this.current.item === item;
+    var el = up ? this.current.el : this.layers[1 - this.front].firstChild;
+    if (!el || !el.sgFailed) return;
+    if (url ? el.src.split('#')[0] !== url.split('#')[0] : !el.contentWindow || el.contentWindow.length) return;
+    this.frameWait[item.id] = Date.now() + FRAME_RETRY_MS;
+    if (!up) { el.sgFailed(); return; }
+    this._skip(item);
+    if (this.tk) return;
+    if (this._playable().length === 1) this._blank();   // nothing else would cover the error page
+    this.next();
+  };
+
+  /* An item would not load: Relay is told which now, and with each report until it plays. */
+  SignagePlayer.prototype._skip = function (item) {
+    if (this.skipped.indexOf(item.id) !== -1) return;
+    this.skipped.push(item.id);
+    this._report(this._lastReport || null);
   };
 
   /* Can this device reach `url`? A no-cors request settles on any answer and fails only with no connection. */
@@ -322,7 +355,7 @@
     window.addEventListener('message', onMsg);
     tell();
     var poke = setInterval(function () { if (!heard) tell(); }, 1000);
-    var quiet = setTimeout(function () { if (!heard && !self.tk) self.next(); }, SILENT_MS);
+    var quiet = setTimeout(function () { if (!heard && !self.tk) { self._skip(item); self.next(); } }, SILENT_MS);
     this._endWatch = function () { window.removeEventListener('message', onMsg); clearInterval(poke); clearTimeout(quiet); };
   };
 
@@ -342,6 +375,7 @@
       shown = true;
       if (!el) {
         self.failures += 1;
+        self._skip(item);
         // Every item failing (Relay down and nothing cached): wait before trying again, never spin.
         var wait = self.failures >= Math.max(1, self._playable().length) ? RETRY_MS : 500;
         self.timer = setTimeout(function () { self.next(); }, wait);
@@ -361,6 +395,7 @@
         fade ? FADE_MS + 50 : 0);
       self.front = 1 - self.front;
       self.current = { item: item, el: el };
+      self.skipped = self.skipped.filter(function (id) { return id !== item.id; });
       self._report(item);
       self._schedule(item, el);
     }, back);
@@ -395,6 +430,7 @@
     var self = this, at = el.currentTime, still = 0;
     function broken() {
       if (!self.current || self.current.el !== el || self.tk) return;
+      self._skip(self.current.item);
       self._unwatch();
       clearTimeout(self.timer);
       self.timer = setTimeout(function () { self.next(); }, 1000);
@@ -524,7 +560,9 @@
     var label = item ? (item.label || '') : '';
     // With no item id, the Signage page shows these words rather than the item's own name.
     if (this.failed) label = 'Could not load the pushed file ' + (this.failed.t.label || '') + (label ? '; showing ' + label : '');
-    var body = JSON.stringify({ item: item && !this.failed ? item.id : null, label: label });
+    var said = { item: item && !this.failed ? item.id : null, label: label };
+    if (this.skipped.length) said.skipped = this.skipped.slice(0, SKIPPED_MAX);
+    var body = JSON.stringify(said);
     // A screen that has stopped hearing from Relay is not online, so it does not say it is.
     if (!this.deaf) {
       try {
@@ -558,6 +596,7 @@
      QUIET_MS is opened again too, and until it is heard the screen stops reporting itself. */
   SignagePlayer.prototype.follow = function (stateUrl, eventsUrl) {
     var self = this, open = function () {};
+    global.signageFrameFailed = function (url) { self.frameFailed(url); };
     function listen() {
       clearTimeout(self._silence);
       self._silence = setTimeout(function () { self.deaf = true; open(); listen(); }, QUIET_MS);

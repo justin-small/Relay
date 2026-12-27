@@ -11,10 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const NOW_MAX: usize = 500;
 
+/// The most items one report may name as not loading.
+pub const SKIPPED_MAX: usize = 8;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Now {
     pub item_id: Option<i64>,
     pub label: String,
+    /// The items that would not load on their last turn.
+    pub skipped: Vec<i64>,
     pub since: f64,
     pub seen: f64,
 }
@@ -43,14 +48,14 @@ impl Live {
         self.version.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub fn report(&self, slug: &str, item_id: Option<i64>, label: &str) {
+    pub fn report(&self, slug: &str, item_id: Option<i64>, label: &str, skipped: Vec<i64>) {
         let mut map = self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !map.contains_key(slug) && map.len() >= NOW_MAX {
             return;
         }
         let at = epoch();
         let since = map.get(slug).filter(|p| p.item_id == item_id).map_or(at, |p| p.since);
-        map.insert(slug.to_owned(), Now { item_id, label: label.chars().take(120).collect(), since, seen: at });
+        map.insert(slug.to_owned(), Now { item_id, label: label.chars().take(120).collect(), skipped, since, seen: at });
     }
 
     pub fn playing(&self, slug: &str) -> Option<Now> {

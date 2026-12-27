@@ -84,7 +84,9 @@ let seq = 0;
 let secretKept: string | null = null;
 /** The channels of the last talk request. */
 let asked: number[] = [];
-let statser: ReturnType<typeof setInterval> | undefined;
+/** Android's service that keeps the intercom going is running. */
+let keeping = false;
+let statser:ReturnType<typeof setInterval> | undefined;
 let heard = 0;
 let pingAt = 0;
 let rtt: number | null = null;
@@ -236,6 +238,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
       track.stop();
       return false;
     }
+    micWorks();
     track.mediaStreamTrack.enabled = false;
     slot.track = track;
     try {
@@ -332,7 +335,14 @@ export const useTalkStore = create<TalkState>((set, get) => {
     if (Platform.OS !== "android") return;
     if ((await PermissionsAndroid.request("android.permission.RECORD_AUDIO")) !== "granted") return;
     const { buttons } = await loadPrefs();
-    if (session) await keepTalking(buttons, button);
+    if (!session) return;
+    await keepTalking(buttons, button);
+    keeping = true;
+  }
+
+  /** The microphone works now. If it was refused on joining, the service could not start then. */
+  function micWorks() {
+    if (!keeping) void keepAlive().catch(() => {});
   }
 
   function offline() {
@@ -496,6 +506,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
     remote = null;
     secretKept = null;
     pinSockets(null);
+    keeping = false;
     void stopKeeping().catch(() => {});
     void AudioSession.stopAudioSession().catch(() => {});
     set({ status: "off", channels: [], activity: {}, outside: false, note });
@@ -555,6 +566,7 @@ export const useTalkStore = create<TalkState>((set, get) => {
       // Ask only for channels the microphone is in: Relay would grant the others, and nobody would hear.
       const ready = remote ? to.map(() => remote?.ready() ?? false) : await Promise.all(to.map(publish));
       if (!get().pressed) return; // let go while the microphone was starting
+      if (remote?.ready()) micWorks();
       asked = to.filter((_, i) => ready[i]);
       const connecting = to.filter((_, i) => !ready[i]);
       set({ results: Object.fromEntries(connecting.map((id) => [id, { state: "denied", reason: "connecting" }])) });

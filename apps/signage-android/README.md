@@ -81,7 +81,7 @@ A few makers also have an "auto start" setting of their own that must allow the 
 
 For a device that should do nothing else, make the app the device's owner. It then opens itself without the permission
 above, and Home, notifications and other apps are out of reach until **Close the app** is chosen in the menu. Set a PIN
-too, or anyone can open the menu.
+too, or anyone can open the menu. Until then the app opens itself again, locked, if it ends.
 
 This works only on a device with no accounts on it, so do it right after a factory reset, skipping the sign-in:
 

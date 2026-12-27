@@ -428,7 +428,12 @@ class MainActivity : Activity() {
 
     private fun menu(): Unit = showCard(MENU) {
         title(getString(R.string.menu_title))
-        note(if (demo) getString(R.string.menu_about_demo, BuildConfig.VERSION_NAME) else getString(R.string.menu_about, settings.relay?.name.orEmpty(), BuildConfig.VERSION_NAME))
+        val relay = settings.relay
+        note(when {
+            demo -> getString(R.string.menu_about_demo, BuildConfig.VERSION_NAME)
+            relay == null -> getString(R.string.menu_about_none, BuildConfig.VERSION_NAME)
+            else -> getString(R.string.menu_about, relay.name, BuildConfig.VERSION_NAME)
+        })
         val first = button(getString(R.string.menu_resume)) { closeMenu() }
         if (demo) {
             button(getString(R.string.menu_end_demo)) { leaveRelay() }
@@ -443,8 +448,10 @@ class MainActivity : Activity() {
                     menu()
                 }
             }
-            if (settings.isLive) button(getString(R.string.live_end)) { endLive() } else button(getString(R.string.live_use)) { useLive() }
-            button(getString(R.string.other_relay)) { leaveRelay() }
+            if (relay != null) {
+                if (settings.isLive) button(getString(R.string.live_end)) { endLive() } else button(getString(R.string.live_use)) { useLive() }
+                button(getString(R.string.other_relay)) { leaveRelay() }
+            }
         }
         button(getString(R.string.menu_close)) {
             Kiosk.unlock(this@MainActivity)
@@ -521,7 +528,7 @@ class MainActivity : Activity() {
     private var held = false
     private val holdDone = Runnable {
         held = true
-        if (liveTouch) {
+        if (passing) {
             // The finger was for the corner, not for what is under it.
             val now = SystemClock.uptimeMillis()
             val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
@@ -531,8 +538,8 @@ class MainActivity : Activity() {
         openMenu()
     }
 
-    /** A finger went down on a live display, which takes touches itself. */
-    private var liveTouch = false
+    /** A finger went down on something that takes touches itself: a live display, or a page such as the one with the code. */
+    private var passing = false
 
     @SuppressLint("GestureBackNavigation") // the manifest keeps Back a key, so that holding it can open the menu
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -575,10 +582,8 @@ class MainActivity : Activity() {
         when (cardIs) {
             ADDRESS -> find()
             MENU, PIN -> closeMenu()
-            else -> {
-                Kiosk.unlock(this)
-                moveTaskToBack(true)
-            }
+            // A kiosk is left only from the menu, which may ask for its PIN.
+            else -> if (Kiosk.isLocked(this)) openMenu() else moveTaskToBack(true)
         }
     }
 
@@ -587,7 +592,7 @@ class MainActivity : Activity() {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val corner = CORNER_DP * resources.displayMetrics.density
         val inside = event.x < corner && event.y < corner
-        if (liveTouch || (playing && liveView != null)) return touchLive(event, inside)
+        if (passing || (!touchHeld && !menuOpen && (!playing || liveView != null))) return passOn(event, inside)
         if (!playing && !touchHeld) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> if (inside) {
@@ -609,11 +614,11 @@ class MainActivity : Activity() {
         return touchHeld || !player.takesInput || super.dispatchTouchEvent(event)
     }
 
-    /** Every touch reaches a live display, until one has held the corner long enough to open the menu. */
-    private fun touchLive(event: MotionEvent, inside: Boolean): Boolean {
+    /** Every touch reaches what is shown, until one has held the corner long enough to open the menu. */
+    private fun passOn(event: MotionEvent, inside: Boolean): Boolean {
         val over = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            liveTouch = true
+            passing = true
             held = false
             if (inside) main.postDelayed(holdDone, HOLD_MS)
         } else if (over || !inside) {
@@ -621,7 +626,7 @@ class MainActivity : Activity() {
         }
         val taken = held || super.dispatchTouchEvent(event)
         if (over) {
-            liveTouch = false
+            passing = false
             held = false
         }
         return taken

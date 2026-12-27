@@ -125,13 +125,41 @@ class LiveTest {
     }
 
     @Test
+    fun `a stage timer without Relay counts on in grey and says why`() {
+        val talk = """{"type":"stage","kind":"down","label":"Talk","running":true,"at":1060,"server_time":1000,"total":60,"warn":30,"alert":10,"run":"a"}"""
+        val lost = shown(Feed("stage"), talk, after = 5.0, link = Heard.Link.LOST)
+        assertEquals(listOf("0:55") to listOf(Tone.QUIET), bigs(lost) to tones(lost))
+        assertTrue(Part.Words("Not hearing from Relay. This may be out of date.", Tone.WARN) in lost.parts)
+        val timers = """{"type":"pptimers","enabled":true,"live":true,"timers":[{"id":"a","name":"Start","state":"running","dir":"down","value":65,"level":"ok"}]}"""
+        assertEquals(listOf(Tone.QUIET), tones(shown(Feed("timers"), timers, link = Heard.Link.LOST)))
+    }
+
+    @Test
+    fun `a stage timer says that a restart cleared it, until it is set again`() {
+        val cleared = Part.Words("Relay restarted and cleared the clock.", Tone.WARN)
+        fun set(run: String) = """{"type":"stage","kind":"down","label":"Talk","running":false,"held":60,"total":60,"warn":30,"alert":10,"run":"$run"}"""
+        fun unset(run: String) = """{"type":"stage","kind":"down","label":"","running":false,"held":0,"total":0,"warn":30,"alert":10,"run":"$run"}"""
+        fun says(vararg messages: String): Boolean {
+            val heard = Heard()
+            messages.forEach { heard.read(Json.read(it), 100.0) }
+            return cleared in face(Feed("stage"), heard, Around(), 100.0).parts
+        }
+        assertTrue(says(set("a"), unset("b")))
+        assertTrue("until someone sets one", says(set("a"), unset("b"), unset("b")))
+        assertFalse(says(set("a"), unset("b"), set("b")))
+        assertFalse("cleared by an operator", says(set("a"), unset("a")))
+        assertFalse("there was nothing to clear", says(unset("a"), unset("b")))
+        assertFalse("just opened", says(unset("a")))
+    }
+
+    @Test
     fun `ProPresenter timers`() {
         val message = """{"type":"pptimers","enabled":true,"live":true,"amber_s":60,"red_s":10,"timers":[{"id":"a","name":"Start","state":"running","dir":"down","value":65,"level":"ok"},{"id":"b","name":"Held","state":"stopped","dir":"down","value":5,"level":"ok"}]}"""
         val now = shown(Feed("timers"), message, after = 5.0)
         assertEquals(listOf("1:00", "0:05"), bigs(now))
         assertEquals("it crossed the limit between two messages", listOf(Tone.WARN, Tone.QUIET), tones(now))
         assertEquals(listOf("Start", "Held · Stopped"), words(now))
-        assertEquals(listOf("Relay is out of reach"), words(shown(Feed("timers"), message, after = 41.0, link = Heard.Link.LOST)))
+        assertEquals(listOf("Relay is offline or this device is not connected"), words(shown(Feed("timers"), message, after = 41.0, link = Heard.Link.LOST)))
         assertEquals(listOf("ProPresenter is not answering"), words(shown(Feed("timers"), """{"type":"pptimers","enabled":true,"live":false,"timers":[]}""")))
     }
 

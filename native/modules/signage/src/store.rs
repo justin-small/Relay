@@ -265,8 +265,8 @@ impl Store {
         self.live.bump();
     }
 
-    pub fn report_playing(&self, slug: &str, item: Option<i64>, label: &str) {
-        self.live.report(slug, item, label);
+    pub fn report_playing(&self, slug: &str, item: Option<i64>, label: &str, skipped: Vec<i64>) {
+        self.live.report(slug, item, label, skipped);
     }
 
     pub fn finish_playing(&self, slug: &str, push_id: i64) {
@@ -1115,6 +1115,10 @@ fn clean_target(out: &Value) -> Option<Value> {
         // Another of Relay's own ports, for a page served there (`url` is then a path on it).
         if let Some(port) = out["port"].as_u64().filter(|p| (1024..=65535).contains(p) && url.starts_with('/') && !url.starts_with("//")) {
             res["port"] = json!(port);
+        }
+        // The site does not let itself be shown: players skip the item and say so.
+        if out["refused"] == true {
+            res["refused"] = json!(true);
         }
         if out["post_message"].is_object() {
             res["post_message"] = out["post_message"].clone();

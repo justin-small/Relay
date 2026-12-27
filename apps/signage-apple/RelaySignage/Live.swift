@@ -166,7 +166,7 @@ final class Live: ObservableObject {
         }
         if Task.isCancelled { return false }
         var tried = Set<Int>()
-        var why: LocalizedStringResource = "Relay is out of reach"
+        var why: LocalizedStringResource = "Relay is offline or this device is not connected"
         for port in ports where tried.insert(port).inserted {
             guard let to = url("/api/panels/checkin", port: port) else { continue }
             let rev = settings.feedRev

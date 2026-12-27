@@ -48,6 +48,11 @@ class Settings(context: Context) {
         get() = kept.getBoolean("start", false)
         set(value) = kept.edit().putBoolean("start", value).apply()
 
+    /** Whether a dedicated device was locked to the app and nobody has chosen to close it since (`Kiosk`). */
+    var kiosk: Boolean
+        get() = kept.getBoolean("kiosk", false)
+        set(value) = kept.edit().putBoolean("kiosk", value).apply()
+
     /** Whether this device is a live display and not a signage screen. */
     var isLive: Boolean
         get() = kept.getBoolean("live", false)
