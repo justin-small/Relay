@@ -16,6 +16,8 @@ pub mod ah;
 pub mod behringer;
 pub mod bench;
 pub mod board;
+pub mod channel;
+mod channel_read;
 mod commands;
 pub mod drivers;
 pub mod mirror;
@@ -204,7 +206,7 @@ impl Module for AudioMixers {
     }
 
     fn admin_scripts(&self) -> &'static [&'static str] {
-        &["audio_mixers.js"]
+        &["audio_mixers.js", "audio_mixers_channel.js"]
     }
 
     fn admin_styles(&self) -> &'static [&'static str] {
@@ -219,7 +221,7 @@ impl Module for AudioMixers {
     }
 
     fn attach(&self, host: &Host) {
-        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), self.tuning.clone()), bench: Arc::default() };
+        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), self.tuning.clone()), bench: Arc::default(), readings: Arc::default() };
         let _ = self.ctx.set(ctx);
     }
 

@@ -1,8 +1,9 @@
 # Allen & Heath Avantis: live meters over AH-Net (findings, 2026-11-22)
 
 Status: **proved on a real Avantis (firmware V2.03, 96-input update), read-only.** The stream and its frame format
-are decoded. Which meter point is which, and the exact dB zero point, are not yet confirmed. Nothing here is in the
-app yet; it belongs in the Audio Mixers module (#150), behind the same `ahnet` switch that already reads faders.
+are decoded. Which meter point is which, and the exact dB zero point, are not yet confirmed. The Audio
+Mixers module (#150) uses the input meters (group 0) in its Channel tab, behind the same `ahnet` switch that already reads
+faders (`native/modules/audio_mixers/src/channel.rs`); the rest is not in the app.
 
 Method: a packet capture of Avantis Director talking to the desk, then the subscription replayed from a script
 (hello + meter subscribe only, never a write). Prototype viewer: `docs/avantis-meters/` (`live_server.py`, `live.html`).

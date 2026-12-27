@@ -309,6 +309,11 @@ fn avantis_source(t: u8, i: i64) -> Value {
     }
 }
 
+/// What a source is called, for a patch read from the desk itself.
+pub(crate) fn avantis_source_label(kind: u8, index: u16) -> String {
+    avantis_source(kind, i64::from(index))["label"].as_str().unwrap_or_default().to_owned()
+}
+
 fn stereo(i: i64) -> (i64, char) {
     (i / 2 + 1, if i % 2 == 0 { 'L' } else { 'R' })
 }
