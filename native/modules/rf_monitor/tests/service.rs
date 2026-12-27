@@ -221,6 +221,31 @@ async fn levels_are_read_per_mic_and_a_mic_that_goes_quiet_drops_out_flashes_the
     service.stop().await;
 }
 
+/// #1159: the alarm comes seconds after the mic goes, and the clip must still hold the moment it went.
+#[tokio::test]
+async fn a_clip_holds_the_moment_the_mic_went_quiet_however_long_the_alarm_waits() {
+    let rig = rig(&json!({"dropout_s": 6}), true);
+    let service = Arc::clone(rig.service());
+    service.start();
+    until("the watch to have heard the pastor", || mic(&service.view(), "m1")["heard"] == true).await;
+    rig.air.lock().unwrap().retain(|(hz, _)| *hz > 520e6);
+    until("the dropout", || service.view()["events"].as_array().unwrap().iter().any(|e| e["kind"] == "dropout")).await;
+    let t = Instant::now();
+    while service.store().clips().await.is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(10), "timed out waiting for the clip");
+        tokio::time::sleep(Duration::from_millis(20)).await; // allow-sleep: poll for the capture task
+    }
+    let clip = service.store().clips().await[0].clone();
+    let iq = std::fs::read(service.store().clip_path(clip["id"].as_str().unwrap()).unwrap()).unwrap();
+    let before = usize::try_from(clip["before_bytes"].as_u64().unwrap()).unwrap();
+    let center = u32::try_from(clip["center_hz"].as_u64().unwrap()).unwrap();
+    // One reading is 4096 x 16 samples of two bytes.
+    let readings = iq[..before].as_chunks::<{ 4096 * 16 * 2 }>().0;
+    let there: Vec<bool> = readings.iter().map(|r| relay_rf::mics::measure(&dsp::power_spectrum(r, 4096), 2_400_000, center, 518_425_000.0).over() > 20.0).collect();
+    assert!(there[0] && !there[there.len() - 1], "it starts with the carrier and ends without: {there:?}");
+    service.stop().await;
+}
+
 #[tokio::test]
 async fn a_mic_that_was_never_on_is_not_a_dropout_and_alerts_can_be_switched_off() {
     let rig = rig(&json!({"alerts_on": false}), true);

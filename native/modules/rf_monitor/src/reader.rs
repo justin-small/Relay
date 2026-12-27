@@ -22,8 +22,9 @@ const FRAMES: usize = 16;
 /// Each reading takes at least this long, so one mic does not spin a core and the USB bus.
 const CYCLE: Duration = Duration::from_millis(100);
 const RETRY: Duration = Duration::from_secs(2);
-/// Raw IQ kept per group for a clip: about 0.2 s at 2.4 MS/s.
-const RING_BYTES: usize = 1 << 20;
+/// Raw IQ kept per group for a clip: the last 16 readings, about 0.4 s of samples spread over at least 1.6 s. That is
+/// longer than the watch takes to see a mic go quiet and ask for it to be held.
+const RING_BYTES: usize = 1 << 21;
 /// How long a clip goes on recording after the dropout that asked for it.
 const CLIP_AFTER_BYTES: usize = 2_400_000 * 2; // one second
 /// A sweep reads this many bins and frames per hop.
@@ -120,7 +121,7 @@ impl Shared {
     }
 }
 
-/// Raw IQ from the clip: what was read before the dropout, then a second after it.
+/// Raw IQ from the clip: what was read as the mic went quiet, then a second from when the clip was asked for.
 pub struct Clip {
     pub center: u32,
     pub rate: u32,
@@ -133,6 +134,8 @@ pub enum Cmd {
     Sweep { start: u32, stop: u32, reply: oneshot::Sender<Result<sweep::Sweep, String>> },
     /// Find the highest gain that does not overload the tuner, set it, and say it (tenths of a dB).
     AutoGain { around: u32, reply: oneshot::Sender<Result<i32, String>> },
+    /// This mic just went quiet: keep what was read around that moment, for the clip if it turns out to be a dropout.
+    Hold { mic: String },
     Clip { mic: String, reply: oneshot::Sender<Result<Clip, String>> },
 }
 
@@ -248,6 +251,7 @@ fn refuse(cmd: Cmd, why: &str) {
         Cmd::Sweep { reply, .. } => drop(reply.send(Err(why.to_owned()))),
         Cmd::AutoGain { reply, .. } => drop(reply.send(Err(why.to_owned()))),
         Cmd::Clip { reply, .. } => drop(reply.send(Err(why.to_owned()))),
+        Cmd::Hold { .. } => {}
     }
 }
 
@@ -309,6 +313,7 @@ fn read_loop(radio: &mut Dev, roster: &[Mic], shared: &Shared, rx: &Receiver<Cmd
     let hz: Vec<f64> = roster.iter().map(|m| m.hz).collect();
     let groups = mics::group(&hz);
     let mut rings: Vec<Ring> = groups.iter().map(|_| Ring::new(RING_BYTES)).collect();
+    let mut held = Held::new();
     let mut raw = vec![0u8; BINS * FRAMES * 2];
     lock(&shared.levels).clear();
     while !stop.load(Ordering::Relaxed) {
@@ -316,7 +321,7 @@ fn read_loop(radio: &mut Dev, roster: &[Mic], shared: &Shared, rx: &Receiver<Cmd
         loop {
             let wait = if groups.is_empty() { Duration::from_millis(250) } else { Duration::ZERO };
             match rx.recv_timeout(wait) {
-                Ok(cmd) => handle(cmd, radio, roster, &groups, &rings)?,
+                Ok(cmd) => handle(cmd, radio, roster, &groups, &rings, &mut held)?,
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -342,8 +347,23 @@ fn read_loop(radio: &mut Dev, roster: &[Mic], shared: &Shared, rx: &Receiver<Cmd
     Ok(())
 }
 
-fn handle(cmd: Cmd, radio: &mut Dev, roster: &[Mic], groups: &[mics::Group], rings: &[Ring]) -> Result<(), String> {
+/// What was held for each mic that went quiet: at most one ring's worth for each mic on the roster.
+type Held = BTreeMap<String, Vec<u8>>;
+
+/// The mic's group and the ring that keeps its samples.
+fn ring_of<'a>(mic: &str, roster: &[Mic], groups: &'a [mics::Group], rings: &'a [Ring]) -> Option<(&'a mics::Group, &'a Ring)> {
+    let index = roster.iter().position(|m| m.id == mic)?;
+    groups.iter().zip(rings).find(|(g, _)| g.members.contains(&index))
+}
+
+fn handle(cmd: Cmd, radio: &mut Dev, roster: &[Mic], groups: &[mics::Group], rings: &[Ring], held: &mut Held) -> Result<(), String> {
     match cmd {
+        Cmd::Hold { mic } => {
+            if let Some((_, ring)) = ring_of(&mic, roster, groups, rings) {
+                held.insert(mic, ring.snapshot());
+            }
+            Ok(())
+        }
         Cmd::Sweep { start, stop, reply } => {
             let done = sweep::run(radio, start, stop, SWEEP_BINS, SWEEP_FRAMES);
             let failed = done.as_ref().err().cloned();
@@ -357,7 +377,11 @@ fn handle(cmd: Cmd, radio: &mut Dev, roster: &[Mic], groups: &[mics::Group], rin
             failed.map_or(Ok(()), Err)
         }
         Cmd::Clip { mic, reply } => {
-            let done = clip(radio, &mic, roster, groups, rings);
+            let before = held.remove(&mic);
+            let done = match ring_of(&mic, roster, groups, rings) {
+                Some((group, ring)) => clip(radio, group.center, before.unwrap_or_else(|| ring.snapshot())),
+                None => Err("That mic is not being read.".to_owned()),
+            };
             let failed = done.as_ref().err().cloned();
             let _ = reply.send(done);
             failed.map_or(Ok(()), Err)
@@ -365,18 +389,14 @@ fn handle(cmd: Cmd, radio: &mut Dev, roster: &[Mic], groups: &[mics::Group], rin
     }
 }
 
-fn clip(radio: &mut Dev, mic: &str, roster: &[Mic], groups: &[mics::Group], rings: &[Ring]) -> Result<Clip, String> {
-    let index = roster.iter().position(|m| m.id == mic).ok_or("That mic is not being read.")?;
-    let at = groups.iter().position(|g| g.members.contains(&index)).ok_or("That mic is not being read.")?;
-    let (group, ring) = (groups.get(at).ok_or("That mic is not being read.")?, rings.get(at).ok_or("That mic is not being read.")?);
-    let mut iq = ring.snapshot();
+fn clip(radio: &mut Dev, center: u32, mut iq: Vec<u8>) -> Result<Clip, String> {
     let before = iq.len();
-    radio.tune(group.center)?;
+    radio.tune(center)?;
     radio.flush()?;
     let mut after = vec![0u8; CLIP_AFTER_BYTES];
     fill(radio, &mut after)?;
     iq.extend_from_slice(&after);
-    Ok(Clip { center: group.center, rate: radio.sample_rate(), iq, before })
+    Ok(Clip { center,rate: radio.sample_rate(), iq, before })
 }
 
 /// The highest gain whose strongest bin (leaving out the tuner's own spike at the centre) stays `HEADROOM_DB` under full

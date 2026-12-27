@@ -18,7 +18,7 @@ use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 
 use crate::crosscheck;
-use crate::reader::{Clip, Cmd, Device, Mic, Opener, Radio, Reader, State};
+use crate::reader::{Clip, Cmd, Device, Level as ReadLevel, Mic, Opener, Radio, Reader, State};
 use crate::settings;
 use crate::store::{self, Store};
 use crate::watch::{self, Change, Strangers};
@@ -81,6 +81,8 @@ impl Last {
 #[derive(Default)]
 struct Held {
     watch: BTreeMap<String, watch::Mic>,
+    /// When the last reading each mic's watch was fed was taken, so one reading is never counted twice.
+    fed: BTreeMap<String, Instant>,
     history: BTreeMap<String, VecDeque<f32>>,
     ticks: u32,
     events: VecDeque<Value>,
@@ -355,13 +357,18 @@ impl Service {
 
     // --- levels, status, alerts ------------------------------------------------------------------------------------
 
-    /// Each mic's fresh reading, if it has one.
+    /// Each mic's level and floor from its fresh reading, if it has one.
     fn levels(&self, s: &Value) -> BTreeMap<String, (f32, f32)> {
+        self.readings(s).into_iter().map(|(id, l)| (id, (l.dbfs, l.floor))).collect()
+    }
+
+    /// Each mic's fresh reading, if it has one.
+    fn readings(&self, s: &Value) -> BTreeMap<String, ReadLevel> {
         let mut out = BTreeMap::new();
         for m in s["mics"].as_array().into_iter().flatten() {
             let (Some(id), Some(device)) = (m["id"].as_str(), m["device"].as_str()) else { continue };
             if let Some(level) = self.reader(device).and_then(|r| r.shared.level(id)).filter(|l| l.at.elapsed() < STALE) {
-                out.insert(id.to_owned(), (level.dbfs, level.floor));
+                out.insert(id.to_owned(), level);
             }
         }
         out
@@ -370,8 +377,10 @@ impl Service {
     async fn tick(self: &Arc<Self>, s: &Value) {
         let now = self.t0.elapsed().as_secs_f64();
         let (margin, dropout) = (s["margin_db"].as_f64().unwrap_or(10.0) as f32, s["dropout_s"].as_f64().unwrap_or(5.0));
-        let levels = self.levels(s);
-        let mut said: Vec<(&'static str, String, String, Option<String>)> = Vec::new();
+        let levels = self.readings(s);
+        // Mics that went quiet just now, each with its SDR.
+        let mut quiet: Vec<(String, String)> = Vec::new();
+        let mut said:Vec<(&'static str, String, String, Option<String>)> = Vec::new();
         // Meters pause while the SDR is busy, so that is not a lost radio.
         let busy = self.busy.load(Ordering::Relaxed);
         let radios: Vec<(String, String, bool)> = s["devices"]
@@ -392,15 +401,23 @@ impl Service {
             let mut held = lock(&self.held);
             let watched: Vec<String> = s["mics"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_owned)).collect();
             held.watch.retain(|k, _| watched.contains(k));
+            held.fed.retain(|k, _| watched.contains(k));
             held.history.retain(|k, _| watched.contains(k));
             held.ticks = held.ticks.wrapping_add(1);
             let record = held.ticks.is_multiple_of(TICKS_PER_POINT);
             for m in s["mics"].as_array().into_iter().flatten() {
                 let Some(id) = m["id"].as_str() else { continue };
                 let name = m["name"].as_str().unwrap_or("A mic");
-                let over = levels.get(id).map(|(dbfs, floor)| dbfs - floor);
+                let level = levels.get(id);
+                let over = level.map(|l| l.dbfs - l.floor);
                 if s["alerts_on"].as_bool().unwrap_or(true) {
-                    let change = held.watch.entry(id.to_owned()).or_default().step(now, over, margin, dropout);
+                    let new = level.filter(|l| held.fed.insert(id.to_owned(), l.at) != Some(l.at)).and(over);
+                    let mic = held.watch.entry(id.to_owned()).or_default();
+                    let was = mic.quiet_since();
+                    let change = mic.step(now, new, margin, dropout);
+                    if was.is_none() && mic.quiet_since().is_some() {
+                        quiet.push((id.to_owned(), m["device"].as_str().unwrap_or("").to_owned()));
+                    }
                     match change {
                         Some(Change::Dropout) => said.push(("dropout", name.to_owned(), format!("{name} has dropped out: no carrier at {:.3} MHz.", m["mhz"].as_f64().unwrap_or(0.0)), Some(id.to_owned()))),
                         Some(Change::Back) => said.push(("back", name.to_owned(), format!("{name} is back."), None)),
@@ -440,6 +457,11 @@ impl Service {
             held.events.truncate(EVENTS);
             held.watch.values().any(|w| w.alarmed) || !held.strangers.active().is_empty()
         };
+        for (mic, device) in quiet {
+            if let Some(reader) = self.reader(&device) {
+                reader.send(Cmd::Hold { mic });
+            }
+        }
         for (kind, name, text, clip_for) in said {
             self.host.record(&format!("rf_monitor.{kind}"), &text, &name).await;
             let (what, level) = match kind {

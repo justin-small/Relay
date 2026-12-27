@@ -5,6 +5,10 @@
 /// hovers at the threshold does not flap.
 pub const RETURN_DB: f32 = 3.0;
 
+/// This many readings in a row must show a carrier before a mic counts as heard, or as back. One alone can be a burst of
+/// noise: next to a real rack they reach 20 dB and more on a mic that is off.
+pub const SURE_READINGS: u8 = 3;
+
 /// What one mic's watch says changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -18,6 +22,10 @@ pub enum Change {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mic {
     heard: bool,
+    /// Readings in a row that showed its carrier.
+    strong: u8,
+    /// Since it went quiet: all readings, and those that showed its carrier all the same.
+    since_quiet: (u32, u32),
     below_since: Option<f64>,
     pub alarmed: bool,
 }
@@ -33,22 +41,39 @@ impl Mic {
         *self = Mic::default();
     }
 
-    /// Feed one reading: `over` is dB above the noise floor, or `None` when there is no reading (the SDR is not
+    /// When a mic that was heard went quiet, until it is surely there again.
+    pub fn quiet_since(&self) -> Option<f64> {
+        self.below_since
+    }
+
+    /// Feed one new reading: `over` is dB above the noise floor, or `None` when there is no new one (the SDR is not
     /// answering, which is the device's problem and not the mic's). `now` is seconds from any fixed start.
     pub fn step(&mut self, now: f64, over: Option<f32>, margin_db: f32, dropout_s: f64) -> Option<Change> {
         let over = over?;
         if over >= margin_db {
+            let clear = !self.alarmed || over >= margin_db + RETURN_DB;
+            self.strong = if clear { self.strong.saturating_add(1) } else { 0 };
+            if self.strong < SURE_READINGS {
+                let (all, shown) = (self.since_quiet.0.saturating_add(1), self.since_quiet.1.saturating_add(1));
+                self.since_quiet = (all, shown);
+                // Bursts are rare. A carrier that shows more often than one reading in five is weak, not gone.
+                if !self.alarmed && shown >= 2 && shown.saturating_mul(5) > all {
+                    self.below_since = None;
+                }
+                return None;
+            }
             self.heard = true;
             self.below_since = None;
-            if self.alarmed && over >= margin_db + RETURN_DB {
-                self.alarmed = false;
-                return Some(Change::Back);
-            }
-            return None;
+            return std::mem::take(&mut self.alarmed).then_some(Change::Back);
         }
+        self.strong = 0;
         if !self.heard {
             return None;
         }
+        if self.below_since.is_none() {
+            self.since_quiet = (0, 0);
+        }
+        self.since_quiet.0 = self.since_quiet.0.saturating_add(1);
         let since = *self.below_since.get_or_insert(now);
         if !self.alarmed && now - since >= dropout_s {
             self.alarmed = true;
@@ -135,6 +160,58 @@ mod tests {
 
     const MARGIN: f32 = 10.0;
 
+    /// A mic whose carrier has been there for enough readings, the last at 0 s.
+    fn heard() -> Mic {
+        let mut m = Mic::default();
+        for t in [-1.0, -0.5, 0.0] {
+            assert_eq!(m.step(t, Some(30.0), MARGIN, 5.0), None);
+        }
+        assert!(m.heard());
+        m
+    }
+
+    #[test]
+    fn bursts_on_a_mic_that_is_off_never_make_it_heard() {
+        let mut m = Mic::default();
+        for t in 0..300 {
+            // two readings in a row at 25 dB, again and again
+            let over = if t % 10 < 2 { 25.0 } else { 3.0 };
+            assert_eq!(m.step(f64::from(t), Some(over), MARGIN, 5.0), None);
+        }
+        assert!(!m.heard() && !m.alarmed);
+    }
+
+    #[test]
+    fn a_weak_mic_that_hovers_at_the_margin_is_not_a_dropout_until_it_is_gone() {
+        let mut m = heard();
+        for t in 1..200 {
+            // every third reading shows it, as a far-off mic does
+            let over = if t % 3 == 0 { 13.0 } else { 8.0 };
+            assert_eq!(m.step(f64::from(t) / 2.0, Some(over), MARGIN, 5.0), None, "at reading {t}");
+        }
+        let gone: Vec<Change> = (200..240).filter_map(|t| m.step(f64::from(t) / 2.0, Some(3.0), MARGIN, 5.0)).collect();
+        assert_eq!(gone, vec![Change::Dropout]);
+    }
+
+    #[test]
+    fn bursts_do_not_put_off_a_long_dropout_time_for_ever() {
+        let mut m = heard();
+        let said: Vec<Change> = (1..=260).filter_map(|t| m.step(f64::from(t) / 2.0, Some(if t % 20 == 0 { 25.0 } else { 3.0 }), MARGIN, 120.0)).collect();
+        assert_eq!(said, vec![Change::Dropout]);
+    }
+
+    #[test]
+    fn a_burst_neither_clears_a_dropout_nor_puts_it_off() {
+        let mut m = heard();
+        m.step(1.0, Some(2.0), MARGIN, 5.0);
+        m.step(4.0, Some(25.0), MARGIN, 5.0);
+        assert_eq!(m.quiet_since(), Some(1.0), "still the moment it went quiet");
+        assert_eq!(m.step(6.0, Some(2.0), MARGIN, 5.0), Some(Change::Dropout));
+        assert_eq!(m.step(7.0, Some(25.0), MARGIN, 5.0), None);
+        assert_eq!(m.step(8.0, Some(2.0), MARGIN, 5.0), None);
+        assert!(m.alarmed);
+    }
+
     #[test]
     fn a_mic_that_was_never_on_does_not_drop_out() {
         let mut m = Mic::default();
@@ -146,9 +223,7 @@ mod tests {
 
     #[test]
     fn a_mic_that_goes_quiet_is_a_dropout_after_the_time_and_once() {
-        let mut m = Mic::default();
-        assert_eq!(m.step(0.0, Some(30.0), MARGIN, 5.0), None);
-        assert!(m.heard());
+        let mut m = heard();
         assert_eq!(m.step(1.0, Some(2.0), MARGIN, 5.0), None);
         assert_eq!(m.step(5.9, Some(2.0), MARGIN, 5.0), None, "five seconds have not passed since it went quiet");
         assert_eq!(m.step(6.0, Some(2.0), MARGIN, 5.0), Some(Change::Dropout));
@@ -158,10 +233,11 @@ mod tests {
 
     #[test]
     fn a_blip_shorter_than_the_time_is_not_a_dropout() {
-        let mut m = Mic::default();
-        m.step(0.0, Some(30.0), MARGIN, 5.0);
+        let mut m = heard();
         m.step(1.0, Some(0.0), MARGIN, 5.0);
-        assert_eq!(m.step(2.0, Some(30.0), MARGIN, 5.0), None);
+        for t in [1.5, 2.0, 2.5] {
+            assert_eq!(m.step(t, Some(30.0), MARGIN, 5.0), None);
+        }
         // the clock starts again at the next quiet reading
         assert_eq!(m.step(3.0, Some(0.0), MARGIN, 5.0), None);
         assert_eq!(m.step(7.0, Some(0.0), MARGIN, 5.0), None);
@@ -170,21 +246,23 @@ mod tests {
 
     #[test]
     fn it_clears_only_when_clearly_back() {
-        let mut m = Mic::default();
-        m.step(0.0, Some(30.0), MARGIN, 1.0);
+        let mut m = heard();
         m.step(1.0, Some(0.0), MARGIN, 1.0);
         assert_eq!(m.step(2.0, Some(0.0), MARGIN, 1.0), Some(Change::Dropout));
-        assert_eq!(m.step(3.0, Some(10.5), MARGIN, 1.0), None, "hovering at the margin is not back");
+        for t in [2.5, 3.0, 3.5, 4.0] {
+            assert_eq!(m.step(t, Some(10.5), MARGIN, 1.0), None, "hovering at the margin is not back");
+        }
         assert!(m.alarmed);
-        assert_eq!(m.step(4.0, Some(13.0), MARGIN, 1.0), Some(Change::Back));
+        assert_eq!(m.step(4.5, Some(13.0), MARGIN, 1.0), None);
+        assert_eq!(m.step(5.0, Some(13.0), MARGIN, 1.0), None);
+        assert_eq!(m.step(5.5, Some(13.0), MARGIN, 1.0), Some(Change::Back));
         assert!(!m.alarmed);
-        assert_eq!(m.step(5.0, Some(0.0), MARGIN, 1.0), None, "a new quiet spell starts a new clock");
+        assert_eq!(m.step(6.0,Some(0.0), MARGIN, 1.0), None, "a new quiet spell starts a new clock");
     }
 
     #[test]
     fn no_reading_changes_nothing_so_a_lost_sdr_is_not_a_dropout() {
-        let mut m = Mic::default();
-        m.step(0.0, Some(30.0), MARGIN, 1.0);
+        let mut m = heard();
         m.step(1.0, Some(0.0), MARGIN, 1.0);
         for t in 2..100 {
             assert_eq!(m.step(f64::from(t), None, MARGIN, 1.0), None);
@@ -194,8 +272,7 @@ mod tests {
 
     #[test]
     fn forgetting_a_mic_ends_the_alarm_and_the_expectation() {
-        let mut m = Mic::default();
-        m.step(0.0, Some(30.0), MARGIN, 1.0);
+        let mut m = heard();
         m.step(1.0, Some(0.0), MARGIN, 1.0);
         m.step(2.0, Some(0.0), MARGIN, 1.0);
         assert!(m.alarmed);
