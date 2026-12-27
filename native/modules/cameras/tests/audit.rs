@@ -402,6 +402,40 @@ async fn onvif_signs_with_the_camera_clock() {
     assert_eq!(onvif::stream_uri(&Net::unrouted(), &device, "admin", &password).await.as_deref(), Ok("rtsp://10.0.0.2/s"));
 }
 
+#[tokio::test]
+async fn a_preset_list_that_stops_early_is_read_as_far_as_it_goes() {
+    // As a real PTZ camera sent it: 200 OK, then the connection closes before the end the length promised.
+    const LIST: &str = "<s:Envelope><s:Body><p:Preset token=\"1\"><t:Name>Wide</t:Name></p:Preset><p:Preset token=\"2\"><t:Name>Pulpit</t:Name></p:Preset>";
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let device = format!("http://{}/onvif/device_service", listener.local_addr().expect("addr"));
+    let here = device.clone();
+    let tail = Arc::new(Mutex::new(String::new()));
+    let sends = Arc::clone(&tail);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let Some((_, asked)) = fake::http_request(&mut socket).await else { continue };
+            if asked.contains("GetPresets") || asked.contains("GetStreamUri") {
+                let list = format!("{LIST}{}", sends.lock().unwrap_or_else(PoisonError::into_inner));
+                let short = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list}", list.len() + 83);
+                let _ = socket.write_all(short.as_bytes()).await;
+                continue;
+            }
+            let body = format!("<tt:Media><tt:XAddr>{here}</tt:XAddr></tt:Media><tt:PTZ><tt:XAddr>{here}</tt:XAddr></tt:PTZ><trt:Profiles token=\"m\"/>");
+            fake::http_reply(&mut socket, "200 OK", "application/soap+xml", &body).await;
+        }
+    });
+    let net = Net::unrouted();
+    let both = vec![("1".to_owned(), "Wide".to_owned()), ("2".to_owned(), "Pulpit".to_owned())];
+    assert_eq!(onvif::presets(&net, &device, "", "").await, Ok(both));
+    // A name cut in half is left out, not kept as another name.
+    "<p:Preset token=\"3\"><t:Name>Bapt".clone_into(&mut tail.lock().unwrap_or_else(PoisonError::into_inner));
+    let presets = onvif::presets(&net, &device, "", "").await.expect("presets");
+    assert_eq!(presets.get(2), Some(&("3".to_owned(), String::new())));
+    // Any other reply that stops early is still refused.
+    "<tt:Uri>rtsp://10.0.0.2/s</tt:Uri>".clone_into(&mut tail.lock().unwrap_or_else(PoisonError::into_inner));
+    assert!(onvif::stream_uri(&net, &device, "", "").await.is_err());
+}
+
 #[test]
 fn an_onvif_camera_on_https_is_found() {
     assert_eq!(onvif::xaddrs("<d:XAddrs>https://10.0.0.3/onvif ftp://x</d:XAddrs>"), ["https://10.0.0.3/onvif"]);

@@ -157,6 +157,12 @@ async fn clock_skew(net: &Net, device: &str) -> i64 {
 }
 
 async fn call(net: &Net, address: &str, username: &str, password: &str, skew: i64, body: &str) -> Result<String, &'static str> {
+    call_for(net, address, username, password, skew, body, false).await
+}
+
+/// [`call`]. With `partial`, a reply that stops early is taken as far as it goes, up to its last whole tag: only for a list, where
+/// what came is still right.
+async fn call_for(net: &Net, address: &str, username: &str, password: &str, skew: i64, body: &str, partial: bool) -> Result<String, &'static str> {
     const FAILED: &str = "The camera did not answer the ONVIF request.";
     let header = if username.is_empty() {
         String::new()
@@ -165,6 +171,7 @@ async fn call(net: &Net, address: &str, username: &str, password: &str, skew: i6
     };
     let envelope = format!(r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">{header}<s:Body>{body}</s:Body></s:Envelope>"#);
     let request = Request::new(Method::POST, address, CALL, REPLY_CAP).map_err(|_| FAILED)?.header("content-type", "application/soap+xml; charset=utf-8").body(envelope);
+    let request = if partial { request.truncate() } else { request };
     let reply = net.fetch(TRAFFIC, request).await.map_err(|e| match e {
         HttpError::Tls => "The camera's certificate is not trusted. Use its http:// address.",
         _ => FAILED,
@@ -172,7 +179,13 @@ async fn call(net: &Net, address: &str, username: &str, password: &str, skew: i6
     if !(200..300).contains(&reply.status) {
         return Err("The camera refused the ONVIF request. Check the user name and password.");
     }
-    Ok(String::from_utf8_lossy(&reply.body).into_owned())
+    let mut text = String::from_utf8_lossy(&reply.body).into_owned();
+    if partial {
+        // A name or token cut in half is worse than none.
+        let whole = text.rfind('>').ok_or(FAILED)?;
+        text.truncate(whole + 1);
+    }
+    Ok(text)
 }
 
 /// The address of one service in a `GetCapabilities` reply. Some devices answer with every service whatever was asked
@@ -251,7 +264,8 @@ pub fn preset_list(xml: &str) -> Vec<(String, String)> {
 pub async fn presets(net: &Net, device: &str, username: &str, password: &str) -> Result<Vec<(String, String)>, &'static str> {
     let (service, profile, skew) = service_and_profile(net, device, username, password, "PTZ").await?;
     let body = format!(r#"<GetPresets xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetPresets>"#, escape(&profile));
-    Ok(preset_list(&call(net, &service, username, password, skew, &body).await?))
+    // A real camera (gSOAP 2.8) closes the connection before the last closing tags, with every preset sent.
+    Ok(preset_list(&call_for(net, &service, username, password, skew, &body, true).await?))
 }
 
 /// The RTSP address of the camera's first profile.

@@ -234,22 +234,39 @@ pub fn visible(sources: Vec<Found>, groups: &[String]) -> Vec<Found> {
     sources.into_iter().filter(|s| s.groups.iter().any(|g| watch.contains(&g.to_lowercase()))).collect()
 }
 
+/// Is this the name of an NDI source or a BirdDog converter (`MACHINE (SOURCE)._ndi._tcp.local`)?
+fn is_ours(name: &str) -> bool {
+    let name = name.to_lowercase();
+    [NDI, BIRDDOG].iter().any(|service| name.strip_suffix(service).is_some_and(|rest| rest.ends_with('.')))
+}
+
 /// Ask the LAN (and each extra address) for NDI sources and return what answers within `seconds`.
 pub async fn scan(net: &Net, seconds: f64, extra_ips: &[String]) -> Vec<Found> {
+    scan_at(net, (MDNS_GROUP, MDNS_PORT), seconds, extra_ips).await
+}
+
+/// [`scan`], asking a group and port of the caller's.
+pub async fn scan_at(net: &Net, (group, port): (Ipv4Addr, u16), seconds: f64, extra_ips: &[String]) -> Vec<Found> {
     let sock = if let Ok(s) = net.udp(TRAFFIC, &UdpOptions::default()) { s } else {
         tracing::info!("NDI mDNS search is not possible on the network port chosen for it");
         return Vec::new();
     };
     let _ = sock.set_multicast_ttl_v4(255);
-    let _ = sock.join_multicast_v4(MDNS_GROUP, Ipv4Addr::UNSPECIFIED);
-    let mut targets: Vec<SocketAddr> = vec![SocketAddr::from((MDNS_GROUP, MDNS_PORT))];
-    targets.extend(extra_ips.iter().filter_map(|ip| ip.parse::<std::net::IpAddr>().ok()).map(|ip| SocketAddr::new(ip, MDNS_PORT)));
+    let _ = sock.join_multicast_v4(group, Ipv4Addr::UNSPECIFIED);
+    // Some senders (NDI on Windows) answer the group and never the port that asked. The port is shared with the system's own
+    // responder; without it the scan still hears those that answer directly.
+    let ear = net.udp(TRAFFIC, &UdpOptions { port, group: Some(group), reuse: true, ..UdpOptions::default() }).ok();
+    if ear.is_none() {
+        tracing::info!("NDI search cannot listen on the shared mDNS port, so some sources may be missed");
+    }
+    let mut targets: Vec<SocketAddr> = vec![SocketAddr::from((group, port))];
+    targets.extend(extra_ips.iter().filter_map(|ip| ip.parse::<std::net::IpAddr>().ok()).map(|ip| SocketAddr::new(ip, port)));
     let first = [question(NDI, PTR, false), question(BIRDDOG, PTR, false)];
     let mut records: Vec<Record> = Vec::new();
     let mut asked: HashSet<(u16, String)> = HashSet::new();
     let deadline = Instant::now() + Duration::from_secs_f64(seconds);
     let mut sent: Option<Instant> = None;
-    let mut buf = vec![0u8; 9000];
+    let (mut buf, mut ear_buf) = (vec![0u8; 9000], vec![0u8; 9000]);
     while Instant::now() < deadline {
         if sent.is_none_or(|s| s.elapsed() > Duration::from_millis(900)) {
             for q in &first {
@@ -259,8 +276,17 @@ pub async fn scan(net: &Net, seconds: f64, extra_ips: &[String]) -> Vec<Found> {
             }
             sent = Some(Instant::now());
         }
-        let Ok(Ok((n, _))) = tokio::time::timeout(Duration::from_millis(200), sock.recv_from(&mut buf)).await else { continue };
-        let Some(mut got) = parse_records(&buf[..n]) else { continue };
+        let next = async {
+            let Some(ear) = &ear else {
+                let (n, _) = sock.recv_from(&mut buf).await.ok()?;
+                return parse_records(buf.get(..n)?);
+            };
+            tokio::select! {
+                got = sock.recv_from(&mut buf) => parse_records(buf.get(..got.ok()?.0)?),
+                got = ear.recv_from(&mut ear_buf) => parse_records(ear_buf.get(..got.ok()?.0)?),
+            }
+        };
+        let Ok(Some(mut got)) = tokio::time::timeout(Duration::from_millis(200), next).await else { continue };
         let fresh: Vec<Record> = got.clone();
         records.append(&mut got);
         if records.len() > 4000 {
@@ -269,7 +295,8 @@ pub async fn scan(net: &Net, seconds: f64, extra_ips: &[String]) -> Vec<Found> {
         for r in fresh {
             let wants: Vec<(u16, String)> = match r.rtype {
                 PTR if !r.target.is_empty() && matches!(r.name.to_lowercase().as_str(), NDI | BIRDDOG) => vec![(SRV, r.target.clone()), (TXT, r.target.clone())],
-                SRV if !r.target.is_empty() => vec![(A, r.target.clone())],
+                // The group carries every other service's answers too: only ours are followed.
+                SRV if !r.target.is_empty() && is_ours(&r.name) => vec![(A, r.target.clone())],
                 _ => vec![],
             };
             for w in wants {

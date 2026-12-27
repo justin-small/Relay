@@ -1,4 +1,5 @@
-use relay_module_ndi::discovery::{collect, parse_records, question, split_instance, visible, A, NDI, PTR, SRV, TXT};
+use relay_core::net::{Net, UdpOptions};
+use relay_module_ndi::discovery::{collect, parse_records, question, scan_at, split_instance, visible, A, NDI, PTR, SRV, TXT};
 use relay_module_ndi::settings::{clean_server, clean_settings, defaults, same_name, sdk_config, slug};
 use serde_json::{json, Value};
 
@@ -134,6 +135,37 @@ fn an_announcement_becomes_a_source() {
     assert_eq!(visible(found.clone(), &["Other".to_owned()]).len(), 1, "public is always watched");
     assert!(visible(vec![relay_module_ndi::discovery::Found { groups: vec!["Booth".into()], ..f.clone() }], &["Other".to_owned()]).is_empty());
     assert_eq!(visible(found.clone(), &[]).len(), 1);
+}
+
+/// NDI on Windows answers the group's port and never the port that asked.
+#[tokio::test]
+async fn a_source_that_answers_only_the_group_is_found() {
+    let group = std::net::Ipv4Addr::new(239, 255, 42, 98);
+    let net = Net::unrouted();
+    let Ok(pc) = net.udp("ndi", &UdpOptions { group: Some(group), reuse: true, ..UdpOptions::default() }) else {
+        return; // A machine with no multicast-capable interface cannot join a group at all.
+    };
+    let port = pc.local_addr().expect("addr").port();
+    let tx = net.udp("ndi", &UdpOptions::default()).expect("a sender");
+    // A machine that does not carry multicast back to itself has nothing to try.
+    let mut buf = [0u8; 1500];
+    let sent = tx.send_to(b"?", (group, port)).await.is_ok();
+    if !sent || !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), pc.recv_from(&mut buf)).await, Ok(Ok(_))) {
+        return;
+    }
+    tokio::spawn(async move {
+        let inst = "STUDIO (Live)._ndi._tcp.local";
+        let mut srv = vec![0, 0, 0, 0, 0x17, 0x49];
+        srv.extend(name("studio.local"));
+        let answer = message(vec![rr(NDI, PTR, &name(inst)), rr(inst, SRV, &srv), rr("studio.local", A, &[192, 168, 1, 7])]);
+        while let Ok((n, _)) = pc.recv_from(&mut buf).await {
+            if buf[..n] == question(NDI, PTR, false) {
+                let _ = tx.send_to(&answer, (group, port)).await;
+            }
+        }
+    });
+    let found = scan_at(&net, (group, port), 1.5, &[]).await;
+    assert_eq!(found.iter().map(|f| (f.name.as_str(), f.address.as_str(), f.port)).collect::<Vec<_>>(), [("STUDIO (Live)", "192.168.1.7", 5961)]);
 }
 
 #[test]
