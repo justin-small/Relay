@@ -19,6 +19,8 @@ use crate::osc::{self, Arg};
 /// How long the desk has to answer, and then to finish answering.
 const ANSWER: Duration = Duration::from_secs(4);
 const SETTLE: Duration = Duration::from_millis(700);
+/// How long a UDP desk has for everything it is asked, so a late answer is not taken for a change made on the desk.
+const LOADED: Duration = Duration::from_secs(15);
 /// How long the desk is left changed, so the operator can see it.
 const SHOWN: Duration = Duration::from_millis(1500);
 /// The longest the check waits for someone to touch the desk.
@@ -91,6 +93,7 @@ async fn check(driver: &Arc<Driver>, mirror: &Arc<Mirror>, options: &Options) ->
     let mut steps = vec![step("Connect", Outcome::Pass, "Connected on a connection of its own.")];
     until(ANSWER, || counts(mirror) != (0, 0, 0, 0)).await;
     tokio::time::sleep(SETTLE).await;
+    until(LOADED, || !driver.loading()).await;
     // A WING's meters are asked for on a second connection, once the first is up.
     if model.meters {
         until(ANSWER, || counts(mirror).3 > 0).await;

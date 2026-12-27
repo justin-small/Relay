@@ -10,7 +10,7 @@
 //!
 //! Every socket is the `audio_mixers` traffic class's (`Host::net()`), so it leaves by the network port the operator assigned.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -34,6 +34,10 @@ use crate::yamaha::{self, Line, Val};
 pub const TRAFFIC: &str = "audio_mixers";
 /// Requests sent before a short pause, so a desk is not flooded on connect.
 pub const PACE: usize = 40;
+/// The same for a UDP desk, where nothing slows the sender: a real M32 left some of 40 asks every 20 ms unanswered, and none of 10.
+const UDP_PACE: usize = 10;
+/// How many times what a UDP desk left unanswered is asked for again. A desk may lack some of what its model has, so this ends.
+const ASK_AGAIN: u32 = 5;
 
 pub const NOT_CONNECTED: &str = "The desk is not connected.";
 pub const NO_SUCH_STRIP: &str = "The desk has no such channel.";
@@ -252,6 +256,9 @@ pub struct Driver {
     silence: Mutex<Silence>,
     /// A UDP desk has said a name since the last time everything was asked for.
     named: AtomicBool,
+    /// The addresses a UDP desk was asked for and has not answered yet.
+    unanswered: Mutex<HashSet<String>>,
+    loading: AtomicBool,
     ahnet_state: Mutex<String>,
     /// The desk's last refusal, until the next thing is asked of it.
     notice: Mutex<String>,
@@ -284,6 +291,8 @@ pub fn make(cfg: Cfg, mirror: Arc<Mirror>, net: Net, tuning: Tuning) -> Arc<Driv
         reread: Notify::new(),
         silence: Mutex::new(Silence::new()),
         named: AtomicBool::new(false),
+        unanswered: Mutex::new(HashSet::new()),
+        loading: AtomicBool::new(false),
         ahnet_state: Mutex::new(ahnet.to_owned()),
         notice: Mutex::new(String::new()),
         tap: OnceLock::new(),
@@ -560,11 +569,36 @@ impl Driver {
         self.family.osc_keepalive(self);
         self.ask(&probe);
         let mut beat = Instant::now() + self.tuning.keepalive;
+        // What is still to be asked for, a few at a time so that the keepalives go on meanwhile.
+        let mut pending: VecDeque<String> = VecDeque::new();
+        let (mut next, mut tries) = (None, 0);
         loop {
             tokio::select! {
                 () = self.reread.notified() => {
                     self.family.osc_up(self);
-                    self.ask_everything(&sock, peer).await;
+                    pending = self.everything();
+                    (next, tries) = (Some(Instant::now()), 0);
+                    continue;
+                }
+                () = sleep_to(next), if next.is_some() => {
+                    if pending.is_empty() {
+                        if tries < ASK_AGAIN {
+                            pending.extend(lock(&self.unanswered).iter().cloned());
+                        }
+                        if pending.is_empty() {
+                            next = None;
+                            self.loading.store(false, Ordering::SeqCst);
+                            continue;
+                        }
+                        tries += 1;
+                    }
+                    for q in pending.drain(..pending.len().min(UDP_PACE)) {
+                        let ask = osc::message(&q, &[]);
+                        self.tapped(Dir::Sent, &ask);
+                        let _ = sock.send_to(&ask, peer).await;
+                    }
+                    // After the last of them, long enough for an answer still on its way.
+                    next = Some(Instant::now() + if pending.is_empty() { self.tuning.keepalive / 8 } else { self.tuning.pace });
                     continue;
                 }
                 () = sleep_to(Some(beat)) => beat = Instant::now() + self.tuning.keepalive,
@@ -582,21 +616,23 @@ impl Driver {
                 self.set_error(&format!("No answer from the desk at {host}:{}.", self.cfg.port));
             }
             // The asks or their answers were lost: ask again until names arrive.
-            if self.mirror.connected() && !self.named.load(Ordering::SeqCst) {
-                self.ask_everything(&sock, peer).await;
+            if next.is_none() && self.mirror.connected() && !self.named.load(Ordering::SeqCst) {
+                pending = self.everything();
+                (next, tries) = (Some(Instant::now()), 0);
             }
         }
     }
 
-    async fn ask_everything(&self, sock: &tokio::net::UdpSocket, peer: SocketAddr) { // allow-socket: the type of a socket Host::net() opened
-        for (i, q) in self.family.osc_queries(self).iter().enumerate() {
-            let ask = osc::message(q, &[]);
-            self.tapped(Dir::Sent, &ask);
-            let _ = sock.send_to(&ask, peer).await;
-            if i % PACE == PACE - 1 {
-                tokio::time::sleep(self.tuning.pace).await;
-            }
-        }
+    /// All there is to ask a UDP desk for, none of it answered yet.
+    fn everything(&self) -> VecDeque<String> {
+        let asks = self.family.osc_queries(self);
+        *lock(&self.unanswered) = asks.iter().cloned().collect();
+        asks.into()
+    }
+
+    /// Whether a UDP desk is still being asked for what it holds.
+    pub(crate) fn loading(&self) -> bool {
+        self.loading.load(Ordering::SeqCst)
     }
 
     fn packet(&self, data: &[u8]) {
@@ -616,10 +652,17 @@ impl Driver {
         }
         if was_down || silent {
             self.named.store(false, Ordering::SeqCst);
+            self.loading.store(true, Ordering::SeqCst);
             self.reread.notify_one();
         }
         if msgs.iter().any(|(address, _)| address.ends_with("/name") && !address.contains("showfile")) {
             self.named.store(true, Ordering::SeqCst);
+        }
+        {
+            let mut unanswered = lock(&self.unanswered);
+            for (address, _) in &msgs {
+                unanswered.remove(address);
+            }
         }
         for (address, args) in &msgs {
             self.family.osc_apply(self, address, args);
