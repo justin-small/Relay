@@ -310,6 +310,8 @@ impl App {
                 // One registry for the Network page and the modules, so "one change to gear at a time" holds across both.
                 let gear_registry = Arc::new(relay_show::gear::Registry::new(auth_pool.clone()));
                 provide_core(&host, &auth_pool, &gear_registry, &opts);
+                host.provide("core", relay_core::finds::FINDS, Arc::new(relay_core::finds::FindsCap(Arc::clone(&registry) as _)));
+                host.provide("core", relay_core::finds::LOOK, Arc::new(relay_core::finds::LookCap(Arc::new(crate::net::look::Around(host.net().clone())))));
                 host.provide("core", crate::settings_routes::MODULE_VIEWS, Arc::new(crate::settings_routes::ModuleViews(Arc::clone(&registry))));
                 host.provide("core", relay_core::caps::PAGES, Arc::new(relay_core::caps::PagesCap(Arc::new(crate::modulehost::ModulePages { accounts: Arc::clone(&accounts), registry: Arc::clone(&registry), config_path: opts.config_path.clone(), install_name: opts.install_name.clone() }))));
                 let mut audio_api = None;

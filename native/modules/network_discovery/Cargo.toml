@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Network discovery (#709): finds devices in an operator-set range over SNMP and LLDP and adds them to the network map. Read only."
+description = "Network discovery (#709): finds the devices on the network, says what each seems to be and adds them to the modules that work with them; watches operator-set ranges over SNMP and LLDP for the network map. It only asks devices questions."
 
 [lib]
 name = "relay_module_network_discovery"

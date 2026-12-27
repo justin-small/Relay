@@ -194,7 +194,7 @@ pub fn collect(packets: &[Vec<u8>], found: &mut BTreeMap<String, Found>) {
     }
 }
 
-fn socket_on(ip: Ipv4Addr) -> Option<UdpSocket> {
+pub(crate) fn socket_on(ip: Ipv4Addr) -> Option<UdpSocket> {
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).ok()?;
     socket.set_multicast_ttl_v4(255).ok()?;
     socket.set_multicast_if_v4(&ip).ok()?;
@@ -212,7 +212,7 @@ async fn listen(heard: &mut mpsc::Receiver<Vec<u8>>, packets: &mut Vec<Vec<u8>>,
     }
 }
 
-async fn ask(sockets: &[Arc<UdpSocket>], questions: &[(&str, u16)]) {
+pub(crate) async fn ask(sockets: &[Arc<UdpSocket>], questions: &[(&str, u16)]) {
     for chunk in questions.chunks(8) {
         for s in sockets {
             let _ = s.send_to(&build_query(chunk), GROUP).await; // an interface that will not send is skipped

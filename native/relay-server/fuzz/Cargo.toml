@@ -66,4 +66,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "finds"
+path = "fuzz_targets/finds.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

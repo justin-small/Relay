@@ -7,6 +7,7 @@
 pub const KEY: &str = "dmx";
 
 pub mod board;
+pub mod finds;
 pub mod monitor;
 pub mod output;
 pub mod packet;
@@ -109,6 +110,14 @@ impl Module for Dmx {
             Some(c) => routes::router(c.clone()),
             None => Router::new(),
         }
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
+    }
+
+    fn adopt(&self, settings: &Value, found: &relay_core::finds::Found) -> Result<relay_core::finds::Adopt, &'static str> {
+        finds::adopt(settings, found)
     }
 
     fn attach(&self, host: &Host) {

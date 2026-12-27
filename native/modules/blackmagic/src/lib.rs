@@ -19,6 +19,7 @@ pub mod book;
 mod commands;
 pub mod discovery;
 pub mod drawings;
+pub mod finds;
 pub mod hyperdeck;
 pub mod routes;
 pub mod service;
@@ -198,6 +199,14 @@ impl Module for Blackmagic {
             Some(c) => routes::router(c.clone()),
             None => Router::new(),
         }
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
+    }
+
+    fn adopt(&self, _settings: &Value, found: &relay_core::finds::Found) -> Result<relay_core::finds::Adopt, &'static str> {
+        Ok(finds::adopt(found))
     }
 
     fn attach(&self, host: &Host) {

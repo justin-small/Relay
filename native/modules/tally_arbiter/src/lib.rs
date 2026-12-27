@@ -10,6 +10,7 @@
 
 pub const KEY: &str = "tally_arbiter";
 
+pub mod finds;
 pub mod listener;
 pub mod proto;
 pub mod routes;
@@ -118,6 +119,14 @@ impl Module for TallyArbiter {
             Some(c) => routes::router(c.clone()),
             None => Router::new(),
         }
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
+    }
+
+    fn adopt(&self, settings: &Value, found: &relay_core::finds::Found) -> Result<relay_core::finds::Adopt, &'static str> {
+        finds::adopt(settings, found)
     }
 
     fn attach(&self, host: &Host) {

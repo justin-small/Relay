@@ -576,6 +576,21 @@ pub trait Module: Send + Sync + 'static {
         &[]
     }
 
+    /// The devices this module works with and what tells them apart on the network ([`crate::finds`]). Read while the module is off too, so a
+    /// search can offer to switch it on.
+    fn signs(&self) -> &'static [crate::finds::Sign] {
+        &[]
+    }
+
+    /// The request to one of this module's own routes that adds `found`, one of its [`Module::signs`]. `settings` is the cleaned
+    /// settings without [`Module::secret_settings`]; a route that saves its whole settings must keep a secret it is not sent. It sends and saves nothing itself, and may be asked while the module is off.
+    ///
+    /// # Errors
+    /// A sentence for the operator.
+    fn adopt(&self, _settings: &Value, _found: &crate::finds::Found) -> Result<crate::finds::Adopt, &'static str> {
+        Err("This one cannot be added from here.")
+    }
+
     /// One sentence for the network map's Sources card when the module adds devices to it, else empty.
     fn network_map_adds(&self) -> &'static str {
         ""
