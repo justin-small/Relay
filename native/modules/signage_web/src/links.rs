@@ -199,7 +199,18 @@ pub fn resolve_youtube(url: &str) -> Value {
 /// What the player shows for the saved link `link`.
 pub fn resolve(link: &Value) -> Value {
     let url = link["url"].as_str().unwrap_or("");
-    if link["kind"] == "youtube" { resolve_youtube(url) } else { resolve_web(url) }
+    let mut out = if link["kind"] == "youtube" { resolve_youtube(url) } else { resolve_web(url) };
+    if refuses(link) {
+        out["refused"] = json!(true);
+    }
+    out
+}
+
+/// Whether the last check found that the link may not be shown in a frame. An error page does not count: the page that was meant may
+/// say otherwise.
+fn refuses(link: &Value) -> bool {
+    let check = &link["check"];
+    check["state"] == "blocked" && (link["kind"] == "youtube" || check["http"]["state"] == "ok")
 }
 
 /// The saved links of one signage source kind (`web_page` lists web links, `youtube` lists YouTube ones).
@@ -216,7 +227,7 @@ pub fn frame_verdict(headers: &[(String, String)]) -> (&'static str, &'static st
         headers.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str())
     }
     if named(headers, "x-frame-options").any(|v| !v.trim().is_empty()) {
-        return ("blocked", "This site refuses to be shown inside another page (X-Frame-Options). Screens will stay blank.");
+        return ("blocked", "This site refuses to be shown inside another page (X-Frame-Options), so screens can't show it.");
     }
     let csp = named(headers, "content-security-policy").collect::<Vec<_>>().join(" ");
     let lower = csp.to_ascii_lowercase();
@@ -227,9 +238,9 @@ pub fn frame_verdict(headers: &[(String, String)]) -> (&'static str, &'static st
             return ("ok", "The site allows being shown in a frame.");
         }
         if sources.is_empty() || sources.contains(&"'none'") || sources == ["'self'"] {
-            return ("blocked", "This site refuses to be shown inside another page (frame-ancestors). Screens will stay blank.");
+            return ("blocked", "This site refuses to be shown inside another page (frame-ancestors), so screens can't show it.");
         }
-        return ("unsure", "The site only allows certain sites to frame it. It may stay blank on screens.");
+        return ("unsure", "The site only allows certain sites to frame it. Screens may not be able to show it.");
     }
     ("ok", "The site allows being shown in a frame.")
 }

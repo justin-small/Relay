@@ -131,7 +131,7 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(bigs(now), ["1:00", "0:05"])
         XCTAssertEqual(tones(now), [.warn, .quiet], "it crossed the limit between two messages")
         XCTAssertEqual(words(now), ["Start", "Held · Stopped"])
-        XCTAssertEqual(words(shown(Feed("timers"), message, after: 41, link: .lost)), ["Relay is out of reach"])
+        XCTAssertEqual(words(shown(Feed("timers"), message, after: 41, link: .lost)), ["Relay is offline or this device is not connected"])
         XCTAssertEqual(words(shown(Feed("timers"), #"{"type":"pptimers","enabled":true,"live":false,"timers":[]}"#)), ["ProPresenter is not answering"])
     }
 

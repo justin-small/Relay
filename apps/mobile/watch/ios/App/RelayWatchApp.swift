@@ -146,7 +146,7 @@ struct TalkButton: View {
 
   private var ready: Bool { phone.reachable && phone.state?.talk == "online" }
   private var words: String {
-    if !phone.reachable { return "iPhone out of reach" }
+    if !phone.reachable { return "iPhone not connected" }
     if phone.state?.talk != "online" { return "Join on iPhone" }
     if phone.state?.latched == true { return "Latched" }
     return phone.state?.talking == true ? "Talking" : "Talk"

@@ -363,7 +363,7 @@ func colour(_ word: String) -> UInt32? {
     return word.hasPrefix("#") && word.count == 7 ? UInt32(word.dropFirst(), radix: 16) : nil
 }
 
-private let away = "Relay is out of reach"
+private let away = "Relay is offline or this device is not connected"
 
 /// How long a feed's last message is still the truth once Relay is out of reach. Captions, lyrics and lists stay up.
 private let staleAfter: [String: Double] = ["status": 20, "sound": 20, "tally": 16, "timers": 40, "mics": 20, "wall": 20, "clock": 600, "stage": 600]
@@ -838,5 +838,5 @@ func talkWords(status: Int, error: String) -> String? {
     if status == 403 { return "This display may not talk" }
     if status == 404 { return "Talkback is off" }
     if status == 409 { return error == "too_long" ? "Stopped at 30 seconds" : error == "busy" ? "Talkback is busy" : "Relay cannot transcribe" }
-    return "Not sent: Relay is out of reach"
+    return "Not sent: \(away)"
 }

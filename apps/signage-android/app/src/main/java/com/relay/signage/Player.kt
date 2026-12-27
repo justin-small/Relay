@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -19,6 +20,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -125,10 +127,28 @@ class Player(private val activity: Activity, private val cache: Cache, private v
         fresh.webChromeClient = object : WebChromeClient() {
             // Android draws a grey play button until a video's first frame otherwise.
             override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+
+            // A frame that its site refuses is no onReceivedError: only the console tells, from the error page itself for
+            // X-Frame-Options and from nowhere for frame-ancestors. Neither names the frame's whole address.
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                val said = message.message()
+                val ancestors = "frame-ancestors" in said && (said.startsWith("Refused to frame '") || said.startsWith("Framing '"))
+                if (ancestors || message.sourceId().orEmpty().startsWith("chrome-error:")) frameFailed(fresh, null)
+                return false
+            }
         }
         view.addView(fresh, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         web = fresh
         fresh.loadUrl(source.url)
+    }
+
+    /**
+     * Something in the page did not load, and a frame then shows Android's own error page. Only the player's script knows whether it is
+     * an item's frame. Without an address, it is some frame that was refused.
+     */
+    private fun frameFailed(view: WebView, url: String?) {
+        val said = url?.let { JSONObject.quote(it) } ?: "null"
+        if (view === web) view.evaluateJavascript("window.signageFrameFailed && signageFrameFailed($said)", null)
     }
 
     private inner class Client : WebViewClient() {
@@ -160,7 +180,10 @@ class Player(private val activity: Activity, private val cache: Cache, private v
             if (view === web && !broken) failed(false)
         }
 
-        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) = pageFailed(view, request)
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (!request.isForMainFrame) frameFailed(view, request.url.toString())
+            pageFailed(view, request)
+        }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) = pageFailed(view, request)
 
@@ -292,6 +315,5 @@ class Player(private val activity: Activity, private val cache: Cache, private v
         const val AWAY_MS = 10_000L
         const val SYNC_MS = 60_000L
         const val RETRY_MS = 5_000L
-        const val CRASH_MS = 1_000L
-    }
+        const val CRASH_MS = 1_000L    }
 }

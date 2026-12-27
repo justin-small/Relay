@@ -72,8 +72,8 @@ questions and shows two answers:
   of the website: 200 means that it sent a page, 404 means that there is no such
   page.
 - **Framing** says whether the website lets other pages show it. Signage shows a
-  web page in a **frame**, a page inside a page. If the website refuses, the
-  screen stays blank.
+  web page in a **frame**, a page inside a page. If the website refuses, screens
+  skip it.
 
 Relay asks from its own computer. The screen can have another network, an older
 browser or no internet. So two good answers do not prove that the screen shows
@@ -95,10 +95,10 @@ Do this after you add a web page or a video, and before an event:
    If it does not open there, the problem is the network of the screen.
 
 ::: note
-The **Signage** page shows what each screen reports. A screen that skips a web
-page goes on with the next item, and still looks healthy on that page. A web
-page that loaded with an error inside it counts as shown. Only a look at the
-screen finds these problems.
+The **Signage** page shows what each screen reports. A screen that skips an item
+goes on with the next one, and the page names the item after **Could not load**
+until it plays again. A web page that loaded with an error inside it counts as
+shown. Only a look at the screen finds that problem.
 :::
 
 ## If something is wrong

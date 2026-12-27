@@ -271,7 +271,7 @@ final class Model: ObservableObject {
     }
 
     private func away(_ relay: RelayServer) -> Status {
-        Status(title: "Relay is out of reach", note: "\(relay.name) does not answer. This device keeps trying. Check that Relay is running and that both are on the same network.")
+        Status(title: "Relay is offline or this device is not connected", note: "\(relay.name) does not answer. This device keeps trying. Check that Relay is running and that both are on the same network.")
     }
 
     private func say(_ status: Status) {

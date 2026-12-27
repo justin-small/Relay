@@ -374,7 +374,8 @@ async fn public_now(State(c): State<Ctx>, Path(slug): Path<String>, req: Request
     let body: Value = if raw.is_empty() { json!({}) } else { match serde_json::from_slice(&raw) { Ok(v) => v, Err(_) => return detail(400, "Bad request") } };
     let item = body.get("item").and_then(Value::as_i64);
     let label = body.get("label").and_then(Value::as_str).unwrap_or("");
-    s.store.report_playing(&slug, item, label);
+    let skipped = body["skipped"].as_array().into_iter().flatten().filter_map(Value::as_i64).take(crate::live::SKIPPED_MAX).collect();
+    s.store.report_playing(&slug, item, label, skipped);
     if let Some(id) = screen["core_id"].as_i64() {
         s.store.touch_screen(id).await;
     }
@@ -516,8 +517,9 @@ async fn admin_state(State(c): State<Ctx>) -> Response {
                 Some(rep) => {
                     let it = rep.item_id.and_then(|i| items.get(&i).copied());
                     let label = it.and_then(|i| i["name"].as_str()).filter(|n| !n.is_empty()).map_or_else(|| rep.label.clone(), str::to_owned);
+                    let skipped: Vec<&str> = rep.skipped.iter().filter_map(|i| items.get(i)?["name"].as_str()).filter(|n| !n.is_empty()).collect();
                     let nowf = now as f64;
-                    json!({"label": label, "thumb": it.and_then(|i| i["thumb"].as_str()).unwrap_or(""), "for_s": (nowf - rep.since) as i64, "seen_s": (nowf - rep.seen) as i64})
+                    json!({"label": label, "thumb": it.and_then(|i| i["thumb"].as_str()).unwrap_or(""), "skipped": skipped,"for_s": (nowf - rep.since) as i64, "seen_s": (nowf - rep.seen) as i64})
                 }
                 None => Value::Null,
             };

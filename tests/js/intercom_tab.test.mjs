@@ -32,7 +32,7 @@ class Room {
   disconnect() {}
 }
 const LivekitClient = {
-  Room, RoomEvent: { ParticipantPermissionsChanged: "permissions" }, Track: { Source: {} },
+  Room, RoomEvent: { ParticipantPermissionsChanged: "permissions", SignalReconnecting: "resuming", Reconnected: "back" }, Track: { Source: {} },
   LocalAudioTrack: class { constructor(t) { this.mediaStreamTrack = t; } },
 };
 
@@ -179,6 +179,36 @@ describe("joining a channel", () => {
     await welcome(p);
     assert.equal(p.sockets.length, 2);
     assert.equal(tokens(p), 1);
+  });
+});
+
+describe("audio that is not there yet", () => {
+  it("is not called connected until the channel is joined", async (t) => {
+    const p = await open(t);
+    await welcome(p);
+    assert.equal(p.$("icLocal").textContent, "Local: connecting audio…");
+    await hear(p, { type: "token", channel: 1, token: "x" });
+    assert.match(p.$("icLocal").textContent, /^Local: connected/);
+  });
+  it("says a room lost its server, until it is back", async (t) => {
+    const p = await joined(t);
+    Room.all[0].handlers.resuming();
+    assert.equal(p.$("icLocal").textContent, "No audio: reconnecting to the intercom server");
+    Room.all[0].handlers.back();
+    assert.match(p.$("icLocal").textContent, /^Local: connected/);
+  });
+  it("is joined again at once when the network comes back, not when the old room gives up", async (t) => {
+    for (const lost of [true, false]) {
+      const p = await joined(t);
+      if (lost) Room.all[0].handlers.resuming();
+      p.socket().end(1006);
+      t.mock.timers.tick(1000);
+      t.mock.timers.tick(1000);
+      await settle();
+      await welcome(p);
+      assert.equal(tokens(p), lost ? 1 : 0, "a room that was never lost is kept");
+      t.mock.timers.reset();
+    }
   });
 });
 

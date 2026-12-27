@@ -483,6 +483,13 @@ async fn signage_plays_the_saved_links_while_the_module_is_on() {
     assert_eq!((web.describe)(&w), json!({"name": "Menu", "thumb": ""}));
     assert_eq!((video.describe)("deadbeef"), json!({"name": "deadbeef", "thumb": "", "missing": true}));
 
+    // Only a page that answered and refuses frames is skipped: an error page's headers say nothing of the page that was meant.
+    for (status, header, refused) in [(200, "DENY", true), (403, "DENY", false), (200, "", false)] {
+        r.answers.set("https://example.org/menu", reply(status, &[("x-frame-options", header)], ""));
+        send(&r, Method::POST, &format!("/api/admin/signage-web/links/{w}/check"), None).await;
+        assert_eq!((web.resolve)(&w).unwrap()["refused"] == true, refused, "{status} {header}");
+    }
+
     send(&r, Method::DELETE, &format!("/api/admin/signage-web/links/{w}"), None).await;
     assert!((web.resolve)(&w).is_none(), "removing a link makes playlists skip it");
     assert_eq!((web.describe)(&w)["missing"], true);

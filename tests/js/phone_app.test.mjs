@@ -18,12 +18,12 @@ const stubs = {
     use.getState = get; use.setState = set;
     return use;
   };`,
-  "react-native": `export const Vibration = { vibrate() {} }; export const Platform = { OS: "ios" };
-    export const PermissionsAndroid = {}; export const AppState = { currentState: "active" };`,
+  "react-native": `export const Vibration = { vibrate() {} }; export const Platform = { get OS() { return globalThis.phone.os ?? "ios"; } };
+    export const PermissionsAndroid = { async request() { return globalThis.phone.micRefused ? "denied" : "granted"; } }; export const AppState = { currentState: "active" };`,
   "expo-secure-store": `export async function getItemAsync() { return null; } export async function deleteItemAsync() {}`,
   "@livekit/react-native": `export const AudioSession = { async startAudioSession() {}, async stopAudioSession() {} };`,
   "livekit-client": `export const RoomEvent = { TrackSubscribed: 1, Disconnected: 2 }; export const Track = { Source: {} };
-    export async function createLocalAudioTrack() { return { mediaStreamTrack: {}, stop() {} }; }
+    export async function createLocalAudioTrack() { if (globalThis.phone.micRefused) throw new Error("refused"); return { mediaStreamTrack: {}, stop() {} }; }
     export class Room {
       remoteParticipants = new Map();
       localParticipant = { async publishTrack() { if (globalThis.phone.publishFails) throw new Error("not armed"); }, async unpublishTrack() {} };
@@ -56,7 +56,7 @@ const stubs = {
       return link;
     }`,
   "data/remoteTalk": `export function startRemoteTalk() {} export async function forgetRemoteTalk() {} export async function rekeepRemoteTalk() {}`,
-  "data/talkKeeper": `export const TAP_MS = 350; export async function keepTalking() {} export async function stopKeeping() {}`,
+  "data/talkKeeper": `export const TAP_MS = 350; export async function keepTalking() { globalThis.phone.kept = (globalThis.phone.kept ?? 0) + 1; } export async function stopKeeping() {}`,
   "hooks": `export function clearDrafts() {}`,
   "modules/relay-watch": `export default { async send(json, urgent) { globalThis.phone.watch.push({ ...JSON.parse(json), urgent }); },
     addListener() { return { remove() {} }; } };`,
@@ -147,6 +147,22 @@ test("talk is asked for only once the microphone is in the channel (MOB-09)", as
   await useTalkStore.getState().press(false);
   assert.deepEqual(requests(socket)[0].channels, [7]);
   useTalkStore.getState().leave();
+});
+
+test("on Android a microphone allowed after joining still keeps the intercom going with the screen off", async () => {
+  Object.assign(phone, { os: "android", micRefused: true, kept: 0 });
+  const { socket } = await joined(true);
+  assert.equal(phone.kept, 0);
+  phone.micRefused = false;
+  for (let i = 0; i < 2; i++) {
+    await useTalkStore.getState().press(false);
+    useTalkStore.getState().release();
+    await settle();
+  }
+  assert.equal(requests(socket).length, 2);
+  assert.equal(phone.kept, 1, "started once");
+  useTalkStore.getState().leave();
+  phone.os = undefined;
 });
 
 test("a latch Relay ended is let go, whatever the reason (MOB-10)", async () => {

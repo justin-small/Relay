@@ -241,6 +241,10 @@ class Heard(var link: Link = Link.CONNECTING) {
         private set
     private var at = 0.0
 
+    /** Relay restarted, which clears the stage timer, and nobody has set one since. */
+    var cleared = false
+        private set
+
     /** When the link was last open. */
     var seen = 0.0
 
@@ -252,12 +256,20 @@ class Heard(var link: Link = Link.CONNECTING) {
             // Only proof that Planning Center still answers.
             "service_tick" -> message = message.with("updated_at", said["updated_at"])
             else -> {
+                if (said["type"].text == "stage") {
+                    val restarted = message.exists && message["run"] != said["run"] && (!isUnset(message) || message["message"].exists)
+                    cleared = isUnset(said) && (cleared || restarted)
+                }
                 captions = captions.read(said)
                 message = said
                 at = now
             }
         }
     }
+
+    /** A stage timer nobody has set. */
+    private fun isUnset(m: Json) = !m["running"].isTrue && m["kind"].text != "up" && (m["held"].number ?: 0.0) == 0.0 &&
+        (m["total"].number ?: 0.0) == 0.0 && m["label"].text.isEmpty()
 
     /** Seconds since the message. */
     fun since(now: Double) = (now - at).coerceAtLeast(0.0)
@@ -348,7 +360,7 @@ fun colour(word: String): Int? = colours[word.lowercase(Locale.ROOT)] ?: word.ta
 
 private fun joined(vararg parts: String) = parts.filter { it.isNotEmpty() }.joinToString(" · ")
 
-private const val AWAY = "Relay is out of reach"
+private const val AWAY = "Relay is offline or this device is not connected"
 
 /** How long a feed's last message is still the truth once Relay is out of reach. Captions, lyrics and lists stay up. */
 private val staleAfter = mapOf("status" to 20, "sound" to 20, "tally" to 16, "timers" to 40, "mics" to 20, "wall" to 20, "clock" to 600, "stage" to 600)
@@ -384,7 +396,14 @@ fun face(feed: Feed, heard: Heard, around: Around, now: Double): Face {
         else -> Face(name)
     }
     val said = around.said[feed.id].orEmpty()
-    return if (lost) out.copy(note = AWAY) else if (said.isNotEmpty()) out.copy(note = said) else out
+    return if (lost) out.copy(note = AWAY, parts = outOfDate(feed.stream, out.parts)) else if (said.isNotEmpty()) out.copy(note = said) else out
+}
+
+/** A countdown that goes on without Relay is grey, as on a browser's display: its colours would say that all is well. */
+private fun outOfDate(stream: String, parts: List<Part>): List<Part> {
+    if (stream !in setOf("stage", "clock", "timers")) return parts
+    val grey = parts.map { if (it is Part.Big) it.copy(tone = Tone.QUIET) else it }
+    return if (stream == "stage") grey + Part.Words("Not hearing from Relay. This may be out of date.", Tone.WARN) else grey
 }
 
 private fun refusedWords(stream: String) = when (stream) {
@@ -435,6 +454,7 @@ private fun stageFace(name: String, heard: Heard, now: Double): Face {
         if (label.isNotEmpty()) add(Part.Text(label, Tone.QUIET))
         add(Part.Big(span(seconds), tone))
         if (!idle && !running) add(Part.Text("Paused", Tone.QUIET))
+        if (heard.cleared && heard.link != Heard.Link.LOST) add(Part.Words("Relay restarted and cleared the clock.", Tone.WARN))
         if (m["message"].exists && (m["message"]["until"].number ?: Double.MAX_VALUE) > server) add(Part.Words(m["message"]["text"].text, Tone.WARN))
     })
 }
@@ -832,5 +852,5 @@ fun talkWords(status: Int, code: String): String? = when (status) {
     403 -> "This display may not talk"
     404 -> "Talkback is off"
     409 -> if (code == "too_long") "Stopped at 30 seconds" else if (code == "busy") "Talkback is busy" else "Relay cannot transcribe"
-    else -> "Not sent: Relay is out of reach"
+    else -> "Not sent: $AWAY"
 }

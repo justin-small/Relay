@@ -528,7 +528,7 @@ private struct VideoTile: View {
         var wait = 1.0
         while !Task.isCancelled {
             let reader = Held(PictureReader())
-            var why: LocalizedStringKey = "Relay is out of reach"
+            var why: LocalizedStringKey = "Relay is offline or this device is not connected"
             // Only the newest picture counts: a slow device skips some, it does not fall behind.
             for await event in Flow.open(url, silence: 15, keep: .bufferingNewest(1), read: { data in reader.with { $0.read(data) } }) {
                 switch event {
@@ -571,7 +571,7 @@ private struct SignageTile: View {
     private func words(_ said: Json) -> LocalizedStringKey {
         if channel.heard.link == .refused { return "Signage is off in Relay" }
         if said["state"].text == "gone" { return "This screen is no longer in Relay" }
-        return channel.heard.link == .lost ? "Relay is out of reach" : "Connecting to Relay"
+        return channel.heard.link == .lost ? "Relay is offline or this device is not connected" : "Connecting to Relay"
     }
 
     private struct Playing: UIViewRepresentable {

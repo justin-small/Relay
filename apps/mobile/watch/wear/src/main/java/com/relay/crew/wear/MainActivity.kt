@@ -72,7 +72,7 @@ private fun Crew() {
         if (page.sender.isNotEmpty()) Text(page.sender, style = MaterialTheme.typography.labelSmall)
         Text(page.message, textAlign = TextAlign.Center)
         Button(onClick = { Phone.send(context, JSONObject().put("type", "confirm").put("token", page.token)) { unreached = !it } }) { Text("Got it") }
-        if (unreached) Text("Phone out of reach", style = MaterialTheme.typography.labelSmall)
+        if (unreached) Text("Phone not connected", style = MaterialTheme.typography.labelSmall)
       }
       else -> {
         if (state?.camera != null) Tally(state)
@@ -109,7 +109,7 @@ private fun Talk(state: CrewState) {
   var reached by remember { mutableStateOf(true) }
   val say = { down: Boolean -> Phone.send(context, JSONObject().put("type", "talk").put("down", down)) { reached = it } }
   val words = when {
-    !reached -> "Phone out of reach"
+    !reached -> "Phone not connected"
     !ready -> "Join on phone"
     state.latched -> "Latched"
     state.talking -> "Talking"

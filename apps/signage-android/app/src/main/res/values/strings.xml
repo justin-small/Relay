@@ -17,7 +17,7 @@
 
     <string name="connecting_title">Connecting</string>
     <string name="connecting_to">Asking %1$s which screen to show.</string>
-    <string name="unreachable_title">Relay is out of reach</string>
+    <string name="unreachable_title">Relay is offline or this device is not connected</string>
     <string name="unreachable_help">%1$s does not answer. This device keeps trying. Check that Relay is running and that both are on the same network.</string>
     <string name="off_title">Signage does not answer</string>
     <string name="off_help">Relay was found at %1$s, but not its signage for this app. Switch Signage on in Relay, or update Relay. This device keeps trying.</string>
@@ -35,6 +35,7 @@
     <string name="menu_title">Relay Signage</string>
     <string name="menu_about">Connected to %1$s. Version %2$s.</string>
     <string name="menu_about_demo">Showing the demo. Version %1$s.</string>
+    <string name="menu_about_none">Not connected to a Relay. Version %1$s.</string>
     <string name="menu_resume">Back to the screen</string>
     <string name="menu_end_demo">End the demo</string>
     <string name="menu_start_on">Opens when the device turns on: yes</string>

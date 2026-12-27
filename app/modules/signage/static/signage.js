@@ -106,6 +106,7 @@
       if (s.now && s.now.seen_s < 90) {
         now.appendChild(thumb(s.now.thumb, s.now.label));
         now.appendChild(el('div', 'muted', s.now.label || ''));
+        if (s.now.skipped.length) now.appendChild(el('div', 'err', 'Could not load: ' + s.now.skipped.join(', ')));
       } else {
         now.appendChild(thumb('', 'Offline'));
         now.appendChild(el('div', 'muted', s.now ? 'Last seen ' + R.agoText(s.now.seen_s) : 'Not opened yet'));

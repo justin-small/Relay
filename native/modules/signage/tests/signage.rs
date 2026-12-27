@@ -642,6 +642,16 @@ async fn takeovers_banner_and_the_player_routes() {
     // the player reports what it shows, and that it finished a push
     assert_eq!(send(&r, Method::POST, "/signage/_/now/alone", Some(json!({"item": 4, "label": "Slide"}))).await.1, json!({"ok": true}));
     assert_eq!(st(&r).now_playing("alone").unwrap().label, "Slide");
+    // and which items would not load, by name on the Signage page
+    let list = s.playlist_create(&json!("Loop")).await.unwrap()["id"].as_i64().unwrap();
+    s.playlist_set_items(list, &json!([{"source": "media", "ref": mid}])).await.unwrap();
+    let item = s.playlists().await.unwrap()[0]["items"][0]["id"].as_i64().unwrap();
+    let skipped: Vec<Value> = [json!(item), json!("x"), json!(999_999)].into_iter().chain((0..50).map(|n| json!(-n))).collect();
+    assert_eq!(send(&r, Method::POST, "/signage/_/now/alone", Some(json!({"item": 4, "label": "Slide", "skipped": skipped}))).await.0, StatusCode::OK);
+    assert_eq!(st(&r).now_playing("alone").unwrap().skipped.len(), 8, "no more than a screen would send");
+    let screens = send(&r, Method::GET, "/api/admin/signage", None).await.1["screens"].clone();
+    let alone = screens.as_array().unwrap().iter().find(|x| x["slug"] == "alone").unwrap();
+    assert_eq!(alone["now"]["skipped"], json!(["Push.jpg"]));
     assert_eq!(send_raw(&r, Method::POST, "/signage/_/now/alone", Some(b"{nope".to_vec()), "application/json").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(send(&r, Method::POST, "/signage/_/done/alone", Some(json!({"id": 3}))).await.0, StatusCode::OK);
     assert_eq!(send(&r, Method::POST, "/signage/_/now/nope", Some(json!({}))).await.0, StatusCode::NOT_FOUND);

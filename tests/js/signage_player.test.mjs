@@ -29,7 +29,7 @@ function load() {
   vm.runInContext(readFileSync(new URL("../../app/modules/signage/static/player.js", import.meta.url), "utf8"), context);
   // A player with no page around it: only what each test drives.
   const player = (opts = {}) => Object.assign(Object.create(window.SignagePlayer.prototype), {
-    opts, offset: 0, today: "", endedIds: [], failed: null, tk: null, timer: null, current: null, _endWatch: null,
+    opts, skipped: [], frameWait: {}, offset: 0, today: "", endedIds: [], failed: null, tk: null, timer: null, current: null, _endWatch: null,
     over: { style: {}, innerHTML: "", querySelector: () => null, appendChild: () => {} },
   });
   // Run the newest timeout waiting, and say how long it was for.
@@ -109,17 +109,18 @@ test("a video that errors or stops moving after it started is left", () => {
     let moved = 0;
     p.next = () => { moved += 1; };
     const el = { currentTime: 3, ended: false, error: null };
-    p.current = { el };
+    p.current = { el, item: { id: 7 } };
     p._watchVideo(el);
     if (fails === "error") el.sgBroke();
     else for (let i = 0; i < 3; i++) timers.find((t) => t.every).f();
     fire();
     assert.equal(moved, 1, fails);
+    assert.deepEqual([...p.skipped], [7]);
   }
 });
 
 // #1222: what Relay can know from the reports. It is why the setup guide sends the operator to look at the screen.
-test("beside a working slide, a web page that is skipped is never named, and one that loads counts as showing", () => {
+test("beside a working slide, a web page that is skipped is named as such, and one that loads counts as showing", () => {
   for (const reached of [false, true]) {
     const { player, posted, fire } = load();
     const p = player({ nowUrl: "/now" });
@@ -133,8 +134,48 @@ test("beside a working slide, a web page that is skipped is never named, and one
     for (let i = 0; i < 12; i++) fire();
     const said = new Set(posted.map(([, body]) => body.label));
     assert.deepEqual([...said], reached ? ["Welcome", "Menu"] : ["Welcome"]);
+    assert.deepEqual(posted.at(-1)[1].skipped, reached ? undefined : [2]);
     assert.ok(posted.length > 2, "and the screen goes on being seen");
+    p._element = (item, done) => done({ parentNode: null });
+    for (let i = 0; i < 12; i++) fire();
+    assert.equal(posted.at(-1)[1].skipped, undefined, "until it plays");
   }
+});
+
+test("a page that refuses to be framed is never put on the screen", () => {
+  const { player } = load();
+  const got = [];
+  player()._element({ id: 2, type: "page", url: "https://a.test/", refused: true }, (el) => got.push(el));
+  assert.deepEqual(got, [null]);
+});
+
+test("a frame the app says failed is left, and not tried again for a while", () => {
+  const { player, posted } = load();
+  const p = player({ nowUrl: "/now" });
+  const item = { id: 2, type: "page", label: "Menu", url: "https://a.test/menu" };
+  let moved = 0, failed = 0;
+  p.next = () => { moved += 1; };
+  p._playable = () => [0, 1];
+  const frame = { src: "https://a.test/menu", sgFailed: () => { failed += 1; } };
+  Object.assign(p, { showing: item, current: { item, el: frame }, layers: [{}, {}], front: 0 });
+  p.frameFailed("https://ads.test/inside-the-page");
+  frame.contentWindow = { length: 1 };
+  p.frameFailed(null);
+  assert.equal(moved, 0, "something inside the page is the page's own business");
+  frame.contentWindow.length = 0;
+  p.frameFailed(null);
+  assert.equal(moved, 1, "its own frame was refused");
+  moved = 0;
+  p.frameFailed("https://a.test/menu");
+  assert.deepEqual([moved, failed, posted.at(-1)[1].skipped], [1, 0, [2]]);
+  const got = [];
+  p._element(item, (el) => got.push(el));
+  assert.deepEqual(got, [null]);
+
+  // Still loading behind the item before it: that one stays up.
+  Object.assign(p, { current: { item: { id: 1 }, el: {} }, layers: [{}, { firstChild: frame }] });
+  p.frameFailed("https://a.test/menu");
+  assert.deepEqual([moved, failed], [1, 1]);
 });
 
 test("a pushed file that will not load is reported and tried again, less often each time", () => {

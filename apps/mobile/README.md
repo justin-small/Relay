@@ -15,7 +15,7 @@ Relay's address changes, the app finds it again by its `.local` name.
 
 - Someone who may page the crew gets **Team**: who has arrived, checklist progress and sending a notification.
 - Team leads and operators edit checklists, and add or remove files and links.
-- Chat marks channels with new messages and keeps messages written out of reach until Relay is back. Holding a message
+- Chat marks channels with new messages and keeps messages written while offline until Relay is back. Holding a message
   reports it or blocks its writer, and deletes your own (any, for a moderator).
 - A temporary password is replaced during sign-in; the profile changes it later.
 - Profile switches: call-time reminders and a background check for notifications, an app lock, keep the screen on.
