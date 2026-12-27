@@ -66,6 +66,8 @@ pub struct Tuning {
     /// The AH-Net session is renewed this often, and a lost one tried again after `ahnet_retry`.
     pub ahnet_renew: Duration,
     pub ahnet_retry: Duration,
+    /// Where an Avantis answers AH-Net.
+    pub ahnet_port: u16,
     /// Where a WING is asked for its meters.
     pub wing_meters_port: u16,
     /// A WING ends its meters five seconds after they were last asked for, so they are asked for this often. A connection that brought none in that
@@ -87,6 +89,7 @@ impl Default for Tuning {
             relay_grace: Duration::from_secs(15),
             ahnet_renew: Duration::from_secs_f64(ah::AHNET_RENEW_S),
             ahnet_retry: Duration::from_secs(10),
+            ahnet_port: ah::AHNET_PORT,
             wing_meters_port: wing_meters::PORT,
             wing_meters_renew: Duration::from_secs(2),
             wing_meters_retry: Duration::from_secs(10),
@@ -241,7 +244,7 @@ pub enum Preamp {
 pub struct Driver {
     pub cfg: Cfg,
     pub mirror: Arc<Mirror>,
-    net: Net,
+    pub(crate) net: Net,
     pub tuning: Tuning,
     family: Box<dyn Family>,
     error: Mutex<String>,
@@ -951,7 +954,7 @@ async fn ahnet_loop(d: Arc<Driver>) {
 }
 
 async fn ahnet_session(d: &Arc<Driver>, read_scenes: bool) -> Result<(), ()> {
-    let stream = d.net.connect_tcp(TRAFFIC, &d.cfg.host, ah::AHNET_PORT, d.tuning.connect_timeout).await.map_err(|_| ())?;
+    let stream = d.net.connect_tcp(TRAFFIC, &d.cfg.host, d.tuning.ahnet_port, d.tuning.connect_timeout).await.map_err(|_| ())?;
     let (mut rd, mut wr) = tokio::io::split(stream);
     let mut buf: Vec<u8> = Vec::new();
     wr.write_all(&ah::ahnet_hello()).await.map_err(|_| ())?;

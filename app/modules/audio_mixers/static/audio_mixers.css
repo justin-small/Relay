@@ -18,7 +18,26 @@
 #page-audio_mixers .ammeter i{display:block;height:100%;width:0;background:var(--ok)}
 #page-audio_mixers .amroutes,#page-audio_mixers .amassign{margin-top:12px}
 #page-audio_mixers .amform{margin-bottom:12px}
+#page-audio_mixers .amchpick{display:flex;flex-wrap:wrap;gap:var(--sp-3);margin-bottom:var(--sp-3)}
+#page-audio_mixers .amchpick[hidden],#amChannelView .tabs[hidden],#page-audio_mixers .amchstrip[hidden],#page-audio_mixers .amchscreen[hidden]{display:none}
+#page-audio_mixers .amchstrip{display:flex;flex-wrap:wrap;gap:var(--sp-3);align-items:center;margin-bottom:var(--sp-3)}
+#page-audio_mixers .amchstrip .amvalues{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-2)}
+#page-audio_mixers .amchstrip .amvalues dd{margin-right:var(--sp-3)}
+#page-audio_mixers .amchscreen{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:var(--sp-3);align-items:start}
+#page-audio_mixers .ampart{margin:0;min-width:0;overflow-x:auto}
+#page-audio_mixers .ampart h4{margin:0 0 var(--sp-2)}
+#page-audio_mixers .amwide{grid-column:1/-1}
+#page-audio_mixers .amvalues{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-1) var(--sp-3);margin:0;font-size:var(--fs-md)}
+#page-audio_mixers .amvalues dt{color:var(--muted)}
+#page-audio_mixers .amvalues dd{margin:0;font-variant-numeric:tabular-nums}
+#page-audio_mixers .ameq{display:block;width:100%;max-width:800px;height:auto;margin:var(--sp-3) 0;background:var(--inset);border-radius:var(--r-sm)}
+#page-audio_mixers .ameq .grid{stroke:var(--border)}
+#page-audio_mixers .ameq .zero{stroke:var(--muted)}
+#page-audio_mixers .ameq .line{fill:none;stroke:var(--ok);stroke-width:2.5}
+#page-audio_mixers .ameq .out{stroke:var(--dim);stroke-dasharray:6 5}
+#page-audio_mixers .ameq text{fill:var(--muted);font-size:var(--fs-sm)}
 @media (max-width:760px){
+  #page-audio_mixers .ameq text{font-size:var(--fs-3xl)}
   #page-audio_mixers .amstrip{grid-template-columns:28px minmax(0,1fr) 76px;grid-auto-rows:auto}
   #page-audio_mixers .amstrip .amfader{grid-column:1/-1}
   #page-audio_mixers .amstrip select,#page-audio_mixers .amstrip .amcolour,#page-audio_mixers .ammeter{display:none}

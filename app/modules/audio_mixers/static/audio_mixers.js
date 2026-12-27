@@ -505,6 +505,7 @@
     if (!data.desks.length) host.appendChild(el('p', 'note', 'No desk set up yet.'));
     const up = data.desks.filter(function (d) { return d.connected; }).length;
     $('amSum').textContent = data.desks.length ? up + ' of ' + data.desks.length + ' connected' : '';
+    $('amChannel').dispatchEvent(new CustomEvent('am:state', { detail: data.desks }));
     $('amNames').hidden = !can('audio_mixers.control');
     const manage = can('audio_mixers.manage');
     $('amWatch').hidden = !manage; $('amSetup').hidden = !manage;

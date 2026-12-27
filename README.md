@@ -222,6 +222,10 @@ The modules below are switched on the same way, from the **Modules** page.
 Mirrors and controls Allen & Heath, Behringer, Midas and Yamaha sound desks: channel names, mutes, faders and scenes on
 screens and boards.
 
+On an Avantis with **Also read faders and scene names over AH-Net** turned on, the **Channel** tab shows one input as the
+console holds it: preamp, filters, gate, inserts, EQ, compressor, delay, sends and routing. It is a view only: it never
+changes the desk.
+
 ### Dante
 
 Finds the Dante devices on the network, lists their transmit channels and checks that Relay can reach them. Setup is in
