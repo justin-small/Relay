@@ -166,9 +166,7 @@
       const n = +w._rl.cap.dataset.n || 3; w._rl.cap.textContent = '';
       d.lines.slice(-n).forEach(function (t) { w._rl.cap.appendChild(el('div', '', String(t))); });
     }
-    if (w._rl.lines && Array.isArray(d.lines)) {
-      w._rl.lines.textContent = ''; d.lines.slice(0, 6).forEach(function (t) { w._rl.lines.appendChild(el('div', '', String(t))); });
-    }
+    if (w._rl.lines && Array.isArray(d.lines)) paintLines(w._rl.lines, d.lines.map(String));
     if (w._rl.list && Array.isArray(d.rows)) {
       w._rl.list.textContent = '';
       d.rows.slice(0, 12).forEach(function (r) { w._rl.list.appendChild(el('div', r && r.current ? 'rl-cur' : '', String(r && r.text || ''))); });
@@ -202,6 +200,21 @@
       w._rl.airViewers = d.viewers;
       w._rl.airText.textContent = airLine(w);
     }
+  }
+  // Up to 6 lines are drawn large. More are drawn small enough that every one fits (layout.css sizes them from these
+  // numbers), and what is past MOST_LINES is counted, so nothing is left off without a word.
+  const MOST_LINES = 32;
+  function paintLines(box, lines) {
+    if (lines.length > MOST_LINES) lines = lines.slice(0, MOST_LINES - 1).concat('+' + (lines.length - MOST_LINES + 1) + ' more');
+    const many = lines.length > 6, cols = lines.length > 12 ? 2 : 1;
+    box.classList.toggle('rl-many', many);
+    if (many) {
+      box.style.setProperty('--rl-cols', String(cols));
+      box.style.setProperty('--rl-rows', String(Math.ceil(lines.length / cols)));
+      box.style.setProperty('--rl-chars', String(Math.max.apply(null, lines.map(function (t) { return t.replace(/\s+/g, ' ').length; }).concat(12))));
+    }
+    box.textContent = '';
+    lines.forEach(function (t) { box.appendChild(el('div', '', t)); });
   }
   function paintFaders(w, strips) {
     const f = w._rl.fader, ids = strips.map(function (x) { return String(x.id); }).join('|');

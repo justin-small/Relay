@@ -19,6 +19,10 @@
 .rl-cap{margin-top:auto;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;-webkit-mask-image:linear-gradient(to bottom,transparent,#000 1em);mask-image:linear-gradient(to bottom,transparent,#000 1em);font-weight:500;line-height:1.25;font-size:max(12px,min(19cqh,6cqw));overflow:hidden}
 .rl-cap div{opacity:.55}.rl-cap div:last-child{opacity:1}
 .rl-cap.rl-center{margin:auto 0;text-align:center;-webkit-mask-image:none;mask-image:none}.rl-cap.rl-center div{opacity:1}
+/* More than six lines: small enough that every one fits its share of the height and its longest line the width. */
+.rl-cap.rl-many{display:grid;grid-auto-flow:column;grid-template:repeat(var(--rl-rows),auto)/repeat(var(--rl-cols),minmax(0,1fr));column-gap:1em;text-align:start;white-space:nowrap;
+  font-size:min(19cqh,6cqw,(100cqh - max(1.5em,20cqh)) / var(--rl-rows) / 1.25,92cqw / var(--rl-cols) / (var(--rl-chars) * .62))}
+.rl-many div{overflow:hidden;text-overflow:ellipsis}
 .rl-textonly{justify-content:safe center;overflow:auto}
 .rl-text{font-weight:600;line-height:1.2;font-size:max(13px,min(42cqh,6cqw));overflow-wrap:anywhere}
 .rl-ln{font-size:max(12px,min(14cqh,7cqw))}

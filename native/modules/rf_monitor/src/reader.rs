@@ -32,6 +32,7 @@ const SWEEP_BINS: usize = 2048;
 const SWEEP_FRAMES: usize = 8;
 /// The strongest bin of an auto-gain reading must stay this far under full scale.
 const HEADROOM_DB: f32 = 12.0;
+const GAIN_READINGS: u32 = 5;
 
 pub trait Radio: Tunable + Send {}
 impl<T: Tunable + Send> Radio for T {}
@@ -133,7 +134,8 @@ pub struct Clip {
 pub enum Cmd {
     Sweep { start: u32, stop: u32, reply: oneshot::Sender<Result<sweep::Sweep, String>> },
     /// Find the highest gain that does not overload the tuner, set it, and say it (tenths of a dB).
-    AutoGain { around: u32, reply: oneshot::Sender<Result<i32, String>> },
+    /// It looks at every tune in `around`, so a strong mic anywhere on the roster holds the gain down.
+    AutoGain { around: Vec<u32>, reply: oneshot::Sender<Result<i32, String>> },
     /// This mic just went quiet: keep what was read around that moment, for the clip if it turns out to be a dropout.
     Hold { mic: String },
     Clip { mic: String, reply: oneshot::Sender<Result<Clip, String>> },
@@ -234,6 +236,15 @@ fn explain(device: &Device, error: &str) -> &'static str {
     }
 }
 
+/// A fixed sentence for an SDR that was reading and stopped. The next try to open it says more.
+fn explain_lost(device: &Device, error: &str) -> &'static str {
+    if device.remote.is_some() {
+        return explain(device, error);
+    }
+    tracing::warn!("rf_monitor {}: {error}", device.id);
+    "The SDR stopped answering. Check it is plugged in."
+}
+
 /// Wait `how_long`, answering any command with a sentence, and stop early when asked to.
 fn idle(rx: &Receiver<Cmd>, stop: &AtomicBool, how_long: Duration, why: &str) {
     let until = Instant::now() + how_long;
@@ -275,7 +286,7 @@ fn run(device: &Device, roster: &[Mic], open: &Opener, shared: &Shared, rx: &Rec
         }
         shared.say(State::Reading, "Reading.");
         if let Err(e) = read_loop(&mut radio, roster, shared, rx, stop) {
-            let why = explain(device, &e);
+            let why = explain_lost(device, &e);
             shared.say(State::Failed, why);
             idle(rx, stop, RETRY, why);
         }
@@ -371,7 +382,7 @@ fn handle(cmd: Cmd, radio: &mut Dev, roster: &[Mic], groups: &[mics::Group], rin
             failed.map_or(Ok(()), Err)
         }
         Cmd::AutoGain { around, reply } => {
-            let done = auto_gain(radio, around);
+            let done = auto_gain(radio, &around);
             let failed = done.as_ref().err().cloned();
             let _ = reply.send(done);
             failed.map_or(Ok(()), Err)
@@ -399,23 +410,33 @@ fn clip(radio: &mut Dev, center: u32, mut iq: Vec<u8>) -> Result<Clip, String> {
     Ok(Clip { center,rate: radio.sample_rate(), iq, before })
 }
 
-/// The highest gain whose strongest bin (leaving out the tuner's own spike at the centre) stays `HEADROOM_DB` under full
-/// scale. If even the lowest gain is over that, the lowest is used.
-fn auto_gain(radio: &mut Dev, around: u32) -> Result<i32, String> {
+/// The highest gain whose strongest bin at every tune (leaving out the tuner's own spike at the centre) stays
+/// `HEADROOM_DB` under full scale. If even the lowest gain is over that, the lowest is used.
+fn auto_gain(radio: &mut Dev, around: &[u32]) -> Result<i32, String> {
     let mut gains = radio.0.gains();
     gains.sort_unstable();
     let rate = radio.sample_rate();
     let mut raw = vec![0u8; BINS * FRAMES * 2];
-    let mut best = gains.first().copied().ok_or("The tuner lists no gains.")?;
-    for g in gains {
-        radio.0.set_gain(true, g)?;
-        let spec = spectrum(radio, around, &mut raw)?;
-        let (lo, hi) = (dsp::bin_for(-mics::MIN_OFFSET_HZ, rate, BINS), dsp::bin_for(mics::MIN_OFFSET_HZ, rate, BINS));
-        let strongest = spec.iter().enumerate().filter(|(i, _)| !(*i <= hi || *i >= lo)).map(|(_, v)| *v).fold(f32::MIN, f32::max);
-        if strongest > -HEADROOM_DB {
-            break;
+    // Down from the top, never back up: each tune only has to bring down what the ones before it allowed, so a long
+    // roster takes little longer than one mic.
+    let mut best = gains.pop().ok_or("The tuner lists no gains.")?;
+    radio.0.set_gain(true, best)?;
+    let (lo, hi) = (dsp::bin_for(-mics::MIN_OFFSET_HZ, rate, BINS), dsp::bin_for(mics::MIN_OFFSET_HZ, rate, BINS));
+    for &center in around {
+        // One reading can miss a carrier that is there, so a gain passes a tune only on `GAIN_READINGS` in a row.
+        let mut passed = 0;
+        while passed < GAIN_READINGS {
+            let spec = spectrum(radio, center, &mut raw)?;
+            let strongest = spec.iter().enumerate().filter(|(i, _)| !(*i <= hi || *i >= lo)).map(|(_, v)| *v).fold(f32::MIN, f32::max);
+            if strongest <= -HEADROOM_DB {
+                passed += 1;
+                continue;
+            }
+            let Some(lower) = gains.pop() else { break };
+            best = lower;
+            passed = 0;
+            radio.0.set_gain(true, best)?;
         }
-        best = g;
     }
     radio.0.set_gain(true, best)?;
     Ok(best)

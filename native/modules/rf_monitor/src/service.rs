@@ -37,6 +37,11 @@ const EVENTS: usize = 100;
 /// A sweep takes about ten seconds for a UHF band; anything over this is a stuck radio.
 const SWEEP_WAIT: Duration = Duration::from_secs(120);
 const COMMAND_WAIT: Duration = Duration::from_secs(60);
+/// The check before service judges a mic by the middle of this many readings, or of at least `CHECK_LEAST` when the SDR
+/// is slow, and waits this long for them.
+const CHECK_READINGS: usize = 5;
+const CHECK_LEAST: usize = 3;
+const CHECK_WAIT: Duration = Duration::from_secs(15);
 /// A carrier this close to a mic on the roster is that mic.
 const ROSTER_NEAR_HZ: f64 = 150_000.0;
 /// A sweep rises this far above the baseline (each against its own floor) to count as new.
@@ -202,6 +207,15 @@ fn status_of(level: Option<(f32, f32)>, watched: Option<&watch::Mic>, margin: f6
     } else {
         "off"
     }
+}
+
+/// The reading in the middle by how far it is over the floor, as (level, floor); `None` with fewer than `CHECK_LEAST`.
+fn middle(mut taken: Vec<ReadLevel>) -> Option<(f32, f32)> {
+    if taken.len() < CHECK_LEAST {
+        return None;
+    }
+    taken.sort_by(|a, b| (a.dbfs - a.floor).total_cmp(&(b.dbfs - b.floor)));
+    taken.get((taken.len() - 1) / 2).map(|l| (l.dbfs, l.floor))
 }
 
 fn round1(v: f32) -> f64 {
@@ -714,13 +728,15 @@ impl Service {
     pub async fn auto_gain(&self, device: &str) -> Result<Value, &'static str> {
         let reader = self.reading(Some(device))?;
         let s = self.settings();
-        let around = s["mics"].as_array().into_iter().flatten().find(|m| m["device"] == device).and_then(|m| m["mhz"].as_f64()).unwrap_or_else(|| {
+        let hz: Vec<f64> = roster(&s, device).iter().map(|m| m.hz).collect();
+        let mut around: Vec<u32> = mics::group(&hz).iter().map(|g| g.center).collect();
+        if around.is_empty() {
             let (a, b) = (s["band"]["start_mhz"].as_f64().unwrap_or(470.0), s["band"]["stop_mhz"].as_f64().unwrap_or(608.0));
-            f64::midpoint(a, b)
-        });
+            around.push((f64::midpoint(a, b) * 1e6 + mics::OFFSET_HZ) as u32);
+        }
         let Some(busy) = self.claim() else { return Err("The SDR is busy with a sweep.") };
         let (tx, rx) = oneshot::channel();
-        let sent = reader.send(Cmd::AutoGain { around: (around * 1e6 + mics::OFFSET_HZ) as u32, reply: tx });
+        let sent = reader.send(Cmd::AutoGain { around, reply: tx });
         let got = if sent { Some(tokio::time::timeout(COMMAND_WAIT, rx).await) } else { None };
         drop(busy);
         let gain = match got {
@@ -753,16 +769,7 @@ impl Service {
             return Err("Add the mics to the roster first.");
         }
         let Some(_busy) = self.claim() else { return Err("The SDR is busy with a sweep. Run the check again in a moment.") };
-        let began = Instant::now();
-        let limit = Duration::from_secs(10);
-        loop {
-            let levels = self.fresh_levels(&s, began);
-            if levels.len() == s["mics"].as_array().map_or(0, Vec::len) || began.elapsed() > limit {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let levels = self.fresh_levels(&s, began);
+        let levels = self.settled_levels(&s).await;
         let margin = s["margin_db"].as_f64().unwrap_or(10.0) as f32;
         let mut results = Vec::new();
         // Short and without numbers, so a mic that reads the same as last time keeps its item.
@@ -805,15 +812,25 @@ impl Service {
         Ok(report)
     }
 
-    fn fresh_levels(&self, s: &Value, since: Instant) -> BTreeMap<String, (f32, f32)> {
-        let mut out = BTreeMap::new();
-        for m in s["mics"].as_array().into_iter().flatten() {
-            let (Some(id), Some(device)) = (m["id"].as_str(), m["device"].as_str()) else { continue };
-            if let Some(l) = self.reader(device).and_then(|r| r.shared.level(id)).filter(|l| l.at > since) {
-                out.insert(id.to_owned(), (l.dbfs, l.floor));
+    /// Each mic's level from several readings taken from now on: the middle one, so a burst of noise neither passes a mic
+    /// that is off nor hides how it really reads. A mic read too few times is left out.
+    async fn settled_levels(&self, s: &Value) -> BTreeMap<String, (f32, f32)> {
+        let began = Instant::now();
+        let wanted = s["mics"].as_array().map_or(0, Vec::len);
+        let mut read: BTreeMap<String, Vec<ReadLevel>> = BTreeMap::new();
+        loop {
+            for (id, level) in self.readings(s) {
+                let taken = read.entry(id).or_default();
+                if level.at > began && taken.len() < CHECK_READINGS && taken.last().is_none_or(|l| l.at != level.at) {
+                    taken.push(level);
+                }
             }
+            if read.values().filter(|r| r.len() == CHECK_READINGS).count() == wanted || began.elapsed() > CHECK_WAIT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        out
+        read.into_iter().filter_map(|(id, taken)| Some((id, middle(taken)?))).collect()
     }
 
     /// Free channels for `count` more mics, away from every carrier in the last sweep and from the mics already in the
@@ -1068,5 +1085,21 @@ impl Service {
             .filter(|d| d.get("ip").is_some() || d.get("host").is_some())
             .collect();
         json!({"devices": devices})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn judged(over: &[f32]) -> Option<(f32, f32)> {
+        middle(over.iter().map(|o| ReadLevel { dbfs: o - 90.0, floor: -90.0, at: Instant::now() }).collect())
+    }
+
+    #[test]
+    fn the_check_goes_by_the_middle_reading_so_a_burst_does_not_pass_a_mic_that_is_off() {
+        assert_eq!(judged(&[4.0, 28.0, 3.0, 5.0, 25.0]), Some((-85.0, -90.0)), "two bursts on a mic that is off");
+        assert_eq!(judged(&[70.0, 71.0, 6.0, 72.0, 73.0]), Some((-19.0, -90.0)), "one bad reading of a mic that is on");
+        assert_eq!(judged(&[70.0, 71.0]), None, "two readings say nothing");
     }
 }

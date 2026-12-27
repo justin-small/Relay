@@ -4,7 +4,7 @@
 //! dropout watch, the alert button, sweeps, baselines and clips.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,7 @@ type Air = Arc<Mutex<Vec<(f64, f32)>>>;
 
 struct Fake {
     air: Air,
+    lost: Arc<AtomicBool>,
     center: u32,
     rate: u32,
     gain: Arc<Mutex<Option<i32>>>,
@@ -38,6 +39,9 @@ impl IqSource for Fake {
         Ok(())
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        if self.lost.load(Ordering::Relaxed) {
+            return Err("The device was unplugged".to_owned());
+        }
         let tones: Vec<(f64, f32)> = self.air.lock().unwrap().iter().map(|(hz, a)| (hz - f64::from(self.center), *a)).collect();
         buf.copy_from_slice(&dsp::synth(self.rate, &tones, buf.len() / 2, 0.05));
         Ok(buf.len())
@@ -88,6 +92,8 @@ struct Rig {
     host: Host,
     module: RfMonitor,
     air: Air,
+    /// Set, the SDR fails every read, as one that was pulled out does.
+    lost: Arc<AtomicBool>,
     gain: Arc<Mutex<Option<i32>>>,
     board: Arc<Board>,
     dir: PathBuf,
@@ -129,10 +135,11 @@ fn rig_on(store: Option<Arc<relay_core::testkit::Store>>, extra: &Value, plugged
 
     let air: Air = Arc::new(Mutex::new(vec![(518_425_000.0, 0.4), (521_100_000.0, 0.3)]));
     let gain = Arc::new(Mutex::new(None));
-    let (a, g) = (Arc::clone(&air), Arc::clone(&gain));
+    let lost = Arc::new(AtomicBool::new(false));
+    let (a, g, l) = (Arc::clone(&air), Arc::clone(&gain), Arc::clone(&lost));
     let open: Opener = Arc::new(move |_: &Device| -> Result<Box<dyn Radio>, String> {
         if plugged_in {
-            Ok(Box::new(Fake { air: Arc::clone(&a), center: 0, rate: 2_400_000, gain: Arc::clone(&g) }))
+            Ok(Box::new(Fake { air: Arc::clone(&a), lost: Arc::clone(&l), center: 0, rate: 2_400_000, gain: Arc::clone(&g) }))
         } else {
             Err("No SDR found".to_owned())
         }
@@ -150,7 +157,7 @@ fn rig_on(store: Option<Arc<relay_core::testkit::Store>>, extra: &Value, plugged
     let module = RfMonitor::new();
     let service = Service::with_parts(host.clone(), open, Store::new(dir.join("rf")));
     module.use_service(service);
-    Rig { host, module, air, gain, board, dir }
+    Rig { host, module, air, lost, gain, board, dir }
 }
 
 /// Wait for `f` to be true. Polls; a wait is only ever the time a thread or a tick takes.
@@ -415,6 +422,30 @@ async fn auto_gain_sets_the_highest_gain_that_does_not_overload_and_saves_it() {
     assert_eq!(rig.host.settings("rf_monitor").unwrap()["devices"][0]["gain"], gain);
     until("the readers to be rebuilt with it", || *rig.gain.lock().unwrap() == Some(i32::try_from(gain).unwrap())).await;
     assert!(service.auto_gain("nope").await.is_err());
+    service.stop().await;
+}
+
+/// The strongest mic decides, wherever it is on the roster: here the second one, a tune away from the first.
+#[tokio::test]
+async fn auto_gain_is_held_down_by_a_strong_mic_that_is_not_the_first() {
+    let rig = rig(&json!({}), true);
+    let service = Arc::clone(rig.service());
+    *rig.air.lock().unwrap() = vec![(518_425_000.0, 0.2), (521_100_000.0, 0.9)]; // the second overloads at every gain
+    service.start();
+    until("the SDR", || service.view()["devices"][0]["state"] == "reading").await;
+    assert_eq!(service.auto_gain("d1").await.unwrap()["gain"], 0, "so the lowest step");
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn an_sdr_that_stops_answering_is_not_blamed_on_another_program() {
+    let rig = rig(&json!({}), true);
+    let service = Arc::clone(rig.service());
+    service.start();
+    until("the SDR", || service.view()["devices"][0]["state"] == "reading").await;
+    rig.lost.store(true, Ordering::Relaxed);
+    until("the failure", || service.view()["devices"][0]["state"] == "failed").await;
+    assert_eq!(service.view()["devices"][0]["detail"], "The SDR stopped answering. Check it is plugged in.");
     service.stop().await;
 }
 
