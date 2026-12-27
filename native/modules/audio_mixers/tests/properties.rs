@@ -8,7 +8,7 @@ use relay_module_audio_mixers::models::{clamp_db, clean_name, db_to_pos, has_str
 use relay_module_audio_mixers::osc::{self, Arg};
 use relay_module_audio_mixers::settings::clean_settings;
 use relay_module_audio_mixers::wing_meters::Meters;
-use relay_module_audio_mixers::{behringer as bh, showfile, yamaha};
+use relay_module_audio_mixers::{behringer as bh, channel, showfile, yamaha};
 use serde_json::json;
 
 /// What the text of the double says, which is what `round_to` must answer however it gets there.
@@ -130,6 +130,17 @@ quickcheck! {
         let _ = ah::ahnet_scene_name(&data);
         let _ = showfile::read(&data);
         true
+    }
+
+    /// Any answers to any of a channel's asks are described without panicking, and frames from any bytes always use some up or wait for more.
+    fn a_channel_of_any_bytes_is_described(n: u16, data: Vec<u8>) -> bool {
+        let mut buf = data.clone();
+        while channel::next(&mut buf).is_some() {}
+        let found: channel::Answers = channel::look_ups(n).iter().map(|a| (a.key, data.clone())).collect();
+        let mut got = found.clone();
+        got.extend(channel::values(n, &found).iter().map(|a| (a.key, data.clone())));
+        let _ = channel::preamp_look_up(n, &got);
+        channel::describe(n, &got, &channel::Buses::default())["channel"] == json!(n)
     }
 
     /// A WING's meter packet of any content is read whole or not at all, and every level is one the words can say.

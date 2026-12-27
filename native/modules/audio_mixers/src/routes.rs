@@ -19,6 +19,7 @@ use relay_core::Host;
 use serde_json::{json, Value};
 
 use crate::bench;
+use crate::channel_read::{Readings, BUSY, NO_ANSWER};
 use crate::models::{model, COLOURS, FAMILIES, MODELS, TESTED};
 use crate::service::Service;
 use crate::settings::{clean_settings, new_id, strip, MAX_DESKS};
@@ -35,6 +36,7 @@ pub struct Ctx {
     pub service: Arc<Service>,
     /// One bench check at a time: each opens another connection to a desk.
     pub bench: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) readings: Arc<Readings>,
 }
 
 fn models() -> Vec<Value> {
@@ -265,7 +267,18 @@ async fn admin_names_push(State(c): State<Ctx>, req: Request) -> Response {
     Json(got).into_response()
 }
 
-// -- "Test against my gear" (#936) ----------------------------------------------------------------------------------------
+/// One input's processing, levels and routing, read from the desk now. It only reads: nothing here can change the desk.
+async fn admin_channel(State(c): State<Ctx>, Path((did, n)): Path<(String, String)>) -> Response {
+    let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
+    let inputs = d.mirror.model.count("in");
+    let Some(n) = n.parse::<u16>().ok().filter(|n| (1..=inputs).contains(&u32::from(*n))) else { return bad("The desk has no such channel.", 404) };
+    match c.readings.read(&d, n).await {
+        Ok(v) => Json(v).into_response(),
+        Err(why) => bad(why, if why == NO_ANSWER || why == BUSY { 503 } else { 409 }),
+    }
+}
+
+// -- "Test against my gear" (#936)----------------------------------------------------------------------------------------
 async fn admin_bench(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let payload = match object(body).await {
@@ -395,6 +408,7 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/people"), manage(get(admin_people)))
         .route(&format!("{base}/names"), control(get(admin_names_preview)).merge(control(post(admin_names_push))))
         .route(&format!("{base}/{{did}}/control"), desk_control(post(admin_control)))
+        .route(&format!("{base}/{{did}}/channel/{{n}}"), view(get(admin_channel)))
         .route(&format!("{base}/{{did}}/baseline"), desk_manage(post(admin_baseline)))
         .route(&format!("{base}/{{did}}/bench"), desk_manage(post(admin_bench)))
         .route(&format!("{base}/{{did}}/patch"), view(get(admin_patch)).merge(desk_manage(post(admin_patch_read))).merge(desk_manage(delete(admin_patch_clear))))
