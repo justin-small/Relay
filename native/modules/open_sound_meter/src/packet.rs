@@ -1,6 +1,10 @@
 //! What a packet says (`listener.py`): the shape varies between Open Sound Meter releases, so the parser is tolerant. A packet is JSON (an object, or an
 //! object of objects) or text of `key=value` / `key: value` pairs. A key names its own weighting and response when it can (LAF, LAS, LCF, LCS, dBA, dBC,
 //! LAeq); a bare value (`spl`, `db`, `level`, `value`) takes the weighting and response chosen in the module's settings.
+//!
+//! Open Sound Meter's own packets (recorded from 1.5.2 in `tests/fixtures/osm-1.5.2.jsonl`) say `"api": "Open Sound Meter"`. Its remote **Server** sends
+//! them to 239.255.42.42, port 49007: a `levels` message about twelve times a second, with every weighting and response in it, and others that hold no
+//! level (`hello` each second, `readyRead`, `changed`).
 
 use std::sync::OnceLock;
 
@@ -11,6 +15,54 @@ pub const MAX_PACKET: usize = 4096;
 const MAX_KEYS: usize = 64;
 const MAX_DEPTH: usize = 3;
 const AMBIGUOUS: [&str; 8] = ["spl", "db", "level", "value", "leq", "dbspl", "sound", "noise"];
+const API: &str = "Open Sound Meter";
+/// Open Sound Meter sends levels against full scale, and adds this to them to show dB SPL (its `SPL_OFFSET`). It is calibrated against the sum.
+const SPL_OFFSET: f64 = 140.0;
+/// The lowest level core's meters show. Digital silence is far below it, or `null` where the level is minus infinity.
+const FLOOR: f64 = -20.0;
+const CEILING: f64 = 200.0;
+
+/// What a packet amounts to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Packet {
+    /// It holds a level (`{"a_fast": ...}`).
+    Reading(Map<String, Value>),
+    /// One of Open Sound Meter's own messages that holds no level, such as its `hello`.
+    NoLevel,
+    /// Relay finds no level in it, and does not know what it is.
+    Unknown,
+}
+
+/// The levels in one of Open Sound Meter's own messages: `{"message": "levels", "data": {"A": {"Fast": -35.5, "Slow": null}, ...}}`.
+fn own_message(message: &Map<String, Value>) -> Packet {
+    let data = message.get("data").filter(|_| message.get("message").and_then(Value::as_str) == Some("levels"));
+    let mut out = Map::new();
+    for (curve, time, slot) in [("A", "Fast", "a_fast"), ("A", "Slow", "a_slow"), ("C", "Fast", "c_fast"), ("C", "Slow", "c_slow")] {
+        let level = match data.and_then(|d| d.get(curve)).and_then(|c| c.get(time)) {
+            Some(Value::Null) => Some(FLOOR),
+            Some(v) => v.as_f64().map(|full_scale| (full_scale + SPL_OFFSET).max(FLOOR)),
+            None => None,
+        };
+        if let Some(level) = level.filter(|l| *l <= CEILING) {
+            out.insert(slot.into(), Value::from(level));
+        }
+    }
+    if out.is_empty() {
+        Packet::NoLevel
+    } else {
+        Packet::Reading(out)
+    }
+}
+
+/// What one packet says. The weighting and response are for a bare value: Open Sound Meter's own messages name theirs.
+pub fn read_packet(data: &[u8], weighting: &str, response: &str) -> Packet {
+    if let Ok(Value::Object(message)) = serde_json::from_slice(data) {
+        if message.get("api").and_then(Value::as_str) == Some(API) {
+            return own_message(&message);
+        }
+    }
+    parse_packet(data, weighting, response).map_or(Packet::Unknown, Packet::Reading)
+}
 
 /// `(key, number)` in the order they were found. A key found twice keeps its first place and takes the last value, as a Python dict does.
 type Pairs = Vec<(String, f64)>;
@@ -100,12 +152,12 @@ pub fn slot(key: &str, weighting: &str, response: &str) -> Option<String> {
     None
 }
 
-/// A reading from one packet (`{"a_fast": ...}`), or `None` when nothing in it is a level.
+/// A reading from a packet that is not one of Open Sound Meter's own messages, or `None` when nothing in it is a level.
 pub fn parse_packet(data: &[u8], weighting: &str, response: &str) -> Option<Map<String, Value>> {
     let mut out = Map::new();
     for (key, val) in pairs(data) {
         if let Some(slot) = slot(&key, weighting, response) {
-            if (-20.0..=200.0).contains(&val) && !out.contains_key(&slot) {
+            if (FLOOR..=CEILING).contains(&val) && !out.contains_key(&slot) {
                 out.insert(slot, Value::from(val));
             }
         }

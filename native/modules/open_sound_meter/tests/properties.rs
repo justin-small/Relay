@@ -1,7 +1,7 @@
 //! Properties that hold for any input: what a packet is read as, and what the settings are cleaned into.
 
 use quickcheck::quickcheck;
-use relay_module_open_sound_meter::packet::{parse_packet, slot};
+use relay_module_open_sound_meter::packet::{parse_packet, read_packet, slot, Packet};
 use relay_module_open_sound_meter::settings::{clean_settings, is_group};
 use serde_json::json;
 
@@ -11,6 +11,17 @@ quickcheck! {
         match parse_packet(&data, "A", "slow") {
             None => true,
             Some(r) => r.iter().all(|(k, v)| matches!(k.as_str(), "a_fast" | "a_slow" | "c_fast" | "c_slow" | "leq_a") && v.as_f64().is_some_and(|n| (-20.0..=200.0).contains(&n))),
+        }
+    }
+
+    /// Whatever level Open Sound Meter's own message holds, it is a reading, and never below what core's meters show.
+    fn its_own_levels_are_never_missing(full_scale: i16) -> bool {
+        let sent = f64::from(full_scale) / 10.0;
+        let packet = json!({"api": "Open Sound Meter", "message": "levels", "data": {"A": {"Slow": sent}}}).to_string();
+        match read_packet(packet.as_bytes(), "C", "fast") {
+            Packet::Reading(r) => r["a_slow"].as_f64().is_some_and(|got| (got - (sent + 140.0).max(-20.0)).abs() < 1e-9),
+            Packet::NoLevel => sent + 140.0 > 200.0,
+            Packet::Unknown => false,
         }
     }
 

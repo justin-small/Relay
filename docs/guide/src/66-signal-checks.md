@@ -5,8 +5,10 @@ a patch list. This chapter tells you how to see that each one is right, and what
 Relay cannot know.
 
 ::: warning
-Everything here was tested with made-up gear inside a computer. Nobody has yet
-followed these steps on real gear. Try them at a rehearsal first.
+The sound meter steps were tested with the real programs (Open Sound Meter 1.5.2
+and ProdMesh Remote RTA 0.8.0), on the same computer as Relay. Everything else
+here was tested with made-up gear inside a computer. Try it all at a rehearsal
+first.
 :::
 
 ## Is the sound meter really receiving? {#meter-receiving}
@@ -20,16 +22,42 @@ tells you which it is. Open the module's page in the admin panel, or click
 |---|---|---|
 | **listening** or **connected, waiting** | Nothing has arrived yet. | Check the other program is sending, and the address and port. |
 | **cannot read it** | Something arrives, but Relay finds no sound level in it. | Look at the samples on the page. Check that nothing else sends to that port. |
-| **no level** (ProdMesh only) | Messages arrive with other information, but no level or spectrum. | Check the analyser is measuring. |
+| **no level** (ProdMesh only) | Messages arrive with other information, but no level or spectrum. | Check the analyser is measuring, and that it is in **Acoustic** mode. |
 | **receiving** | Levels arrive now. | Nothing. |
 | **readings lost** | Levels came before, and have stopped for more than five seconds. The page says how old the last one is. | Check the analyser and its microphone or input. |
 
 A very quiet room still counts as **receiving**. Relay never treats a low level
 as a missing one.
 
+ProdMesh has two modes. **Acoustic** measures the room. **Program** measures a
+mix, and its levels are not room levels. In Program mode Relay shows ProdMesh's
+loudness on the module's page, and sends no level to boards.
+
 None of this raises an alert, and none of it changes your calibration. For a
 fault in the sound itself, use the analyser's own screen: it knows more than it
 sends to Relay.
+
+### Connect the program {#meter-connect}
+
+For **Open Sound Meter**:
+
+1. In Open Sound Meter, click the network icon at the bottom right. Click
+   **Server**. Do this each time you open the program: it does not remember.
+2. In Relay, open the **Open Sound Meter** page. Type `239.255.42.42` as the
+   **Multicast address** and `49007` as the **Port**. Click **Save**.
+3. Calibrate the microphone in Open Sound Meter. Until you do, the level in both
+   programs can be far too high.
+
+Use one measurement in Open Sound Meter. With two, Relay shows whichever spoke
+last.
+
+For **ProdMesh RTA**:
+
+1. In ProdMesh, open **Settings**, then **API & Streaming**. Tick **Serve levels
+   to other machines**.
+2. In Relay, open the **ProdMesh RTA** page. Type the **Address** as
+   `ws://192.168.1.60:8517/api/stream`, with your ProdMesh computer's own
+   address. Click **Save**.
 
 ### Try it before you rely on it
 
