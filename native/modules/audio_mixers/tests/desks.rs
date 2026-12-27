@@ -115,6 +115,33 @@ async fn the_x32_follows_the_desk() {
     wait_for("and read back", || x.mirror.strip("in3").unwrap().name.as_deref() == Some("Bass Guitar")).await;
 }
 
+/// A real M32 lost some answers in the burst at the start: other names arrived, so nothing asked again and those channels stayed blank.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_udp_desk_left_unanswered_is_asked_again() {
+    for (wing, kind, name, fader) in [(false, "m32", "/ch/08/config/name", "/ch/08/mix/fader"), (true, "wing", "/ch/8/name", "/ch/8/fdr")] {
+        let fake = Osc::start(wing).await;
+        let answered = if wing { "/ch/1/name" } else { "/ch/01/config/name" };
+        // What Relay asks each to see that it is there.
+        fake.set(if wing { "/$ctl/lib/$actidx" } else { "/-show/prepos/current" }, Arg::Int(2));
+        fake.set(answered, Arg::from("Kick"));
+        fake.set(name, Arg::from("Tom 2"));
+        fake.set(fader, Arg::Float(0.75));
+        lock(&fake.loses).extend([(name.to_owned(), 2), (fader.to_owned(), 1)]);
+        let r = rig(json!({"desks": [desk("d", "Hall", kind, fake.port)]}));
+        r.start().await;
+        let d = r.service().desk("d").expect("desk");
+        wait_for("the lost name and fader", || d.mirror.strip("in8").is_some_and(|i| i.name.as_deref() == Some("Tom 2") && i.db.is_some())).await;
+        assert_eq!(fake.times_heard(name), 3, "asked until it answered");
+        assert_eq!(fake.times_heard(answered), 1, "what was answered is not asked again");
+        // This fake holds no channel 9, as a desk may lack something its model has: Relay stops asking.
+        let missing = if wing { "/ch/9/name" } else { "/ch/09/config/name" };
+        wait_for("every try", || fake.times_heard(missing) == 6).await;
+        let beats = fake.times_heard(if wing { "/*S" } else { "/xremote" });
+        wait_for("two more keepalives", || fake.times_heard(if wing { "/*S" } else { "/xremote" }) >= beats + 2).await;
+        assert_eq!(fake.times_heard(missing), 6, "and then no more");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wing_follows_the_desk() {
     let fw = Osc::start(true).await;

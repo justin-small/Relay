@@ -502,6 +502,8 @@ pub struct Osc {
     remembers: Mutex<Duration>,
     task: JoinHandle<()>,
     silent: Arc<AtomicBool>,
+    /// Asks about an address still to be lost on the way.
+    pub loses: Arc<Mutex<HashMap<String, u32>>>,
     /// A WING's meters are not on OSC.
     pub meters: Option<WingMeters>,
 }
@@ -527,12 +529,18 @@ impl Osc {
         let subscribe = if wing { "/*S" } else { "/xremote" };
         let silent = Arc::new(AtomicBool::new(false));
         let quiet = Arc::clone(&silent);
+        let loses: Arc<Mutex<HashMap<String, u32>>> = Arc::default();
+        let lost = Arc::clone(&loses);
         let task = tokio::spawn(async move {
             let mut buf = vec![0u8; 65536];
             while let Ok((n, addr)) = s.recv_from(&mut buf).await {
                 for (address, args) in osc::parse(&buf[..n]) {
                     lock(&g).push((address.clone(), args.clone()));
                     if quiet.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    if let Some(left) = lock(&lost).get_mut(&address).filter(|left| **left > 0) {
+                        *left -= 1;
                         continue;
                     }
                     if address == subscribe {
@@ -576,7 +584,7 @@ impl Osc {
             }
         });
         let meters = if wing { Some(WingMeters::start().await) } else { None };
-        Self { port, got, values, sock, subscriber, remembers: Mutex::new(Duration::from_secs(10)), task, silent, meters }
+        Self { port, got, values, sock, subscriber, remembers: Mutex::new(Duration::from_secs(10)), task, silent, loses, meters }
     }
 
     /// Switched off (`false`), a UDP desk hears and answers nothing, and forgets who had asked; its socket stays, so it comes
