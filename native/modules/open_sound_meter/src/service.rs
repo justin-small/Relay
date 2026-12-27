@@ -10,7 +10,7 @@ use relay_core::{Health, HealthState, Host};
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
-use crate::packet::{parse_packet, MAX_PACKET};
+use crate::packet::{read_packet, Packet, MAX_PACKET};
 use crate::settings::clean_settings;
 use crate::KEY;
 
@@ -193,13 +193,17 @@ impl Service {
             let s = &st.settings;
             (s["weighting"].as_str().unwrap_or("A").to_owned(), s["response"].as_str().unwrap_or("slow").to_owned(), s["warn_db"].clone(), s["limit_db"].clone())
         };
-        let Some(mut reading) = parse_packet(data, &weighting, &response) else {
-            let mut st = self.lock();
-            st.unknown += 1;
-            if st.samples.len() < MAX_UNKNOWN {
-                st.samples.push(String::from_utf8_lossy(&data[..data.len().min(SAMPLE_BYTES)]).into_owned());
+        let mut reading = match read_packet(data, &weighting, &response) {
+            Packet::Reading(reading) => reading,
+            Packet::NoLevel => return,
+            Packet::Unknown => {
+                let mut st = self.lock();
+                st.unknown += 1;
+                if st.samples.len() < MAX_UNKNOWN {
+                    st.samples.push(String::from_utf8_lossy(&data[..data.len().min(SAMPLE_BYTES)]).into_owned());
+                }
+                return;
             }
-            return;
         };
         self.lock().last = Some(Instant::now());
         reading.insert("warn_db".into(), warn);

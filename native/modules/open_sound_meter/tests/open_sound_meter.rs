@@ -16,7 +16,7 @@ use relay_core::caps::{MeterSources, MeteringCap, METERING};
 use relay_core::future::BoxFuture;
 use relay_core::testkit::Store;
 use relay_core::{Authorizer, HealthState, Host, Module, SettingsStore, Shutdown};
-use relay_module_open_sound_meter::packet::parse_packet;
+use relay_module_open_sound_meter::packet::{parse_packet, read_packet, Packet};
 use relay_module_open_sound_meter::settings::clean_settings;
 use relay_module_open_sound_meter::OpenSoundMeter;
 use serde_json::{json, Value};
@@ -46,6 +46,36 @@ fn reads_many_packet_shapes() {
     assert_eq!(read(br#"{"a": {"LAF": 60}, "b": {"LAF": 70}}"#), Some(json!({"a_fast": 60.0})), "the first of two keys that mean the same wins");
     assert_eq!(read(b"[1, 2, 3]"), None, "a list of numbers has no level");
     assert_eq!(read(b"lafast=61 dbc=62"), Some(json!({"a_fast": 61.0, "c_slow": 62.0})), "long names, and a letter with a bare weighting");
+}
+
+/// What Open Sound Meter 1.5.2 sent on 2026-12-27, one packet a line, with the computer's name changed: `hello`, `readyRead`, `changed`, `levels` from a
+/// microphone, `levels` as an empty channel begins, and `levels` in lasting silence.
+const REAL: &str = include_str!("fixtures/osm-1.5.2.jsonl");
+
+#[test]
+fn reads_what_open_sound_meter_really_sends() {
+    let read: Vec<Packet> = REAL.lines().map(|l| read_packet(l.as_bytes(), "A", "slow")).collect();
+    assert_eq!(read.len(), 6);
+    assert_eq!(read[..3], [Packet::NoLevel, Packet::NoLevel, Packet::NoLevel], "its other messages are known, and hold no level");
+    let level = |packet: &Packet, slot: &str| match packet {
+        Packet::Reading(r) => r[slot].as_f64().unwrap(),
+        other => panic!("not a reading: {other:?}"),
+    };
+    let slots = ["a_fast", "a_slow", "c_fast", "c_slow"];
+    let tenths = |packet: &Packet| slots.map(|s| (level(packet, s) * 10.0).round() / 10.0);
+    assert_eq!(tenths(&read[3]), [104.5, 104.1, 119.8, 123.5], "the dB SPL Open Sound Meter shows: what it sends, and 140");
+    assert_eq!(tenths(&read[4]), [-20.0, 108.8, -18.5, 113.1]);
+    assert_eq!(tenths(&read[5]), [-20.0, -20.0, -18.5, -17.5], "silence is a reading, at the lowest level a meter shows");
+}
+
+#[test]
+fn a_level_of_minus_infinity_is_silence() {
+    let levels = |data: Value| read_packet(json!({"api": "Open Sound Meter", "message": "levels", "data": data}).to_string().as_bytes(), "A", "slow");
+    assert_eq!(levels(json!({"A": {"Fast": null, "Slow": -60}})), Packet::Reading(json!({"a_fast": -20.0, "a_slow": 80.0}).as_object().unwrap().clone()));
+    assert_eq!(levels(json!({"Z": {"Fast": -60}})), Packet::NoLevel, "only A and C are shown");
+    assert_eq!(levels(json!({"A": {"Fast": "loud", "Slow": 61}})), Packet::NoLevel, "text, and an absurd number");
+    assert_eq!(levels(json!(null)), Packet::NoLevel);
+    assert_eq!(read_packet(b"what is this", "A", "slow"), Packet::Unknown);
 }
 
 #[test]
@@ -264,6 +294,34 @@ async fn packets_arriving_are_not_the_same_as_readings() {
     let next = free_port().await;
     r.send(Method::PUT, &format!("{A}/settings"), Some(json!({"port": next}))).await;
     assert!(feed("never"));
+    r.module.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_measurement_is_lost_while_open_sound_meter_still_says_hello() {
+    let r = rig_of(OpenSoundMeter::new().with_fresh(Duration::from_millis(400)));
+    r.store.replace("open_sound_meter", &json!({"port": free_port().await})).unwrap();
+    r.start().await;
+    let real: Vec<&str> = REAL.lines().collect();
+    let hear = |line: usize| r.module.service().unwrap().packet(real[line].as_bytes());
+    let feed = |name: &'static str| r.state()["feed"] == json!(name);
+    hear(0);
+    assert!(feed("unrecognized"), "Open Sound Meter is there, and measures nothing");
+    hear(3);
+    assert!(feed("receiving"));
+    hear(5);
+    assert!(feed("receiving"), "silence is not a missing reading");
+    assert!(
+        until(4.0, || {
+            hear(0);
+            feed("lost")
+        })
+        .await
+    );
+    assert_eq!(r.module.test().await["detail"], json!("The readings have stopped. Packets still arrive, but Relay finds no sound level in them."));
+    hear(3);
+    assert!(feed("receiving"), "it recovers");
+    assert_eq!((r.state()["unknown"].clone(), r.state()["samples"].clone()), (json!(0), json!([])), "its own messages are not counted as not understood");
     r.module.stop().await;
 }
 

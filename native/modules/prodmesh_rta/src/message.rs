@@ -1,7 +1,8 @@
 //! What an analyser's message says (`client.py` `parse_message`): JSON, and which fields it has varies, so the parser looks (case-insensitively, at any
 //! depth up to three) for the level as `spl` / `dba` / `laeq`, loudness as `lufs` / `loudness`, a signal state as `signal` / `state`, and the analyser as a
 //! list of 31 numbers under `bands` / `rta` / `analyser` / `spectrum`. A real ProdMesh install (checked 2026-12-21) sends `slow_db`, `fast_db`, `leq_db`,
-//! `weighting`, `bands_db` and the signal as `{"signal": {"state": "ok"}}`.
+//! `weighting`, `bands_db` and the signal as `{"signal": {"state": "ok"}}`, ten times a second. It has two modes (both recorded from 0.8.0 in
+//! `tests/fixtures/prodmesh-0.8.0.jsonl`): `acoustic` measures a room in dB SPL, and `program` measures a digital bus against full scale.
 
 use serde_json::{Map, Value};
 
@@ -39,25 +40,15 @@ pub fn parse_message(text: &str) -> Option<Message> {
     if !obj.is_object() {
         return None;
     }
-    let mut reading = Map::new();
-    if let Some(spl) = number(find(&obj, &SPL, 0)) {
-        reading.insert("a_slow".into(), Value::from(spl));
-        reading.insert("a_fast".into(), Value::from(spl));
-    } else if find(&obj, &["weighting"], 0).and_then(Value::as_str).is_none_or(|w| w.eq_ignore_ascii_case("a")) {
-        // ProdMesh's own fields are in whatever weighting it is set to; only A-weighted ones are dBA.
-        for (key, name) in [("a_slow", "slow_db"), ("a_fast", "fast_db"), ("leq_a", "leq_db")] {
-            if let Some(v) = number(find(&obj, &[name], 0)) {
-                reading.insert(key.into(), Value::from(v));
-            }
-        }
+    // ProdMesh announces the start and end of a silence with an event. The readings around it say the same, so it is known and adds nothing.
+    if obj.get("type").and_then(Value::as_str) == Some("event") {
+        return Some(Message { reading: Map::new(), lufs: None, signal: String::new() });
     }
-    if let Some(bands) = find(&obj, &BANDS, 0).and_then(Value::as_array).filter(|b| b.len() == BAND_N) {
-        let all: Option<Vec<f64>> = bands.iter().map(|b| number(Some(b))).collect();
-        if let Some(all) = all {
-            reading.insert("bands".into(), Value::from(all));
-        }
-    }
-    let lufs = number(find(&obj, &["lufs", "loudness"], 0));
+    // A program bus is measured in dBFS: neither its levels nor its spectrum is the sound in a room, which is what core's meters show.
+    let program = obj.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("program"));
+    let reading = if program { Map::new() } else { room_reading(&obj) };
+    // ProdMesh's `loudness` holds its targets. What it measures over the last three seconds is `metrics.lufsS`, which is `null` in silence.
+    let lufs = number(find(&obj, &["lufs", "loudness"], 0)).or_else(|| number(find(&obj, &["lufsS"], 0)));
     let signal: String = find(&obj, &["signal", "state", "signalstate"], 0)
         .and_then(|v| v.as_str().or_else(|| v.get("state").and_then(Value::as_str)))
         .map_or_default(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')).take(SIGNAL_MAX).collect());
@@ -65,4 +56,27 @@ pub fn parse_message(text: &str) -> Option<Message> {
         return None;
     }
     Some(Message { reading, lufs, signal })
+}
+
+/// The level and the spectrum in a message about a room.
+fn room_reading(obj: &Value) -> Map<String, Value> {
+    let mut reading = Map::new();
+    if let Some(spl) = number(find(obj, &SPL, 0)) {
+        reading.insert("a_slow".into(), Value::from(spl));
+        reading.insert("a_fast".into(), Value::from(spl));
+    } else if find(obj, &["weighting"], 0).and_then(Value::as_str).is_none_or(|w| w.eq_ignore_ascii_case("a")) {
+        // ProdMesh's own fields are in whatever weighting it is set to; only A-weighted ones are dBA.
+        for (key, name) in [("a_slow", "slow_db"), ("a_fast", "fast_db"), ("leq_a", "leq_db")] {
+            if let Some(v) = number(find(obj, &[name], 0)) {
+                reading.insert(key.into(), Value::from(v));
+            }
+        }
+    }
+    if let Some(bands) = find(obj, &BANDS, 0).and_then(Value::as_array).filter(|b| b.len() == BAND_N) {
+        let all: Option<Vec<f64>> = bands.iter().map(|b| number(Some(b))).collect();
+        if let Some(all) = all {
+            reading.insert("bands".into(), Value::from(all));
+        }
+    }
+    reading
 }

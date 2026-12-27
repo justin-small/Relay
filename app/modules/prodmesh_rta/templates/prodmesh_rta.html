@@ -2,14 +2,15 @@
     <h2 class="title">ProdMesh RTA <span class="sumstate" id="pmSum"></span></h2>
     <p class="sub">Connect to a ProdMesh analyser that is already running and show its level, signal and 31-band
       spectrum on boards and the status feed next to Relay's own meter. In a Sound level or Spectrum widget, choose
-      "Read from: ProdMesh RTA".</p>
+      "Read from: ProdMesh RTA". ProdMesh must be in Acoustic mode for that. In Program mode it measures a mix and not
+      the room, so Relay shows only its loudness, on this page.</p>
 
     <section>
       <h3>Analyser</h3>
       <div class="row">
         <div class="field">
           <label for="pmUrl">Address</label>
-          <input id="pmUrl" placeholder="ws://192.168.1.60:8080/rta" autocomplete="off" spellcheck="false" maxlength="300">
+          <input id="pmUrl" placeholder="ws://192.168.1.60:8517/api/stream" autocomplete="off" spellcheck="false" maxlength="300">
         </div>
         <div class="field"><label for="pmWarn">Orange from (dB)</label><input id="pmWarn" type="number" min="40" max="140"></div>
         <div class="field"><label for="pmLimit">Red from (dB)</label><input id="pmLimit" type="number" min="40" max="140"></div>

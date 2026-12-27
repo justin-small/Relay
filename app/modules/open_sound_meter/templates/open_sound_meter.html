@@ -2,14 +2,15 @@
     <h2 class="title">Open Sound Meter <span class="sumstate" id="osmSum"></span></h2>
     <p class="sub">Listen to the level an Open Sound Meter install broadcasts over UDP, and show it on boards and the
       status feed next to Relay's own meter. In a Sound level or Spectrum widget, choose "Read from: Open Sound
-      Meter". Copy the address and port from Open Sound Meter's own network settings.</p>
+      Meter". In Open Sound Meter, click the network icon and switch on Server. It sends to the multicast address
+      239.255.42.42 on port 49007: type both here.</p>
 
     <section>
       <h3>Where it is heard</h3>
       <div class="row">
         <div class="field">
           <label for="osmGroup">Multicast address (empty for plain UDP)</label>
-          <input id="osmGroup" placeholder="239.1.1.1" autocomplete="off" spellcheck="false" maxlength="15">
+          <input id="osmGroup" placeholder="239.255.42.42" autocomplete="off" spellcheck="false" maxlength="15">
         </div>
         <div class="field">
           <label for="osmPort">Port</label>

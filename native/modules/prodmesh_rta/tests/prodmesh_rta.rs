@@ -65,6 +65,39 @@ fn reads_a_real_prodmesh_message() {
     assert!(!parse_message(&real("C")).unwrap().reading.contains_key("a_slow"), "a C-weighted level is not shown as dBA");
 }
 
+/// What ProdMesh Remote RTA 0.8.0 sent on 2026-12-27, one message a line: acoustic mode, acoustic mode on a silent input, program mode, and program mode on
+/// a silent input.
+const REAL: &str = include_str!("fixtures/prodmesh-0.8.0.jsonl");
+
+#[test]
+fn reads_both_of_prodmeshs_modes() {
+    let read: Vec<_> = REAL.lines().map(|l| parse_message(l).unwrap()).collect();
+    assert_eq!(read.len(), 4);
+    let keys = |i: usize| read[i].reading.keys().map(String::as_str).collect::<Vec<_>>();
+    for room in [0, 1] {
+        assert_eq!(keys(room), ["a_slow", "a_fast", "leq_a", "bands"], "a room in dB SPL, silent or not");
+        assert_eq!(read[room].lufs, None);
+    }
+    assert!(read[0].reading["a_slow"].as_f64().unwrap() > 40.0);
+    assert_eq!((read[1].reading["a_slow"].clone(), read[1].signal.as_str()), (json!(-100.0), "black"), "silence is a reading");
+    for program in [2, 3] {
+        assert!(keys(program).is_empty(), "levels against full scale are not a room's dBA");
+    }
+    assert_eq!((read[2].lufs.map(f64::round), read[2].signal.as_str()), (Some(-19.0), "ok"), "its short-term loudness");
+    assert_eq!((read[3].lufs, read[3].signal.as_str()), (None, "black"), "silence has no loudness");
+}
+
+#[test]
+fn a_silence_event_is_understood_and_adds_no_reading() {
+    for event in [
+        r#"{"event":"silence_start","last_audio_ms":1798384534007,"reason":"digital_black","threshold_db":-60,"time_ms":1798384534861,"type":"event"}"#,
+        r#"{"event":"silence_end","silent_for_s":0,"time_ms":1798384543011,"type":"event"}"#,
+    ] {
+        let got = parse_message(event).expect("not one Relay cannot read");
+        assert!(got.reading.is_empty() && got.lufs.is_none() && got.signal.is_empty());
+    }
+}
+
 #[test]
 fn cleans_settings() {
     assert_eq!(clean_settings(&json!({"url": "http://x"}))["url"], json!(""));
