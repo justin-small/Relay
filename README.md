@@ -154,9 +154,14 @@ the force off input for an emergency. Not yet tried on a real sequencer.
 
 ### Network discovery
 
-Switch **Network discovery** on and give it private address ranges (no wider than /22, at most 1,024 addresses) on the
-**Discovery** page. Relay asks every address over SNMP v2c, reads hardware addresses and LLDP neighbours from those that
-answer, and adds them to the Network map with when each was last seen. It searches nothing until a range is set.
+Switch **Network discovery** on and press **Find devices** on the **Discovery** page. Relay looks at the networks this
+computer is on, and at any other private range you add, up to 2,048 addresses at a time. It lists every device with what it
+seems to be, how sure it is and why. **Add** puts a device in the module that works with it and switches that module on.
+It only asks questions, and it looks only when you press the button.
+
+Separately, give it private address ranges to watch (no wider than /22, at most 1,024 addresses). Relay asks every address
+over SNMP v2c, reads hardware addresses and LLDP neighbours from those that answer, and adds them to the Network map with
+when each was last seen. It watches nothing until a range is set.
 
 ### UniFi
 

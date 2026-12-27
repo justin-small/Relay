@@ -8,6 +8,7 @@
 
 pub mod bridge;
 mod commands;
+pub mod finds;
 pub mod hooks;
 pub mod listen;
 pub mod viewer;
@@ -143,6 +144,10 @@ impl Module for Ndi {
             Some(host) if self.live => routes::router(host.clone(), Arc::clone(&self.slot)),
             _ => axum::Router::new(),
         }
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
     }
 
     fn attach(&self, host: &Host) {

@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::service::Service;
 use crate::{scope, settings, KEY};
 
-fn refuse(text: &str) -> Response {
+pub(crate) fn refuse(text: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"detail": text}))).into_response()
 }
 
@@ -29,7 +29,7 @@ async fn save(State(s): State<Arc<Service>>, parts: Parts, Json(payload): Json<V
     }
     let checked = settings::clean(&payload);
     if checked["ranges"].as_array().map_or(0, Vec::len) != asked {
-        return refuse("A range is a private address, such as 10.0.1.0/24 or 192.168.1.10, no wider than /22.");
+        return refuse("A range is a private address, such as 10.0.1.0/24, 192.168.1.10-60 or 192.168.1.10, no wider than /22 or 1024 addresses.");
     }
     let ranges: Vec<String> = checked["ranges"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let over = scope::left_out(&ranges);

@@ -15,6 +15,7 @@ use axum::Router;
 use crate::access::Noted;
 use crate::config::Config;
 use crate::error::{AppError, ErrorCode};
+use crate::finds;
 use crate::screens::{ListenerPorts, LISTENER_PORTS};
 use crate::module::{Health,Host, HealthState, Listener, Manifest, Module, TAB_PAGES};
 use serde_json::{json, Value};
@@ -556,6 +557,31 @@ impl Registry {
     /// Which modules are on, for a status read: `id -> (enabled, running)`.
     pub fn states(&self) -> BTreeMap<&'static str, (bool, bool)> {
         self.ids().into_iter().map(|id| (id, (self.enabled(id), self.running(id)))).collect()
+    }
+}
+
+impl Registry {
+    fn settings_to_add_to(&self, module: &Arc<dyn Module>) -> Value {
+        finds::settings_to_add_to(module.as_ref(), &self.host.settings(module.manifest().settings_key).unwrap_or_else(|| module.defaults()))
+    }
+}
+
+impl finds::Finds for Registry {
+    fn known(&self) -> Vec<finds::Known> {
+        self.modules
+            .iter()
+            .filter(|m| !m.signs().is_empty())
+            .map(|m| finds::Known { module: m.manifest().id, name: m.manifest().name, enabled: self.enabled(m.manifest().id), signs: m.signs() })
+            .collect()
+    }
+
+    fn holds(&self, module: &str, names: &[String]) -> bool {
+        self.find(module).is_some_and(|m| finds::mentions(&self.settings_to_add_to(m), names))
+    }
+
+    fn adopt(&self, module: &str, found: &finds::Found) -> Result<finds::Adopt, &'static str> {
+        let module = self.find(module).ok_or("That module is not in this version of Relay.")?;
+        module.adopt(&self.settings_to_add_to(module), found)
     }
 }
 

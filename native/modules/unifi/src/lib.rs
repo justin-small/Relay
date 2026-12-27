@@ -12,6 +12,7 @@
 pub const KEY: &str = "unifi";
 
 pub mod controller;
+pub mod finds;
 pub mod history;
 pub mod presence;
 pub mod readings;
@@ -150,6 +151,14 @@ impl Module for UniFi {
             Some(c) => routes::router(c.clone()),
             None => Router::new(),
         }
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
+    }
+
+    fn adopt(&self, settings: &Value, found: &relay_core::finds::Found) -> Result<relay_core::finds::Adopt, &'static str> {
+        finds::adopt(settings, found)
     }
 
     fn attach(&self, host: &Host) {

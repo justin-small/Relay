@@ -12,6 +12,9 @@ const TABLE: &[Route] = &[
     route("PUT", "/api/admin/discovery/settings", "network_discovery.manage"),
     route("POST", "/api/admin/discovery/search", "network_discovery.manage"),
     route("DELETE", "/api/admin/discovery/found", "network_discovery.manage"),
+    route("POST", "/api/admin/discovery/devices/find", "network_discovery.manage"),
+    route("PUT", "/api/admin/discovery/devices/ranges", "network_discovery.manage"),
+    route("POST", "/api/admin/discovery/devices/add", "network_discovery.manage"),
 ];
 
 fn rig() -> (NetworkDiscovery, Arc<Gate>, Arc<Store>) {
@@ -27,7 +30,7 @@ fn rig() -> (NetworkDiscovery, Arc<Gate>, Arc<Store>) {
 #[tokio::test]
 async fn every_changing_route_asks_for_its_permission() {
     let (module, gate, _) = rig();
-    let problems = gate.audit(module.routes(), TABLE, &[include_str!("../src/routes.rs"), include_str!("../src/lib.rs")]).await;
+    let problems = gate.audit(module.routes(), TABLE, &[include_str!("../src/routes.rs"), include_str!("../src/finding.rs"), include_str!("../src/lib.rs")]).await;
     assert_eq!(problems, Vec::<String>::new());
 }
 

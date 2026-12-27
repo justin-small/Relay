@@ -18,6 +18,7 @@ const ERROR_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 pub mod arc;
 pub mod clock;
 mod commands;
+pub mod finds;
 pub mod heartbeat;
 pub mod inputs;
 pub mod inventory;
@@ -159,6 +160,10 @@ impl Module for Dante {
             Some(c) => routes::router(c.clone()),
             None => Router::new(),
         }
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
     }
 
     fn attach(&self, host: &Host) {

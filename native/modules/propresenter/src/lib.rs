@@ -18,6 +18,7 @@ mod commands;
 pub mod control;
 pub mod discover;
 pub mod extras;
+pub mod finds;
 pub mod objects;
 pub mod plsongs;
 pub mod feeds;
@@ -316,6 +317,14 @@ impl Module for ProPresenter {
             }
             _ => None,
         }
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
+    }
+
+    fn adopt(&self, settings: &Value, found: &relay_core::finds::Found) -> Result<relay_core::finds::Adopt, &'static str> {
+        finds::adopt(settings, found)
     }
 
     fn attach(&self, host: &Host) {

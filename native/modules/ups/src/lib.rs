@@ -5,6 +5,7 @@
 //! SNMP v2c only, with the standard UPS-MIB (RFC 1628) and APC's `PowerNet` variables (`reading.rs`). Traffic leaves by
 //! the `ups` traffic class's network port.
 
+pub mod finds;
 pub mod reading;
 pub mod routes;
 pub mod service;
@@ -103,6 +104,14 @@ impl Module for Ups {
 
     fn routes(&self) -> Router {
         self.service.get().map_or_else(Router::new, |s| routes::router(Arc::clone(s)))
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
+    }
+
+    fn adopt(&self, settings: &Value, found: &relay_core::finds::Found) -> Result<relay_core::finds::Adopt, &'static str> {
+        finds::adopt(settings, found)
     }
 
     fn attach(&self, host: &Host) {

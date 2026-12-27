@@ -64,6 +64,7 @@ pub const MANIFEST: Manifest = Manifest {
 | `start`, `stop` | its background work and what it offers by name; `stop` undoes all of `start`, and the registry withdraws the offers |
 | `health`, `test`, `status`, `pills` | what the Modules page, "Test connection" and the status feed show |
 | `streams`, `stream`, `listeners`, `traffic` | a `/stream?stream=<name>` it owns, a port of its own, its traffic classes |
+| `signs`, `adopt` | how to recognise its devices on the network, and how to add one that was found (see [Devices found on the network](#devices-found-on-the-network)) |
 
 **In the admin sidebar** each module that is on is one entry, under the heading named by `section`: one of
 `NAV_SECTIONS` in `native/relay-core/src/registry.rs` (Show, Crew, Screens, Sound, Building), else "Modules". A module with
@@ -275,6 +276,7 @@ Each module's classes, and what happens when the port changes (`network_changed`
 | Dante (discovery and control-port check) | `dante` (media) | core's mDNS listener on the port's address; `Net::udp` (control-port check) | scans again |
 | Cameras | `cameras` (media) | `Net::connect_tcp` (RTSP over TCP, handed to the RTSP library through a loopback forwarder), `Net::udp` (ONVIF discovery), `Net::fetch` (ONVIF requests) | every camera connects again |
 | Art-Net and sACN | `dmx` | `Net::udp` (Art-Net 6454, sACN 5568 and its multicast groups; sending; an ArtPoll broadcast and unicast to chosen addresses when the operator presses Find nodes) | listens again; a look being sent goes on |
+| Network discovery | `network_discovery` | `Net::udp` and `Net::connect_tcp` (the questions in each module's `signs()`, asked only when the operator presses Find devices), SNMP | next search |
 | Core translation | `translation` | routed WebSocket (realtime) & HTTPS (text) | next connection |
 
 Not steered yet: the remote intercom bridge's media (WebRTC ICE gathers on every interface), the phones' LiveKit
@@ -1242,6 +1244,33 @@ sets up the connection once on **System > Connections**.
 Why Modbus and MQTT are implemented in `relay-links` instead of external client crates: external clients open their own
 sockets and would bypass Relay's per-class network routing (#345). Protocol parsers are covered by unit, property
 (`native/relay-links/tests/properties.rs`), and fuzz tests (`native/relay-server/fuzz/fuzz_targets/{modbus,mqtt}.rs`).
+
+## Devices found on the network
+
+**Find devices** on the Discovery page finds what is on the network and offers to add it. The Network discovery module does
+the looking and names no other module: each module says how to recognise its own devices, with the types in
+`relay_core::finds`. A module that talks to a device declares both of these, in its own `src/finds.rs`:
+
+- **`signs()`** gives one `Sign` for each kind of device.
+  - Its **probes** are questions in the product's own protocol, with a pure function that reads the answer. An answer
+    settles what the device is. `reads` gets bytes from anything on the network, so it must accept any input; the
+    `finds` fuzz target of `relay-server` runs every module's.
+  - Its **clues** (an open port, a maker, an announced service, words on its web page), each with how often it is right in
+    percent, are for a device that did not answer. Clues add up, but never beyond 95.
+  - Its **fields** are what only the operator knows, such as a password.
+- **`adopt(settings, found)`** returns the request that the module's own page would send to add the device. It is pure, and
+  the request runs through the module's own route as the operator who pressed Add, so its checks and audit entry apply.
+  `settings` is what is saved without the module's text secrets. If the route takes the whole list, send the whole list,
+  and give a sentence instead when it is full.
+
+A probe only reads. It must change nothing on the device, make no sound and print nothing: ports 9100 to 9109
+(`finds::NEVER`) are never opened, because a printer prints what it is sent there.
+
+`relay_core::guess` weighs the answers and clues. `native/relay-server/tests/finds.rs` checks it against a list of
+devices, and checks that adding one loses nothing already saved. Add a case for each new sign.
+
+The search uses two capabilities core offers: `core.finds` (every module's signs, whether a module already has a device,
+and its `adopt`) and `core.look` (this computer's networks, what is announced over mDNS and the address table).
 
 ## Reaching another module
 

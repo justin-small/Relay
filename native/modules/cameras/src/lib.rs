@@ -6,6 +6,7 @@ pub const KEY: &str = "cameras";
 
 mod commands;
 pub mod feed;
+pub mod finds;
 pub mod forward;
 pub mod mp4;
 pub mod onvif;
@@ -159,6 +160,14 @@ impl Module for Cameras {
 
     fn routes(&self) -> Router {
         self.service.get().map_or_else(Router::new, |s| routes::router(Arc::clone(s)).merge(share::router(Arc::clone(s))))
+    }
+
+    fn signs(&self) -> &'static [relay_core::finds::Sign] {
+        finds::SIGNS
+    }
+
+    fn adopt(&self, _settings: &Value, found: &relay_core::finds::Found) -> Result<relay_core::finds::Adopt, &'static str> {
+        Ok(finds::adopt(found))
     }
 
     fn attach(&self, host: &Host) {

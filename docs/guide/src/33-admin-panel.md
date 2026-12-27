@@ -1022,3 +1022,30 @@ saved settings without changing anything.
 After the update that added modules, a module you had already set up starts
 switched on, so nothing changes for you. One you had not set up starts off.
 :::
+
+### To find devices and add them {#find-devices}
+
+Relay can look at your network, list the devices on it and set up the module
+for each one.
+
+1. Open **Modules** and switch **Network discovery** on.
+2. Open **Discovery** and click **Find devices**. This can take a few minutes.
+   The page says what Relay is doing.
+3. Look at **Ready to add**. Each device shows what Relay thinks it is, how
+   sure it is (**Sure**, **Likely** or **Maybe**) and why.
+4. Click **Add to** and the module's name. Check the name, fill in anything
+   Relay asks for, such as a password, and click **Add**. The device moves to
+   **Already in Relay**.
+
+If Relay is wrong, click **It is something else** and choose the right kind.
+If it does not know, click **Choose what it is**.
+
+Relay looks at the networks this computer is on. To look somewhere else as
+well, type the addresses under **Other addresses to look at**, such as
+`10.0.2.0/24` or `10.0.2.10-60`, and click **Add range**. Then click
+**Find devices** again. This computer must be able to reach those addresses.
+
+::: note
+Relay only asks devices what they are. It adds nothing until you click
+**Add**. A device that is off, or blocked by a firewall, is not found.
+:::
