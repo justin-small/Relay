@@ -223,6 +223,16 @@ def cmd_flash(host: str, args: argparse.Namespace) -> int:
         code = cmd_build(host, build_args)
         if code:
             return code
+    if args.wsl_port:
+        # The P4 USB-Serial/JTAG bridge can stall after the Windows stub starts.
+        # Use the ROM loader directly, keeping the image and serial port in WSL.
+        idf = NATIVE_IDF[args.board]
+        port = shlex.quote(args.wsl_port)
+        image = shlex.quote(f"{WSL_PROJECT}/{rel}/relay-display.bin")
+        return wsl(host, f""". {idf}/export.sh >/dev/null || exit 1
+test -c {port} || {{ echo "Attach the panel to WSL with usbipd first." >&2; exit 1; }}
+esptool --chip esp32p4 --port {port} --no-stub write-flash 0x0 {image}
+""")
     # The image goes from WSL to Windows through /mnt/c, so esptool reads a plain Windows file.
     image = f"{WSL_PROJECT}/{rel}/relay-display.bin"
     win_dir = "/mnt/c/Users/$(cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\\r')/relay-fw"
@@ -263,7 +273,9 @@ def main() -> int:
     fl = sub.add_parser("flash", help="build, then flash the merged image over USB")
     fl.add_argument("--dev", action="store_true", help="the bench image (build-dev/)")
     fl.add_argument("--board", help="another board (build.sh --board)")
-    fl.add_argument("--port", help="COM port; found by itself when only one USB serial port is present")
+    ports = fl.add_mutually_exclusive_group()
+    ports.add_argument("--wsl-port", help="Guition USB-Serial/JTAG attached to WSL, e.g. /dev/ttyACM0")
+    ports.add_argument("--port", help="COM port; found by itself when only one USB serial port is present")
     fl.add_argument("--baud", type=int, default=460800)
     fl.add_argument("--no-build", action="store_true", help="flash what the last build on the PC made")
     mo = sub.add_parser("monitor", help="the panel's serial console")
@@ -277,6 +289,8 @@ def main() -> int:
     if rest:
         ap.error(f"unrecognised arguments: {' '.join(rest)}")
     if args.cmd == "flash":
+        if args.wsl_port is not None and (args.board != "guition-jc8012p4a1c" or not re.fullmatch(r"/dev/ttyACM[0-9]+", args.wsl_port)):
+            ap.error("--wsl-port requires --board guition-jc8012p4a1c and a /dev/ttyACM number")
         return cmd_flash(args.host, args)
     if args.cmd == "monitor":
         return cmd_monitor(args.host, args)

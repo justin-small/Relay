@@ -53,11 +53,15 @@ endif()
 
 # The radio firmware the settings page can send to the ESP32-C6: built by firmware/relay-radio/build.sh, which
 # leaves it here. A build without it says so on the screen.
-set(image "${CMAKE_CURRENT_LIST_DIR}/radio/network_adapter.bin")
-if(EXISTS "${image}")
+# An incremental build must reconfigure when the optional binary appears or disappears.
+if(CMAKE_BUILD_EARLY_EXPANSION)
+    return()
+endif()
+file(GLOB image CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/radio/network_adapter.bin")
+if(image)
     target_add_binary_data(${COMPONENT_LIB} "${image}" BINARY)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE RELAY_HAS_RADIO_IMAGE=1)
-elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    message(WARNING "No radio firmware at ${image}: this panel cannot set up Bluetooth headsets. "
+else()
+    message(WARNING "No radio firmware at ${CMAKE_CURRENT_LIST_DIR}/radio/network_adapter.bin: this panel cannot set up Bluetooth headsets. "
                     "Run firmware/relay-radio/build.sh first.")
 endif()

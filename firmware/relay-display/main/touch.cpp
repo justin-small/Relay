@@ -113,7 +113,10 @@ esp_err_t gsl3680_tx_retry(esp_lcd_panel_io_t *io, int reg, const void *data, si
     esp_err_t err = s_gsl3680_tx(io, reg, data, size);
     int tries = 1;
     for (; err != ESP_OK && tries < kGsl3680WriteTries; ++tries) {
-        vTaskDelay(pdMS_TO_TICKS(5));
+        // At 100 Hz a 5 ms delay rounds down to zero. Back off only on a
+        // failed write. One extra tick guarantees at least 10 ms even when
+        // the next tick arrives immediately.
+        vTaskDelay(pdMS_TO_TICKS(10) + 1);
         err = s_gsl3680_tx(io, reg, data, size);
     }
     if (tries > 1) {
