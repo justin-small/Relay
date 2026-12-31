@@ -570,6 +570,20 @@ is ours, in `main/paging_client.cpp`, before the first byte is written. Rules in
 
 **Bench items:** the TLS handshake time and free memory on the P4, scrolling a long list, and the two taps to page.
 
+## Four-pane intercom check (#1269)
+
+On the JC8012P4A1C, put Status, a desk wall, Parent paging and Talk (intercom) in a 2×2 layout.
+Pair the panel to a private party channel with talk and listen enabled. Use a second station on that channel.
+
+1. Watch the serial log for `certificate probe`, `WSS start` and `WSS connected`. Each reports free bytes
+   and the largest contiguous block for internal RAM and PSRAM. The Guition build allocates mbedTLS buffers
+   in PSRAM. A single receive buffer needs 16,717 contiguous bytes with ESP-IDF 6.1.1.
+2. Interrupt the panel's network connection and restore it. Check that Relay lists the panel once after
+   reconnecting. Switch between paging alone and the four panes several times. Compare memory at the same
+   connection stage and check for allocation failures or a reset.
+3. Look for `room: Connected` and check speech in both directions. The listener count only confirms the
+   control connection. The audio room also needs Relay to forward the panel's validated bearer token to LiveKit.
+
 ## Signage view (#211)
 
 `kFeedSignage`, `{"stream":"signage","screen":n}`, screens listed in `targets` as `signage`; only the JC8012P4A1C is

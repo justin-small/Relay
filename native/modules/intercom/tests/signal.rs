@@ -15,6 +15,7 @@ use relay_module_intercom::{rtcproxy, webhook};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
@@ -98,16 +99,17 @@ async fn a_signed_event_is_logged_and_an_unsigned_one_is_not() {
 }
 
 /// A signalling socket that echoes every frame, with the request path it was opened with.
-async fn echo() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+async fn echo() -> (u16, tokio::sync::mpsc::Receiver<(String, Option<String>)>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let tx = tx.clone();
             tokio::spawn(async move {
                 let seen = move |req: &tokio_tungstenite::tungstenite::handshake::server::Request, res| {
-                    tx.send(req.uri().to_string()).ok();
+                    let bearer = req.headers().get("authorization").and_then(|h| h.to_str().ok()).map(str::to_owned);
+                    tx.try_send((req.uri().to_string(), bearer)).ok();
                     Ok(res)
                 };
                 let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(socket, seen).await else { return };
@@ -144,8 +146,16 @@ async fn the_proxy_carries_a_signed_in_phones_frames_and_cuts_it_when_signed_out
     phone.send(Message::text(json!({"type": "hello", "credential": credential}).to_string())).await.unwrap();
     tokio::time::timeout(WAIT, phone.next()).await.unwrap().unwrap().unwrap();
 
+    // Guition sends the token in Authorization. LiveKit must see it too, without putting it in the URL.
+    let mut request = format!("ws://{addr}/intercom/rtc?sdk=esp32").into_client_request().unwrap();
+    let bearer = format!("Bearer {token}");
+    request.headers_mut().insert("authorization", bearer.parse().unwrap());
+    let mut panel = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    assert_eq!(tokio::time::timeout(WAIT, asked.recv()).await.unwrap().unwrap(), ("/rtc?sdk=esp32".to_owned(), Some(bearer)));
+    panel.close(None).await.unwrap();
+
     let mut rtc = tokio_tungstenite::connect_async(url.clone()).await.expect("upgrade").0;
-    assert_eq!(tokio::time::timeout(WAIT, asked.recv()).await.unwrap().unwrap(), format!("/rtc?access_token={token}&auto_subscribe=1"));
+    assert_eq!(tokio::time::timeout(WAIT, asked.recv()).await.unwrap().unwrap(), (format!("/rtc?access_token={token}&auto_subscribe=1"), None));
     rtc.send(Message::binary(vec![1, 2, 3])).await.unwrap();
     assert_eq!(tokio::time::timeout(WAIT, rtc.next()).await.unwrap().unwrap().unwrap(), Message::binary(vec![1, 2, 3]));
 

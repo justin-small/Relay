@@ -401,6 +401,7 @@ async fn signal(State(ctx): State<Ctx>, parts: Parts, RawQuery(q): RawQuery, upg
     let query: String = q.unwrap_or_default().chars().take(rtcproxy::MAX_QUERY).collect();
     let authorization = parts.headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
     let token = rtcproxy::token_from(&query, authorization);
+    let has_authorization = !authorization.is_empty();
     let Ok((key, secret)) = live.rooms().keys() else { return refuse() };
     let who = rtcproxy::check_token(&token, &key, &secret, livekit::unix_now()).filter(|(user, device)| live.user_of(*device) == Some(*user));
     let Some((user, device)) = who else {
@@ -412,7 +413,7 @@ async fn signal(State(ctx): State<Ctx>, parts: Parts, RawQuery(q): RawQuery, upg
     upgrade
         .max_message_size(rtcproxy::MAX_FRAME)
         .on_upgrade(move |ws| async move {
-            let upstream = rtcproxy::connect(&net, port, &query).await;
+            let upstream = rtcproxy::connect(&net, port, &query, has_authorization.then_some(token.as_str())).await;
             rtcproxy::pump(live, device, user, ws, upstream).await;
         })
         .into_response()

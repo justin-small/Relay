@@ -41,9 +41,10 @@ SemaphoreHandle_t play_lock()
 void make()
 {
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    // 400 ms of DMA buffers, so a busy processor does not lose speech (the default is 60 ms).
-    channel.dma_desc_num = 20;
-    channel.dma_frame_num = kTalkRate / 50;
+    // Six 10 ms buffers per direction at 24 kHz stereo take 11,520 DMA bytes. The old 400 ms
+    // rings needed 76,800 bytes before descriptors, more than the free DMA heap in intercom (#1269).
+    channel.dma_desc_num = 6;
+    channel.dma_frame_num = kTalkRate / 100;
     channel.auto_clear_after_cb = true;   // silence, not the last block again, when nothing is played
     i2s_chan_handle_t tx = nullptr;
     i2s_chan_handle_t rx = nullptr;
@@ -132,7 +133,16 @@ void talk_speaker_write(const int16_t *pcm, size_t samples)
         volume = audio_level_get(audio_level::panel_speaker);
         esp_codec_dev_set_out_vol(s_speaker, volume);
     }
-    esp_codec_dev_write(s_speaker, const_cast<int16_t *>(pcm), static_cast<int>(samples * sizeof pcm[0]));
+    const int result = esp_codec_dev_write(s_speaker, const_cast<int16_t *>(pcm), static_cast<int>(samples * sizeof pcm[0]));
+#if CONFIG_RELAY_DEV_DIAG
+    static bool played = false;
+    if (!played && result == ESP_CODEC_DEV_OK) {
+        ESP_LOGI(TAG, "first audio block written to panel speaker");
+        played = true;
+    }
+#else
+    static_cast<void>(result);
+#endif
 }
 
 void talk_play_hold()

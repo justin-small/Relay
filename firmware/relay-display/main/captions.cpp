@@ -22,6 +22,9 @@
 #include "lwip/sockets.h"
 #include "net.h"
 #include "sdkconfig.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "freertos/idf_additions.h"
+#endif
 #include "settings_format.h"
 
 namespace {
@@ -1058,7 +1061,13 @@ esp_err_t captions_start()
         char name[16];
         snprintf(name, sizeof name, "captions%d", i);
         // Core 0, with the network: core 1 is the panel's (main.cpp).
+#if CONFIG_IDF_TARGET_ESP32P4
+        // The feed readers do no flash writes. Keep their stacks beside the event buffers in PSRAM
+        // so the full-duplex I2S driver can still allocate DMA buffers when a second station talks.
+        if (xTaskCreatePinnedToCoreWithCaps(slot_task, name, 6144, &s, 4, &s.task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+#else
         if (xTaskCreatePinnedToCore(slot_task, name, 6144, &s, 4, &s.task, 0) != pdPASS) {
+#endif
             return ESP_ERR_NO_MEM;
         }
     }
