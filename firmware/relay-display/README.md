@@ -384,8 +384,8 @@ nothing appears word by word (the client asks for `finals=1`).
 
 **Bluetooth headset (10.1" panel).** Settings has **Bluetooth** and **Audio** sections. Bluetooth pairs a headset
 (tested with AirPods); push to talk then uses its microphone. The ESP32-C6 needs Relay's radio firmware first
-(`firmware/relay-radio`), sent from that page. Audio sets the headset's volume and both microphones' gain. Relay sends
-panels no audio yet, so only the test sound plays in the headset. The host stack is `components/relay_headset`; its
+(`firmware/relay-radio`), sent from that page. Audio sets the panel speaker and headset volumes separately, along
+with both microphones' gain. The host stack is `components/relay_headset`. Its
 AAC-ELD decoder, FDK AAC, is fetched at build time, and anyone given a built image is owed its NOTICE and source.
 
 The menu button at the top right of the caption screen opens the settings. On the 10.1" panel it is a full page:
@@ -583,6 +583,10 @@ Pair the panel to a private party channel with talk and listen enabled. Use a se
    connection stage and check for allocation failures or a reset.
 3. Look for `room: Connected` and check speech in both directions. The listener count only confirms the
    control connection. The audio room also needs Relay to forward the panel's validated bearer token to LiveKit.
+4. Disconnect any headset. Set **Audio → Panel speaker** to 70% and have the other station play a test tone.
+   Hold Talk, speak, release it and repeat the same tone. Both should sound equally loud. On a dev build,
+   the serial log should report ES8311 DAC register `0xbf` (0 dB) at 70%. Check that 0% mutes the speaker
+   and restoring the level brings playback back.
 
 ## Signage view (#211)
 
