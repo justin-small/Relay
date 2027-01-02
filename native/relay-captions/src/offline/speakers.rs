@@ -15,7 +15,8 @@ use crate::session::Incoming;
 
 /// Pieces of audio waiting to be written; the diarizer works many times faster than speech.
 const WAITING: usize = 512;
-const MAX_LINE: u64 = 128;
+/// Room for why a library did not load; a turn is far shorter.
+const MAX_LINE: u64 = 1024;
 
 /// The diarizer's audio input. `None` once it has fallen behind or gone.
 pub(super) struct Speakers(Option<mpsc::Sender<Vec<u8>>>);
@@ -72,6 +73,10 @@ impl Speakers {
                     () = events.closed() => return,
                 };
                 if !matches!(read, Ok(1..)) {
+                    return;
+                }
+                if let Some(why) = line.strip_prefix(relay_diar::NOT_STARTED) {
+                    tracing::warn!("speaker labels could not be started: {}", why.trim_end());
                     return;
                 }
                 if let Some(event) = event(&line) {

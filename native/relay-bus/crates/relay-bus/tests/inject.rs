@@ -106,6 +106,19 @@ fn a_clip_at_another_rate_is_converted_once() {
 }
 
 #[test]
+fn a_short_clip_at_another_rate_keeps_its_start_and_its_length() {
+    let r = one_output(60, false);
+    r.fake.run_until(0.5);
+    r.fake.take_output("o");
+    r.eng.inject("o", &[0], &vec![0.5; 240], 24_000).unwrap(); // 10 ms at 24 kHz, less than one resampler chunk
+    r.fake.run_output_blocks("o", 4);
+    let c0 = channel(&r.fake.take_output("o"), 2, 0, 0, 4 * BLOCK);
+    assert!(c0[0] > 0.2, "no silence ahead of it, got {}", c0[0]);
+    assert!(c0[64..416].iter().all(|&x| near(x, 0.5, 0.03)), "whole in the middle");
+    assert!(c0[480..].iter().all(|&x| x == 0.0), "10 ms is 480 frames at 48 kHz");
+}
+
+#[test]
 fn injecting_into_an_output_that_is_not_there_is_an_error() {
     let r = rig();
     assert_eq!(r.eng.inject("nope", &[0], &[0.1], 48_000), Err(Error::UnknownOutput("nope".into())));

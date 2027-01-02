@@ -7,7 +7,7 @@ publish = false
 description = "Who spoke when on this computer: Nemotron 3 Diarization in parakeet.cpp's library, run in a process of its own for offline Talkback."
 
 [dependencies]
-libloading = "0.8"
+libloading = "0.9"
 
 [dev-dependencies]
 quickcheck = "1"

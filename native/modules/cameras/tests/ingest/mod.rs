@@ -10,6 +10,7 @@ use futures_util::SinkExt;
 use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
 use rml_rtmp::sessions::{ServerSession, ServerSessionConfig, ServerSessionEvent, ServerSessionResult};
 use rml_rtmp::time::RtmpTimestamp;
+use srt_tokio::options::{CryptoMode, KeyNegotiation};
 use srt_tokio::SrtSocket;
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
@@ -121,15 +122,18 @@ pub async fn rtmp_camera() -> std::io::Result<String> {
     Ok(url)
 }
 
-/// An SRT listener that sends MPEG-TS to whoever calls, encrypted when there is a passphrase. Its address.
-pub async fn srt_camera(passphrase: Option<&'static str>) -> std::io::Result<String> {
+/// An SRT listener that sends MPEG-TS to whoever calls, encrypted when there is a key length and passphrase. Without one
+/// it sends in the clear, and takes a caller that has a passphrase all the same. Its address.
+pub async fn srt_camera(encryption: Option<(u16, &'static str)>, mode: CryptoMode) -> std::io::Result<String> {
     let socket = UdpSocket::bind(("127.0.0.1", 0)).await?;
     let address = socket.local_addr()?;
     tokio::spawn(async move {
         // A listener's options need the port even when the socket is already bound to it.
         let mut builder = SrtSocket::builder().local_port(address.port()).socket(socket);
-        if let Some(passphrase) = passphrase {
-            builder = builder.encryption(16, passphrase);
+        if let Some((key_length, passphrase)) = encryption {
+            builder = builder.encryption(key_length, passphrase).set(|o| o.encryption.crypto_mode = mode);
+        } else {
+            builder = builder.set(|o| o.encryption.key_negotiation = KeyNegotiation::AllowAsymmetric);
         }
         let Ok(mut stream) = builder.listen().await else { return };
         let (mut muxer, mut time) = (Muxer::default(), 0u32);

@@ -12,6 +12,7 @@ use relay_core::net::Net;
 use relay_module_cameras::feed::{Feed, State};
 use relay_module_cameras::settings::{Camera, Ptz};
 use relay_module_cameras::{onvif, ptz};
+use srt_tokio::options::CryptoMode;
 use tokio::net::{TcpListener, UdpSocket};
 
 // Made at run time, so no password is written in the source.
@@ -79,12 +80,34 @@ async fn rtmp_is_pulled() {
 
 #[tokio::test]
 async fn srt_is_called() {
-    plays(ingest::srt_camera(None).await.expect("fake"), <&str>::default(), 35).await;
+    plays(ingest::srt_camera(None, CryptoMode::Auto).await.expect("fake"), <&str>::default(), 35).await;
 }
 
 #[tokio::test]
-async fn srt_with_a_passphrase() {
-    plays(ingest::srt_camera(Some(&PASSPHRASE)).await.expect("fake"), &PASSPHRASE, 5).await;
+async fn srt_with_a_passphrase_plays_whatever_key_length_the_camera_uses() {
+    for key_length in [0, 16, 24, 32] {
+        plays(ingest::srt_camera(Some((key_length, &PASSPHRASE)), CryptoMode::Auto).await.expect("fake"), &PASSPHRASE, 5).await;
+    }
+}
+
+const REFUSED: &str = "The camera refused the connection. Check the address, user name and password.";
+
+#[tokio::test]
+async fn an_srt_camera_that_sends_in_the_clear_is_refused_when_there_is_a_passphrase() {
+    let url = ingest::srt_camera(None, CryptoMode::Auto).await.expect("fake");
+    assert_eq!(fails(url, &PASSPHRASE).await, REFUSED);
+}
+
+#[tokio::test]
+async fn an_srt_camera_set_to_aes_gcm_plays_when_its_address_asks_for_it() {
+    for key_length in [16, 32] {
+        let url = ingest::srt_camera(Some((key_length, &PASSPHRASE)), CryptoMode::Gcm).await.expect("fake");
+        plays(format!("{url}?cryptomode=2"), &PASSPHRASE, 5).await;
+    }
+    let url = ingest::srt_camera(Some((16, &PASSPHRASE)), CryptoMode::Gcm).await.expect("fake");
+    assert_eq!(fails(url, &PASSPHRASE).await, REFUSED, "AES-CTR unless asked");
+    assert_eq!(fails("srt://127.0.0.1:9?cryptomode=2".to_owned(), <&str>::default()).await, "AES-GCM needs a passphrase. Enter it as the password.");
+    assert_eq!(fails("srt://127.0.0.1:9?cryptomode=gcm".to_owned(), &PASSPHRASE).await, "An SRT cryptomode is 1 (AES-CTR) or 2 (AES-GCM).");
 }
 
 #[tokio::test]
@@ -100,7 +123,7 @@ async fn whep_over_webrtc() {
 #[tokio::test]
 async fn a_whep_token_that_is_wrong_says_refused() {
     let url = ingest::whep_camera(Some(&TOKEN)).await.expect("fake");
-    assert_eq!(fails(url, &format!("not-{}", *TOKEN)).await, "The camera refused the connection. Check the address, user name and password.");
+    assert_eq!(fails(url, &format!("not-{}", *TOKEN)).await, REFUSED);
 }
 
 async fn sent_here(scheme: &str, wire: fake::Wire) {

@@ -105,6 +105,11 @@ pub struct RoutingCreate {
 
 pub type Handle = *mut c_void;
 
+/// Why the system refused. The error itself names only the call that failed; the system's own words are its source.
+fn reason(e: &libloading::Error) -> String {
+    std::error::Error::source(e).map_or_else(|| e.to_string(), ToString::to_string)
+}
+
 macro_rules! api {
     ($($field:ident : $name:literal = fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         /// The resolved functions. The library handle lives as long as they do.
@@ -116,11 +121,11 @@ macro_rules! api {
         impl Api {
             fn open(path: &Path) -> Result<Api, String> {
                 // SAFETY: loading the NDI runtime runs its initialisers, which is what the user installed it for.
-                let lib = unsafe { Library::new(path) }.map_err(|e| format!("{}: {e}", path.display()))?;
+                let lib = unsafe { Library::new(path) }.map_err(|e| format!("{}: {}", path.display(), reason(&e)))?;
                 $(
                     // SAFETY: the declared signature is NDI SDK 6's for this name.
                     let $field = *unsafe { lib.get::<unsafe extern "C" fn($($arg),*) $(-> $ret)?>(concat!($name, "\0").as_bytes()) }
-                        .map_err(|e| format!("{}: {} is missing ({e})", path.display(), $name))?;
+                        .map_err(|e| format!("{}: {} is missing ({})", path.display(), $name, reason(&e)))?;
                 )*
                 Ok(Api { _lib: lib, path: path.to_path_buf(), $($field),* })
             }
@@ -233,5 +238,16 @@ pub unsafe fn text(p: *const c_char) -> String {
     } else {
         // SAFETY: `p` is not null, and the caller promises it points at a NUL-terminated string.
         unsafe { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_runtime_that_does_not_load_says_why_in_the_systems_words() {
+        let why = Api::open(Path::new("no-such-ndi-library")).err().expect("there is no such library");
+        assert!(!why.ends_with(" failed"), "only the name of the call: {why}");
     }
 }

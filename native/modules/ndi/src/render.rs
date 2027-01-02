@@ -186,7 +186,7 @@ fn decode(data: &[u8], alpha: bool) -> Result<Bgra, String> {
     let bad = |_: &dyn std::fmt::Debug| "Chromium sent a picture Relay could not read.".to_owned();
     if alpha {
         let mut reader = png::Decoder::new(std::io::Cursor::new(data)).read_info().map_err(|e| bad(&e))?;
-        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let mut buf = vec![0u8; reader.output_buffer_size().ok_or_else(|| bad(&"size"))?];
         let info = reader.next_frame(&mut buf).map_err(|e| bad(&e))?;
         let (w, h) = (info.width as usize, info.height as usize);
         let px = &buf[..info.buffer_size()];

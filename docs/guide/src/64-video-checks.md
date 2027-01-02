@@ -76,6 +76,16 @@ firmware, and tell us. Converting video would take a lot of work from the
 Relay computer, so we want to know whether anyone needs it.
 :::
 
+### An SRT camera with a passphrase
+
+Enter the camera's passphrase as the **Password** in Relay. Relay then refuses a
+camera that sends without encryption.
+
+SRT can encrypt in two ways, AES-CTR and AES-GCM. Relay uses AES-CTR, the usual
+one. If the camera is set to AES-GCM, add `?cryptomode=2` to the end of the
+**Video address**, for example `srt://192.168.1.20:9000?cryptomode=2`. If the two
+do not match, Relay says "The camera refused the connection."
+
 ## NDI: four separate checks {#ndi-checks}
 
 NDI is a way to send video over a normal network. Check these in order. Stop at

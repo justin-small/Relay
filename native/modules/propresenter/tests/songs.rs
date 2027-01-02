@@ -230,11 +230,16 @@ fn slides_are_cut_again_at_n_lines() {
 }
 
 fn tiny_pdf(body: &[u8]) -> Vec<u8> {
+    packed_pdf("", body)
+}
+
+/// A one-page PDF whose drawing is `body`, with `filter` written in its dictionary.
+fn packed_pdf(filter: &str, body: &[u8]) -> Vec<u8> {
     let objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
-        [format!("<< /Length {} >>\nstream\n", body.len()).as_bytes(), body, b"\nendstream"].concat(),
+        [format!("<< /Length {} {filter} >>\nstream\n", body.len()).as_bytes(), body, b"\nendstream"].concat(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
     ];
     let mut pdf = b"%PDF-1.4\n".to_vec();
@@ -268,6 +273,59 @@ fn a_pdf_lyric_sheet_is_read_and_a_bad_one_is_refused_with_a_sentence() {
         let e = songs::parse_text(&json!({"pdf_b64": b64(&data)})).unwrap_err();
         assert!(!e.message.is_empty(), "{label} is refused with a sentence");
     }
+}
+
+#[test]
+fn a_small_pdf_that_unpacks_to_a_huge_page_is_refused() {
+    // Run-length packing: each pair of bytes is 128 spaces.
+    let page = |bytes: usize| packed_pdf("/Filter /RunLengthDecode", &[129, b' '].repeat(bytes / 128));
+    assert!(sp::pdf_text(&page(1 << 20)).unwrap_err().message.contains("no text"), "a page of ordinary size is unpacked and read");
+    assert_eq!(sp::pdf_text(&page(33 << 20)).unwrap_err().message, "That PDF could not be read.");
+}
+
+/// A one-page PDF whose page tree is in a packed group of objects, followed by `padding` spaces.
+fn grouped_pdf(padding: usize) -> Vec<u8> {
+    let inside = [
+        "<< /Type /Catalog /Pages 2 0 R >> ",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >> ",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> ",
+    ];
+    let (mut index, mut at) = (String::new(), 0);
+    for (i, o) in inside.iter().enumerate() {
+        index += &format!("{} {at} ", i + 1);
+        at += o.len();
+    }
+    // Run-length packing: a length and that many bytes as they are, then pairs that are 128 spaces each.
+    let mut packed = Vec::new();
+    for piece in (index.clone() + &inside.concat()).as_bytes().chunks(128) {
+        packed.push(u8::try_from(piece.len() - 1).unwrap());
+        packed.extend(piece);
+    }
+    packed.extend([129, b' '].repeat(padding / 128));
+    let words = b"BT /F1 12 Tf 72 700 Td (I love You, Lord) Tj ET";
+    let mut pdf = b"%PDF-1.5\n".to_vec();
+    let drawing = pdf.len();
+    pdf.extend([format!("4 0 obj\n<< /Length {} >>\nstream\n", words.len()).as_bytes(), words, b"\nendstream\nendobj\n"].concat());
+    let group = pdf.len();
+    let head = format!("5 0 obj\n<< /Type /ObjStm /N 3 /First {} /Filter /RunLengthDecode /Length {} >>\nstream\n", index.len(), packed.len());
+    pdf.extend([head.as_bytes(), &packed, b"\nendstream\nendobj\n"].concat());
+    let table = pdf.len();
+    let mut rows = vec![0; 7];
+    for (kind, place, last) in [(2, 5, 0), (2, 5, 1), (2, 5, 2), (1, drawing, 0), (1, group, 0), (1, table, 0)] {
+        rows.push(kind);
+        rows.extend(u32::try_from(place).unwrap().to_be_bytes());
+        rows.extend([0, last]);
+    }
+    let head = format!("6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n", rows.len());
+    pdf.extend([head.as_bytes(), &rows, format!("\nendstream\nendobj\nstartxref\n{table}\n%%EOF").as_bytes()].concat());
+    pdf
+}
+
+#[test]
+fn a_small_pdf_whose_objects_unpack_to_a_huge_size_is_refused() {
+    assert_eq!(sp::pdf_text(&grouped_pdf(1 << 20)).unwrap().trim(), "I love You, Lord");
+    let e = sp::pdf_text(&grouped_pdf(33 << 20)).unwrap_err();
+    assert!(!e.message.is_empty());
 }
 
 #[test]

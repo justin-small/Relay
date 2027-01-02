@@ -1,7 +1,8 @@
 //! Who spoke when, for offline Talkback: Nemotron 3 Diarization in `parakeet.cpp`'s library, in a process of its own so a
 //! fault in it never takes Relay down. The program is Relay itself, started as `<relay> --diarize <library> <model> <threads>`: audio
 //! comes in on standard input as 16 kHz mono 16-bit little-endian, and each turn that ends goes out as a line
-//! `speaker start end`, in seconds of the audio that came in.
+//! `speaker start end`, in seconds of the audio that came in. An engine that does not start says why in one line, after
+//! [`NOT_STARTED`].
 
 mod ffi;
 pub mod stream;
@@ -15,6 +16,8 @@ use stream::Failed;
 
 /// The first argument that makes Relay the diarizer.
 pub const ARG: &str = "--diarize";
+/// Starts the line that says why the engine did not start.
+pub const NOT_STARTED: &str = "not started: ";
 /// No audio for this long is a pause: the capture holds silent frames back.
 const GAP: Duration = Duration::from_millis(600);
 /// Four threads at most: captions and the transcriber share the computer.
@@ -40,7 +43,14 @@ fn threads(asked: Option<usize>) -> usize {
 }
 
 fn run(library: &Path, model: &Path, threads: usize) -> Result<(), Failed> {
-    let engine = ffi::Engine::load(library, model, threads)?;
+    let engine = match ffi::Engine::load(library, model, threads) {
+        Ok(engine) => engine,
+        Err(why) => {
+            // This process ends either way, so a closed pipe changes nothing.
+            let _ = writeln!(std::io::stdout(), "{NOT_STARTED}{why}");
+            return Err(Failed);
+        }
+    };
     let mut stream = stream::Stream::new(engine);
     // Read on a thread of its own, so a chunk being worked on never stalls the pipe.
     let (send, audio) = mpsc::sync_channel::<Vec<u8>>(64);
