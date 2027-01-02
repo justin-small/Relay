@@ -15,7 +15,7 @@
 - `site/` — static marketing site.
 - `docs/` — architecture docs (`docs/modules.md`, `docs/rust-server.md`) and user guide (`docs/guide/STYLE.md`).
 - `tests/` — Python live/contract tests (`tests/test_*.py`), runner (`tests/run_all.py`), security scan runner
-  (`tests/run_security.py`), and browser-script Node tests (`tests/js/*.test.mjs`).
+  (`tests/run_security.py`), browser-script Node tests (`tests/js/*.test.mjs`), and browser tests (`tests/e2e/`).
 
 The server is Rust only. There is no Python server code; Python is for `tests/` and a few tools in `tools/`.
 
@@ -94,7 +94,7 @@ no literal sizes or colours, no `<style>` in module templates, no CSS written fr
 `tokens.css`. A module's styles go in its `static/*.css`, listed in `admin_styles` or `crew_styles`.
 
 `tests/test_style_contract.py` enforces this with a ratchet (`tests/style_contract_baseline.txt`),
-`tests/test_contrast.py` checks WCAG AA contrast for every preset in `tokens.css`, and `tests/test_browser.py` checks
+`tests/test_contrast.py` checks WCAG AA contrast for every preset in `tokens.css`, and `tests/e2e/styles.e2e.ts` checks
 the drawn sizes. See "Shared styles for module pages" in `docs/modules.md` and the exceptions in
 `docs/ui-audit/standardization-spec.md`.
 
@@ -171,15 +171,32 @@ while working. It does **not** run `cargo test` or the JS tests, so also run:
 - `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` from `desktop/src-tauri/` when
   touching the desktop shell;
 - `node --test tests/js/*.test.mjs` when touching frontend scripts;
-- `tests/test_browser.py` runs in CI (skipped locally without Playwright).
+- the browser tests (below) when touching a template, style or page script.
 
 After changing a template on purpose, re-record the page renders and read the diff:
 `RELAY_RECORD_PAGES=1 cargo nextest run -p relay-server --test pages` (from `native/`).
 
+## Browser tests use e2e
+
+What a person does in a browser is tested with [e2e](https://e2e.com) in `tests/e2e/*.e2e.ts` (TypeScript, Chromium), not in
+Python. It needs Node 22.22.3 or 24.8 and newer:
+
+```bash
+cd tests/e2e
+npm ci --ignore-scripts && npx e2e-web install chromium    # once
+npx e2e run                 # everything; add part of a file's name to narrow it
+npm run typecheck
+```
+
+- `relay(on('<module>'))` (`support/live.ts`) starts a real `relay-server` for the file or the `describe` it is called in.
+- Import `test` from `support/test.ts` and end with `clean(log)`, so a script error, console error or failed request fails the test.
+- No fixed sleeps: wait with `expect`, `until` or `log.quiet()`. Use no agent steps: they need a model and a key.
+- `church.e2e.ts` runs the made-up church on fixed ports: do not run it beside `tests/visual.py`.
+
 ## Look at the pages after changing the interface
 
-`tests/visual.py` opens every page of a made-up church on a real Relay and the fake gear, compares each with a kept picture, and
-does an operator's jobs (`docs/visual-testing.md`). `run_all.py` does not run it. After a change to a template, style, page script
+`tests/visual.py` opens every page of a made-up church on a real Relay and the fake gear, and compares each with a kept picture
+(`docs/visual-testing.md`). `run_all.py` does not run it. After a change to a template, style, page script
 or `relay-mock`, run it, read `test-results/visual/index.html`, and keep the pictures you meant to change:
 
 ```bash

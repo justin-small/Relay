@@ -1112,9 +1112,9 @@ server draws no such page, so the template is unchanged for it and the recorded 
 
 **Tests.** `native/relay-server/tests/hardening.rs` sends each bad request to a running listener (oversize and chunked bodies, a slow
 header, a slow body, oversize headers, too many connections, a wrong Host, a cross-site write and websocket, bursts past each limit) and
-waits on the log's own change signal, never a sleep. `tests/test_rust_hardening.py` does the same to the real server in front of the app
-and then loads the panel, the crew pages, the viewer pages and the overlay in a browser, requiring no CSP violation and that an
-injected script does not run.
+waits on the log's own change signal, never a sleep. `tests/test_rust_hardening.py` does the same to the real server in front of the app.
+`tests/e2e/csp.e2e.ts` loads the panel, the crew pages, the viewer pages and the overlay in a browser, requiring no CSP violation and
+that an injected script does not run.
 
 ### Alert events out (#682)
 
@@ -1419,7 +1419,7 @@ so a relabel is not read again.
 
 Tests: `native/modules/talkback/tests/talkback.rs` reads the feed over a real socket (text, then the label, then a relabel after a rename; a merge; `Last-Event-ID` replay with speakers, and a reset for another epoch; one lane's
 lines only; no text without the PIN, readers dropped when it changes, both rate limits; members' and guests' lanes, removal, the old PIN's move and the rename across lanes), `tests/access.rs` holds the membership, PIN, token, cookie and limit rules (with quickcheck properties), `tests/properties.rs` holds the matching, the
-bounds and the rename/merge property, and `tests/test_browser.py` checks the page at phone, tablet and booth sizes.
+bounds and the rename/merge property, and `tests/e2e/talkback.e2e.ts` checks the page at phone, tablet and booth sizes.
 
 What it needed from core, all new with this port:
 

@@ -142,8 +142,8 @@ jobs:
         shell: bash
         run: python tests/run_all.py --no-clippy
 
-  # The operator and viewer pages in headless Chromium (tests/test_browser.py; skipped in the jobs above, which do
-  # not install Playwright). Its own job so a browser download problem never hides the suite's result.
+  # The operator and viewer pages in headless Chromium, and an operator's jobs done on the fake gear (tests/e2e, run by e2e).
+  # Its own job so a browser download problem never hides the suite's result.
   browser:
     name: Tests (browser)
     runs-on: ubuntu-latest
@@ -160,7 +160,15 @@ jobs:
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
         timeout-minutes: 3
-      - run: pip install -r requirements.txt playwright==1.65.2
+      # Python runs the made-up church that church.e2e.ts works on.
+      - run: pip install -r requirements.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+        working-directory: tests/e2e
+      - run: npm run typecheck
+        working-directory: tests/e2e
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
@@ -172,22 +180,30 @@ jobs:
       - name: libwebrtc build tools
         run: bash tools/ci_webrtc_linux.sh
         timeout-minutes: 5
-      - run: python -m playwright install --with-deps chromium-headless-shell
+      - run: npx --no-install e2e-web install chromium --with-deps
+        working-directory: tests/e2e
+      # Two commands: built together, cargo builds the server with other features and the tests would build it again.
+      - name: Build the mock
+        run: cargo build --locked -p relay-server --example relay-mock
+        working-directory: native
       - name: Build the server
         run: cargo build --locked -p relay-server
         working-directory: native
-      # Here a browser that will not start is a failure, not a skip.
       - name: The pages in a browser
         env:
-          RELAY_REQUIRE_TOOLS: chromium
-        run: python tests/test_browser.py
-      - name: The content security policy in a browser
-        if: ${{ !cancelled() }}
-        env:
-          RELAY_REQUIRE_TOOLS: chromium
-        run: python tests/test_rust_hardening.py
+          E2E_TELEMETRY_DISABLED: '1'
+          PYTHON: python
+        run: npx --no-install e2e run
+        working-directory: tests/e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: browser-report
+          path: tests/e2e/.e2e/results
+          include-hidden-files: true      # the folder's own name starts with a dot
+          if-no-files-found: warn
 
-  # Every page of a made-up church looked at in a browser, and an operator's jobs done on the fake gear (docs/visual-testing.md).
+  # Every page of a made-up church looked at in a browser (docs/visual-testing.md).
   visual:
     name: Tests (visual)
     runs-on: ubuntu-latest
@@ -351,6 +367,10 @@ jobs:
           node-version: '22'
       - name: npm audit
         working-directory: desktop
+        run: npm audit --audit-level=moderate
+      - name: npm audit (browser tests)
+        if: ${{ !cancelled() }}
+        working-directory: tests/e2e
         run: npm audit --audit-level=moderate
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:

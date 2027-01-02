@@ -10,8 +10,7 @@ Starts `relay-server` with low limits in config.json's `security`, then does to 
 * the same security headers on the viewer port, the panel and a module's own port;
 * a lock-out that survives a restart of the server.
 
-Then it opens the panel, the crew pages, the viewer pages and the overlay in a real browser (Playwright, when it is
-installed) and requires that no page breaks the Content-Security-Policy it is sent.
+tests/e2e/csp.e2e.ts opens the pages in a real browser and requires that none breaks the Content-Security-Policy it is sent.
 
 The same rules are tested port by port in native/relay-server/tests/hardening.rs. Needs cargo (the server is built here if
 it is not already); skipped without it.
@@ -32,7 +31,7 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _harness import check, done, eq, no_display, section, skip, tmpdir, wait_for  # noqa: E402
+from _harness import check, done, eq, section, skip, tmpdir, wait_for  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "native"
@@ -153,69 +152,6 @@ try:
         eq("the limits in config.json are the ones in force", (data or {}).get("limits", {}).get("body_bytes"), BODY_CAP)
         eq("and a limit not set is the default", (data or {}).get("limits", {}).get("rate", {}).get("default"), {"count": 1200, "seconds": 60})
         eq("nothing is refused yet", (data or {}).get("rejections", {}).get("total"), 0)
-
-    with section("no page breaks the policy it is sent (panel, crew, viewer, overlay in a real browser)"):
-        try:
-            from playwright.sync_api import Error as PlaywrightError, sync_playwright
-        except ImportError:
-            print("  skip Playwright is not installed (pip install playwright, then python -m playwright install chromium-headless-shell)")
-            sync_playwright = None
-            if "chromium" in os.environ.get("RELAY_REQUIRE_TOOLS", "").split(","):
-                check("Playwright is required here", False)
-        PANEL_PAGES = ["health", "audio", "audiobus", "targets", "panels", "alerts", "urls", "overlay", "recordings", "schedules",
-                       "blocklist", "credentials", "appearance", "aimodels", "users", "audit", "modules", "network", "connections",
-                       "helpers", "spare", "security"]
-        WATCH = ("document.addEventListener('securitypolicyviolation', e => { (window.__csp = window.__csp || [])"
-                 ".push(e.violatedDirective + ' blocked ' + (e.blockedURI || 'inline') + ' at ' + e.sourceFile + ':' + e.lineNumber); });")
-        if sync_playwright is not None:
-            try:
-                with sync_playwright() as pw:
-                    browser = pw.chromium.launch(env=no_display())
-                    # The panel's certificate is its own, minted for this folder; this test talks to a server it started itself.
-                    context = browser.new_context(ignore_https_errors=True)
-                    context.add_cookies([{"name": "relay_admin", "value": cookie, "url": f"https://127.0.0.1:{ADMIN}"}])
-                    context.add_init_script(WATCH)
-                    problems: list[str] = []
-
-                    def visit(url: str, hashes: tuple[str, ...] = ()) -> int | None:
-                        page = context.new_page()
-                        page.on("console", lambda m: problems.append(f"{url}: {m.text}") if "Content Security Policy" in m.text else None)
-                        reply = page.goto(url, wait_until="load")
-                        page.wait_for_load_state("networkidle")
-                        for h in hashes:
-                            page.evaluate("h => { location.hash = h; }", h)
-                            page.wait_for_load_state("networkidle")
-                        problems.extend(f"{url}: {v}" for v in (page.evaluate("window.__csp || []") or []))
-                        page.close()
-                        return reply.status if reply else None
-
-                    admin = f"https://127.0.0.1:{ADMIN}"
-                    viewer = f"http://127.0.0.1:{VIEWER}"
-                    eq("the panel loads", visit(f"{admin}/admin", tuple(PANEL_PAGES)), 200)
-                    eq("/crew loads", visit(admin + "/crew"), 200)
-                    # The join page is on the crew module's own port, where phones are sent.
-                    eq("/crew-join loads", visit(f"http://127.0.0.1:{JOIN}/crew-join"), 200)
-                    for path in ("/", "/transcription", "/translation", "/both", "/present", "/status", "/tally", "/overlay"):
-                        eq(f"{path} loads", visit(viewer + path), 200)
-                    eq("no page broke its Content-Security-Policy", problems, [])
-                    # The watch itself works, and an injected script does not run: the policy is doing its job.
-                    sec = context.new_page()
-                    sec.goto(f"{admin}/admin#security", wait_until="load")
-                    sec.wait_for_selector("#secProtections tr td:nth-child(2)")
-                    eq("the Security page lists every protection, all on", sec.evaluate(
-                        "[...document.querySelectorAll('#secProtections tr td:nth-child(2)')].map(td => td.textContent)"), ["On"] * 8)
-                    check("and says nothing has been refused yet", "Nothing has been refused" in sec.inner_text("#secCounts"), sec.inner_text("#secCounts"))
-                    sec.close()
-                    probe = context.new_page()
-                    probe.goto(f"{viewer}/status", wait_until="load")
-                    ran = probe.evaluate("() => { const s = document.createElement('script'); s.textContent = 'window.__injected = 1'; "
-                                         "document.body.appendChild(s); return window.__injected === 1; }")
-                    eq("a script injected into a page does not run", ran, False)
-                    check("and the browser reports the refusal", bool(probe.evaluate("window.__csp || []")))
-                    probe.close()
-                    browser.close()
-            except PlaywrightError as exc:
-                check("the browser runs", False, str(exc)[:300])
 
     with section("an oversize body is refused, with a length and without one"):
         big = b"x" * (BODY_CAP + 1)

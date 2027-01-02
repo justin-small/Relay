@@ -3,7 +3,7 @@
 The contract for how Relay's pages draw controls and text. Implemented by #463: `app/static/tokens.css` holds the
 values, `app/static/components.css` holds the one definition of each control, `window.relayUI` builds them from
 scripts, and two tests keep pages from drifting (`tests/test_style_contract.py`, a ratchet on literal sizes and colours;
-`tests/test_browser.py`, the drawn sizes on every operator page in every preset). The rest of `docs/ui-audit/` is a
+`tests/e2e/styles.e2e.ts`, the drawn sizes on every operator page in every preset). The rest of `docs/ui-audit/` is a
 local audit and is not committed.
 
 ## Canonical foundations
@@ -66,7 +66,7 @@ status tokens where they load `tokens.css`, and the ratchet stops them gaining l
 | The viewer pages' font stack | `viewer.css`, `viewer.html` | `viewer.html` must not load `tokens.css`: its `color-scheme` paints the overlay's transparent page dark in a browser source |
 | Shell controls with a fixed size | `.user` (48px account row), `.nav` rows, `.search`, `.ib`, `.qc`, `.tg`, `.sel`, `.mi` | Part of the shell's own layout |
 
-`tests/_style_probe.py` lists the selectors the browser check leaves out, and `tests/test_style_contract.py` the files
+`tests/e2e/support/style-probe.ts` lists the selectors the browser check leaves out, and `tests/test_style_contract.py` the files
 allowed a font stack or script-set styles.
 
 ## Canonical implementation selection

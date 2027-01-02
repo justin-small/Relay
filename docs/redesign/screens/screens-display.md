@@ -125,7 +125,7 @@ a default text size of 28 (a phone that has pressed A- twice; the config default
   hide the page links under 520px and rely on the picker. Whatever is chosen, A- and A+ must stay reachable, because
   they are the accessibility control.
 - Keep-awake (`#wakeToggle`) is `hidden` until `navigator.wakeLock` exists; the mockup shows it on.
-- Tests: `tests/test_browser.py` should add a 375px viewport assertion that `[data-font=up]` is inside the viewport.
+- Tests: `tests/e2e/viewer.e2e.ts` asserts at 375px that `[data-font=up]` is inside the viewport.
 
 ## 5. `s-present`: /present
 

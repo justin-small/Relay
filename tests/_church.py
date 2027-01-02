@@ -73,7 +73,7 @@ def settings(mock: Mock) -> dict:
     c["lighting"]["pages"][0]["name"] = "Lobby and youth"
     for cue in c["lighting"]["pages"][0]["cues"]:
         cue["name"] = cue["name"].split(":")[-1].replace("EX.1.0.1.0.", "Youth ")
-    # The driver loads a page far faster than a person: tests/test_browser.py says why the limits are roomy.
+    # The driver loads a page far faster than a person: tests/e2e/support/live.ts says why the limits are roomy.
     c["security"] = {"rate": {"default": [60000, 60], "operator": [24000, 60], "static": [60000, 60], "login": [1000, 60]}}
     return c
 

@@ -1,8 +1,8 @@
 """The whole interface, looked at: a made-up church on a real Relay and the fake gear (tests/_church.py), every page of it
 opened in a browser, checked for errors, and compared with a picture kept from when it was right. docs/visual-testing.md.
 
-    python tests/visual.py                    # everything: the pages, then the tasks that reach the fake gear
-    python tests/visual.py -k blackmagic      # only pictures and tasks whose name contains this
+    python tests/visual.py                    # every page
+    python tests/visual.py -k blackmagic      # only pictures whose name contains this
     python tests/visual.py --update           # keep what the pages look like now as right (read the report first)
     python tests/visual.py serve              # just run the church, to look round it by hand
 
@@ -78,15 +78,14 @@ class Studio:
     def wanted(self, name: str) -> bool:
         return not self.only or any(k in name for k in self.only)
 
-    async def context(self, size: tuple[int, int], signed_in: bool, still: bool = True):
+    async def context(self, size: tuple[int, int], signed_in: bool):
         width, height = size
         context = await self.browser.new_context(viewport={"width": width, "height": height}, ignore_https_errors=True, locale="en-US",
                                                  timezone_id="UTC", reduced_motion="reduce", has_touch=width < 800, is_mobile=width < 800,
                                                  service_workers="block")
-        if still:
-            await context.add_init_script(self.script)
-            for path, body in self.church.logs.items():
-                await context.route(re.compile(re.escape(path) + r"(\?|$)"), partial(self._answer, body))
+        await context.add_init_script(self.script)
+        for path, body in self.church.logs.items():
+            await context.route(re.compile(re.escape(path) + r"(\?|$)"), partial(self._answer, body))
         if signed_in:
             await context.add_cookies(self.cookies)
         return context
@@ -270,14 +269,10 @@ div{{display:flex;gap:1rem}}figure{{flex:1;min-width:0;margin:0}}img{{width:100%
 
 async def run(args, church: Church) -> list[dict]:
     from playwright.async_api import async_playwright
-
-    from _visual_tasks import do_tasks
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(env=no_display())
         studio = Studio(browser, church, args.k, args.update)
-        if not args.k or not all(k.startswith("task") for k in args.k):
-            await look_at_everything(studio)
-        await do_tasks(studio, DESKTOP, REPORT)     # last: these change what the pages show
+        await look_at_everything(studio)
         await browser.close()
     return studio.rows
 
@@ -285,7 +280,7 @@ async def run(args, church: Church) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", nargs="?", choices=("test", "serve"), default="test")
-    parser.add_argument("-k", nargs="*", default=[], help="only pictures and tasks whose name contains one of these")
+    parser.add_argument("-k", nargs="*", default=[], help="only pictures whose name contains one of these")
     parser.add_argument("--update", action="store_true", help="keep the pictures as they are now")
     args = parser.parse_args()
     if args.action == "serve":
@@ -298,9 +293,7 @@ def main() -> None:
     with section("pictures"):
         for r in sorted(rows, key=lambda r: r["name"]):
             eq(f"{r['name']}: opens with nothing wrong", r["problems"], [])
-            if r["name"].startswith("task/"):
-                check(f"{r['name']}: works", r["state"] == "ok", r["result"])
-            elif r["state"] == "new" and not recorded:
+            if r["state"] == "new" and not recorded:
                 continue
             else:
                 check(f"{r['name']}: looks as it should", r["state"] in ("ok", "kept"), r["result"])
@@ -310,7 +303,7 @@ def main() -> None:
                 print(f"  removed {old.name}: there is no such page now")
                 old.unlink()
     if rows and not recorded and not args.update:
-        print(f"\nNo pictures are kept for {SYSTEM}, so none were compared: the pages and tasks were only checked for errors. "
+        print(f"\nNo pictures are kept for {SYSTEM}, so none were compared: the pages were only checked for errors. "
               "Look at test-results/visual, then run with --update to keep them.")
     print(f"\nReport: {report(rows)}")
     done()

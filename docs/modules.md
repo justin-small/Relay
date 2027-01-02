@@ -1148,7 +1148,7 @@ unsaved edits. For polling that only needs to run while visible, check the contr
   element, `cssText`), and no font stack outside `tokens.css`.
 
 `tests/test_style_contract.py` enforces this with a ratchet: the literal px font sizes, hex/rgb colours and px radii
-in each file may only go down from `tests/style_contract_baseline.txt`. `tests/test_browser.py` checks the drawn
+in each file may only go down from `tests/style_contract_baseline.txt`. `tests/e2e/styles.e2e.ts` checks the drawn
 result: on every operator page, in every preset, buttons are 34, 28 or 32px tall and text sits on the type scale.
 The pages that keep their own sizes (the viewer pages, overlay, rundown, signage, boards and cue canvases, tally,
 stage, the crew phone pages) are listed in `docs/ui-audit/standardization-spec.md`.

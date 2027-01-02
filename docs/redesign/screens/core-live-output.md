@@ -7,7 +7,7 @@ fill them (`app/static/admin.js`, `overlay-builder.js`, `alert-icons.js`, `qrcod
 
 Rules that hold for every page below:
 
-- Every page keeps its `.page[data-page]` wrapper with the same `id="page-<name>"`. `tests/test_browser.py`
+- Every page keeps its `.page[data-page]` wrapper with the same `id="page-<name>"`. `tests/e2e/roles.e2e.ts`
   clicks `nav a[data-page='<name>']` for each role and checks which links exist (`NAV` there maps page to
   permission), and checks `#startBtn` exists only with `session.control`. The new sidebar must keep
   `a[data-page]` and `aria-current="page"`. A new page or route must also be listed in `tests/test_auth.py`.
