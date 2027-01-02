@@ -1513,7 +1513,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -3962,9 +3962,9 @@ dependencies = [
 
 [[package]]
 name = "libwebrtc"
-version = "0.4.2"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b6e26fa08edbea52912e9cdf49703a0f6a1ca220bd2e355212d8d76103fe2c8"
+checksum = "d5b5ed20500bf16a6b0574153de34bc487f5c50a54a0d8ac84d44c7e8a8f4cea"
 dependencies = [
  "cxx",
  "jni 0.21.1",
@@ -4019,9 +4019,9 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "livekit"
-version = "0.12.2"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39b78b010256d6d19ca4645ee71ba694086c92d667d3a3f1776b7e0defd918b9"
+checksum = "fbf8598a862e3e47b872dc1352c0f532feac5e9904a11476d02d546f47d00b6f"
 dependencies = [
  "bmrng",
  "bytes",
@@ -4048,18 +4048,18 @@ dependencies = [
 
 [[package]]
 name = "livekit-common"
-version = "0.2.1"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78ddef6aeab123c464261ecf1f17187bec1dba58ae5edbdfd7a07396ee62be57"
+checksum = "6b237a7adaceb23f900b98e10889dca033996e074d1e07ffc544c919f9fa36f5"
 dependencies = [
  "livekit-protocol",
 ]
 
 [[package]]
 name = "livekit-data-stream"
-version = "0.3.1"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e0bedb621484548eae2aac98b5d78d1f277bf208bfc25fff8b2dd5548cd5eb6"
+checksum = "3a556821134d2cd1aacd58513f4519adf0f3e57746cc1ef94680201f434a5e90"
 dependencies = [
  "async-compression",
  "bmrng",
@@ -4081,9 +4081,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-datatrack"
-version = "0.3.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8ffe052b5d19bd4fafae2d1865249356d80f15520a60542b43a6c759cde2cb2"
+checksum = "879a77f3f575458b246cd65bcf264915d71241f05314a9e14cd21e6600281769"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4100,9 +4100,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-net"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0fb7676f2ea3384495fa6d1c56b77305874da9aaacca27e46be78c9410ac35a"
+checksum = "16461b830365be24cbaea17434ca8540e293f54504cc321ab0e04b7aa3f80288"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
@@ -4119,9 +4119,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-protocol"
-version = "0.10.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ddcae133e0a7aa5b5ada8a08ad6be1964f343148513e132c0628fea63eebe2d"
+checksum = "2ed973389537c0e7008b7f5d19ce21cf5e40a96ce110d6fc2e68444e20835df7"
 dependencies = [
  "pbjson",
  "pbjson-types",
@@ -4140,9 +4140,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-rpc"
-version = "0.4.1"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "476f081ca21b27221d704a3fe28ba3d9c4e7efd5e02728313ca61e713081a96a"
+checksum = "74f68347062a4f96cc7c46f85c6a99d07141e4b99895cdfcf7a2ad7ae3a50882"
 dependencies = [
  "livekit-common",
  "livekit-data-stream",
@@ -4157,9 +4157,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-signaling"
-version = "0.4.0"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b3823333fad76ef025d28da036056b17115757e5408f7cf77fe8441545707b5"
+checksum = "3826622763d4f8d7842a75649a0bf2bccb6cef3a125da0b12368992c524922af"
 dependencies = [
  "base64 0.21.7",
  "device-info",
@@ -4894,7 +4894,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -6229,8 +6229,8 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
 dependencies = [
+ "aws-lc-rs",
  "pem",
- "ring",
  "rustls-pki-types",
  "time",
  "yasna 0.5.2",
@@ -6243,7 +6243,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
  "aws-lc-rs",
- "ring",
  "rustls-pki-types",
  "time",
  "x509-parser 0.18.1",
@@ -7514,6 +7513,7 @@ version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -7577,6 +7577,7 @@ version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted 0.9.0",
@@ -9179,7 +9180,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",
@@ -10394,9 +10395,9 @@ dependencies = [
 
 [[package]]
 name = "webrtc-sys"
-version = "0.3.55"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d849555a78b6cd7035ae7adb78fa2e427796cd4d84161cb1240a7d1f1ffc2f2c"
+checksum = "1b84005da1a0089470a5f3ff18b99ac1166f8feee5bd5d6e802059697befba09"
 dependencies = [
  "cc",
  "cxx",
@@ -10409,9 +10410,9 @@ dependencies = [
 
 [[package]]
 name = "webrtc-sys-build"
-version = "0.3.21"
+version = "0.3.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d67326bcdd69af2a902c37d2f19101eaf4298fc81b699b89a2017a9a0c46267"
+checksum = "9f7b1ca1aca42ba883ca4f6afadf6ce77f9692b25ac72510e5ead654ef2a0ebb"
 dependencies = [
  "anyhow",
  "fs2",
@@ -11124,7 +11125,6 @@ dependencies = [
  "lazy_static",
  "nom 7.1.3",
  "oid-registry 0.8.1",
- "ring",
  "rusticata-macros",
  "thiserror 2.0.32",
  "time",

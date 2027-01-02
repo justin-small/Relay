@@ -27,7 +27,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerifier},
-    crypto::{ring, verify_tls12_signature, verify_tls13_signature, CryptoProvider},
+    crypto::{aws_lc_rs,verify_tls12_signature, verify_tls13_signature, CryptoProvider},
     pki_types::{CertificateDer, ServerName, UnixTime},
     DigitallySignedStruct, SignatureScheme,
 };
@@ -42,13 +42,6 @@ type Body = BoxBody<Bytes, std::io::Error>;
 pub type ShellRoutes = Arc<dyn Fn(&str, &str, Option<&str>) -> (u16, &'static str) + Send + Sync>;
 
 /// Upper-case hex with no separators, so `AB:CD`, `abcd` and `AB CD` compare equal.
-/// The *ring* crypto provider. rustls 0.23.48 deprecates it for lacking post-quantum key exchange, and its replacement
-/// (aws-lc-rs) needs a C toolchain on every desktop build, so the shell stays on *ring* and says so in one place.
-#[allow(deprecated, reason = "ring has no post-quantum support; aws-lc-rs is not worth a C build for the desktop shell")]
-pub fn ring_provider() -> CryptoProvider {
-    ring::default_provider()
-}
-
 pub fn normalise(fingerprint: &str) -> String {
     fingerprint.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_uppercase()
 }
@@ -67,7 +60,7 @@ pub struct PinVerifier {
 
 impl PinVerifier {
     pub fn new(pins: Arc<Pins>) -> Self {
-        PinVerifier { pins, provider: Arc::new(ring_provider()) }
+        PinVerifier { pins, provider: Arc::new(aws_lc_rs::default_provider()) }
     }
 }
 
@@ -102,7 +95,7 @@ impl ServerCertVerifier for PinVerifier {
 }
 
 pub fn client(pins: Arc<Pins>) -> std::io::Result<reqwest::Client> {
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(std::io::Error::other)?
         .dangerous() // only to install PinVerifier, which accepts one fingerprint and nothing else
@@ -286,7 +279,7 @@ mod tests {
         let cert = made.cert.der().clone();
         let key = rustls::pki_types::PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
         let fingerprint = fingerprint_of(cert.as_ref());
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()

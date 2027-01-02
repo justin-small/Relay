@@ -71,7 +71,7 @@ pub fn fingerprint_of(der: &[u8]) -> String {
 }
 
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Accepts any certificate, still checking that the handshake's signatures are made by the certificate shown. Used only for a pinned controller (the pin is
@@ -106,7 +106,7 @@ fn tls_config(unverified: bool) -> Arc<ClientConfig> {
     Arc::clone(ANY.get_or_init(|| {
         let builder = ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions();
         let config = builder.map(|b| b.dangerous().with_custom_certificate_verifier(Arc::new(AcceptAny(provider()))).with_no_client_auth());
-        // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
+        // The aws-lc-rs provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
         Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions")))
     }))
 }

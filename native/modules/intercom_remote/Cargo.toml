@@ -21,7 +21,7 @@ tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
 tracing = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # One library for both sides: the rooms on the local media server, and the connection to Cloudflare (prebuilt libwebrtc, downloaded at build).
-livekit = { version = "0.12", default-features = false, features = ["native"] }
+livekit = { version = "0.15", default-features = false, features = ["native"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

@@ -111,7 +111,7 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    if rustls::crypto::ring::default_provider().install_default().is_err() {
+    if rustls::crypto::aws_lc_rs::default_provider().install_default().is_err() {
         eprintln!("a crypto provider was already installed");
     }
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", o.base)).await {
