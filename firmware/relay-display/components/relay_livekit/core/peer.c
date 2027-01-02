@@ -77,7 +77,7 @@ static void peer_task(void *ctx)
         lk_sleep(10);
     }
     xEventGroupSetBits(peer->wait_event, PC_EXIT_BIT);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 static void create_data_channels(peer_t *peer)
@@ -363,7 +363,8 @@ peer_err_t peer_connect(peer_handle_t handle)
     peer->running = true;
     const char* thread_name = peer->options.role == PEER_ROLE_SUBSCRIBER ?
         "lk_peer_sub" : "lk_peer_pub";
-    if (!lk_thread(thread_name, peer_task, peer)) {
+    // Both peer loops run at once. Their two 25 KiB stacks exhaust internal RAM with paging active (#1269).
+    if (xTaskCreatePinnedToCoreWithCaps(peer_task, thread_name, 25 * 1024, peer, 18, NULL, 1, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG(peer), "Failed to create thread");
         peer->running = false;
         return PEER_ERR_RTC;

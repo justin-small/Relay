@@ -384,8 +384,8 @@ nothing appears word by word (the client asks for `finals=1`).
 
 **Bluetooth headset (10.1" panel).** Settings has **Bluetooth** and **Audio** sections. Bluetooth pairs a headset
 (tested with AirPods); push to talk then uses its microphone. The ESP32-C6 needs Relay's radio firmware first
-(`firmware/relay-radio`), sent from that page. Audio sets the headset's volume and both microphones' gain. Relay sends
-panels no audio yet, so only the test sound plays in the headset. The host stack is `components/relay_headset`; its
+(`firmware/relay-radio`), sent from that page. Audio sets the panel speaker and headset volumes separately, along
+with both microphones' gain. The host stack is `components/relay_headset`. Its
 AAC-ELD decoder, FDK AAC, is fetched at build time, and anyone given a built image is owed its NOTICE and source.
 
 The menu button at the top right of the caption screen opens the settings. On the 10.1" panel it is a full page:
@@ -569,6 +569,24 @@ is ours, in `main/paging_client.cpp`, before the first byte is written. Rules in
 `tests/test_room_views.py` runs this, the pages and the tally in the emulator.
 
 **Bench items:** the TLS handshake time and free memory on the P4, scrolling a long list, and the two taps to page.
+
+## Four-pane intercom check (#1269)
+
+On the JC8012P4A1C, put Status, a desk wall, Parent paging and Talk (intercom) in a 2×2 layout.
+Pair the panel to a private party channel with talk and listen enabled. Use a second station on that channel.
+
+1. Watch the serial log for `certificate probe`, `WSS start` and `WSS connected`. Each reports free bytes
+   and the largest contiguous block for internal RAM and PSRAM. The Guition build allocates mbedTLS buffers
+   in PSRAM. A single receive buffer needs 16,717 contiguous bytes with ESP-IDF 6.1.1.
+2. Interrupt the panel's network connection and restore it. Check that Relay lists the panel once after
+   reconnecting. Switch between paging alone and the four panes several times. Compare memory at the same
+   connection stage and check for allocation failures or a reset.
+3. Look for `room: Connected` and check speech in both directions. The listener count only confirms the
+   control connection. The audio room also needs Relay to forward the panel's validated bearer token to LiveKit.
+4. Disconnect any headset. Set **Audio → Panel speaker** to 70% and have the other station play a test tone.
+   Hold Talk, speak, release it and repeat the same tone. Both should sound equally loud. On a dev build,
+   the serial log should report ES8311 DAC register `0xbf` (0 dB) at 70%. Check that 0% mutes the speaker
+   and restoring the level brings playback back.
 
 ## Signage view (#211)
 

@@ -11,6 +11,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message as Up;
 use tokio_tungstenite::WebSocketStream;
@@ -49,12 +50,20 @@ pub fn token_from(query: &str, authorization: &str) -> String {
 }
 
 /// Open LiveKit's own signalling socket on this computer, the phone's query string passed through unchanged.
-pub async fn connect(net: &relay_core::Net, port: u16, query: &str) -> Option<WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>> {
+pub async fn connect(net: &relay_core::Net, port: u16, query: &str, bearer: Option<&str>) -> Option<WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>> {
     let url = format!("ws://127.0.0.1:{port}/rtc{}{query}", if query.is_empty() { "" } else { "?" });
+    let mut request = url.into_client_request().ok()?;
+    // The panel supplies its join token in a header. Keep it out of the URL and forward only the
+    // credential Relay validated, never arbitrary client headers.
+    if let Some(token) = bearer {
+        let mut value = axum::http::HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+        value.set_sensitive(true);
+        request.headers_mut().insert(axum::http::header::AUTHORIZATION, value);
+    }
     let work = Box::pin(async {
         let stream = net.connect_tcp(livekit::TRAFFIC, "127.0.0.1", port, UPSTREAM_WAIT).await.ok()?;
         let config = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
-        tokio_tungstenite::client_async_with_config(url, stream, Some(config)).await.ok().map(|(ws, _)| ws)
+        tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await.ok().map(|(ws, _)| ws)
     });
     timeout(UPSTREAM_WAIT, work).await.ok().flatten()
 }

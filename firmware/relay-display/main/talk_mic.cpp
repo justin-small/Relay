@@ -41,9 +41,10 @@ SemaphoreHandle_t play_lock()
 void make()
 {
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    // 400 ms of DMA buffers, so a busy processor does not lose speech (the default is 60 ms).
-    channel.dma_desc_num = 20;
-    channel.dma_frame_num = kTalkRate / 50;
+    // Six 10 ms buffers per direction at 24 kHz stereo take 11,520 DMA bytes. The old 400 ms
+    // rings needed 76,800 bytes before descriptors, more than the free DMA heap in intercom (#1269).
+    channel.dma_desc_num = 6;
+    channel.dma_frame_num = kTalkRate / 100;
     channel.auto_clear_after_cb = true;   // silence, not the last block again, when nothing is played
     i2s_chan_handle_t tx = nullptr;
     i2s_chan_handle_t rx = nullptr;
@@ -74,7 +75,7 @@ void make()
     es.ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
     es.gpio_if = audio_codec_new_gpio();
     es.codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH;
-    es.pa_pin = kPinSpeakerAmp;   // on only while the speaker is open
+    es.pa_pin = kPinSpeakerAmp;
     es.use_mclk = true;
     esp_codec_dev_cfg_t dev = {};
     dev.codec_if = es8311_codec_new(&es);
@@ -122,17 +123,48 @@ void talk_speaker_write(const int16_t *pcm, size_t samples)
     }
     if (!open) {
         esp_codec_dev_sample_info_t fs = format();
-        open = esp_codec_dev_open(s_speaker, &fs) == ESP_CODEC_DEV_OK;
-        volume = -1;
+        if (esp_codec_dev_open(s_speaker, &fs) != ESP_CODEC_DEV_OK) {
+            return;
+        }
+        // Both handles share one ES8311. Once playback is open, closing the input should
+        // stop RX without suspending the DAC and switching off the speaker amplifier.
+        if (s_mic != nullptr) {
+            esp_codec_set_disable_when_closed(s_mic, false);
+        }
+        // The stock curve gives -15 dB at 70%. With the driver's 3.6 dB compensation for
+        // the 3.3 V DAC and 5 V amplifier, -3.5 dB puts the DAC at unity at that setting.
+        // Keep the quiet end and the existing maximum. The driver copies these points.
+        esp_codec_dev_vol_map_t points[] = {{0, -50.0f}, {20, -35.0f}, {50, -12.0f}, {70, -3.5f}, {100, 0.0f}};
+        esp_codec_dev_vol_curve_t curve = {points, 5};
+        if (esp_codec_dev_set_vol_curve(s_speaker, &curve) != ESP_CODEC_DEV_OK) {
+            ESP_LOGW(TAG, "using default speaker volume curve");
+        }
+        open = true;
     }
-    if (!open) {
-        return;
+    const int requested = audio_level_get(audio_level::panel_speaker);
+    if (volume != requested) {
+        if (esp_codec_dev_set_out_vol(s_speaker, requested) != ESP_CODEC_DEV_OK ||
+            esp_codec_dev_set_out_mute(s_speaker, requested == 0) != ESP_CODEC_DEV_OK) {
+            return;
+        }
+        volume = requested;
+#if CONFIG_RELAY_DEV_DIAG
+        int dac = 0;
+        if (esp_codec_dev_read_reg(s_speaker, 0x32, &dac) == ESP_CODEC_DEV_OK) {
+            ESP_LOGI(TAG, "panel speaker %d%%, ES8311 DAC register 0x%02x", volume, dac);
+        }
+#endif
     }
-    if (volume != audio_level_get(audio_level::panel_speaker)) {
-        volume = audio_level_get(audio_level::panel_speaker);
-        esp_codec_dev_set_out_vol(s_speaker, volume);
+    const int result = esp_codec_dev_write(s_speaker, const_cast<int16_t *>(pcm), static_cast<int>(samples * sizeof pcm[0]));
+#if CONFIG_RELAY_DEV_DIAG
+    static bool played = false;
+    if (!played && result == ESP_CODEC_DEV_OK) {
+        ESP_LOGI(TAG, "first audio block written to panel speaker");
+        played = true;
     }
-    esp_codec_dev_write(s_speaker, const_cast<int16_t *>(pcm), static_cast<int>(samples * sizeof pcm[0]));
+#else
+    static_cast<void>(result);
+#endif
 }
 
 void talk_play_hold()
@@ -180,7 +212,10 @@ bool talk_mic_open()
         return false;
     }
     esp_codec_dev_sample_info_t fs = format();
-    if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK) {
+    talk_play_hold();
+    const int result = esp_codec_dev_open(s_mic, &fs);
+    talk_play_release();
+    if (result != ESP_CODEC_DEV_OK) {
         s_busy = false;
         return false;
     }
@@ -204,7 +239,9 @@ void talk_mic_close()
     if (s_on_headset) {
         headset_mic_close();
     } else {
+        talk_play_hold();
         esp_codec_dev_close(s_mic);
+        talk_play_release();
     }
     s_busy = false;
 }

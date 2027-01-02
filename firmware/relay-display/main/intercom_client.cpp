@@ -180,6 +180,17 @@ bool fetch_certificate(const char *host, uint16_t port, char *pem, size_t cap, r
 
 // --- Relay's socket ------------------------------------------------------------------------------------------
 
+void log_tls_heap(const char *stage)
+{
+    constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    constexpr uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    ESP_LOGI(TAG, "%s free/largest bytes: internal %u/%u, PSRAM %u/%u", stage,
+             static_cast<unsigned>(heap_caps_get_free_size(internal)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(internal)),
+             static_cast<unsigned>(heap_caps_get_free_size(external)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(external)));
+}
+
 void on_socket(void *, esp_event_base_t, int32_t event, void *data)
 {
     static char *whole = nullptr;
@@ -188,8 +199,10 @@ void on_socket(void *, esp_event_base_t, int32_t event, void *data)
     }
     const auto *d = static_cast<esp_websocket_event_data_t *>(data);
     if (event == WEBSOCKET_EVENT_CONNECTED) {
+        log_tls_heap("WSS connected");
         s_socket = 2;
     } else if (event == WEBSOCKET_EVENT_DISCONNECTED || event == WEBSOCKET_EVENT_CLOSED) {
+        log_tls_heap("WSS closed");
         s_socket = 3;
     } else if (event == WEBSOCKET_EVENT_DATA && whole != nullptr && d->op_code <= 1 && d->data_len > 0) {
         const size_t at = static_cast<size_t>(d->payload_offset);
@@ -400,6 +413,7 @@ bool dial(session &s)
     cfg.network_timeout_ms = 5000;
     cfg.task_stack = 6144;
     cfg.buffer_size = 2048;
+    log_tls_heap("WSS start");
     s.ws = esp_websocket_client_init(&cfg);
     if (s.ws == nullptr) {
         return false;
@@ -575,6 +589,7 @@ void task(void *)
         }
         if (s.ws == nullptr) {
             s.port = port;
+            log_tls_heap("certificate probe");
             if (!dial(s)) {
                 hang_up(s);
                 vTaskDelay(pdMS_TO_TICKS(5000));
@@ -645,7 +660,9 @@ void intercom_client_start(const relay_settings_t &settings)
     s_heard = xMessageBufferCreateWithCaps(16 * 1024, MALLOC_CAP_SPIRAM);
     s_said = xMessageBufferCreateWithCaps(8 * 1024, MALLOC_CAP_SPIRAM);
     if (s_lock == nullptr || s_from_relay == nullptr || s_heard == nullptr || s_said == nullptr ||
-        xTaskCreatePinnedToCoreWithCaps(task, "intercom", 12288, nullptr, 4, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS ||
+        // Saving the pin on welcome accesses flash with the cache disabled. Only the control task needs
+        // an internal stack for NVS, the codec stacks can stay in PSRAM.
+        xTaskCreatePinnedToCore(task, "intercom", 12288, nullptr, 4, nullptr, 0) != pdPASS ||
         xTaskCreateWithCaps(encode_task, "ic_enc", 40960, nullptr, 6, nullptr, MALLOC_CAP_SPIRAM) != pdPASS ||
         xTaskCreateWithCaps(play_task, "ic_play", 24576, nullptr, 6, nullptr, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "not enough memory");
