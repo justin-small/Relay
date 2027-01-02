@@ -123,7 +123,9 @@ pub async fn propresenter(ports: Ports, church: bool) -> Result<Vec<Device>, Str
             let mut s = see.lock();
             let old = s.requests.len().saturating_sub(100);
             s.requests.drain(..old);
-            json!({"presentation": s.presentation.as_ref().map(|p| p.name.clone()), "slide": s.index, "slides": s.texts(), "stage message": s.stage})
+            // What was asked of a ProPresenter message, with what it was told to show (parent paging's codes).
+            let messages: Vec<String> = s.requests.iter().filter(|r| r.1.starts_with("/v1/message/")).map(|r| format!("{} {} {}", r.0, r.1, String::from_utf8_lossy(&r.2))).collect();
+            json!({"presentation": s.presentation.as_ref().map(|p| p.name.clone()), "slide": s.index, "slides": s.texts(), "stage message": s.stage, "messages": messages})
         })
         .actions(&[Action::button("next", "Next slide"), Action::button("previous", "Previous slide"), Action::button("song", "Put the song up"), Action::button("clear", "Clear"), Action::field("present", "Show a presentation", "name"), Action::field("select", "Highlight without showing", "name")], move |action, value| {
             {

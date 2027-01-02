@@ -56,6 +56,11 @@ A fake says what we believe the device says. Passing against it shows Relay agre
 on real gear before relying on a change to a protocol. Planning Center's and YouTube's stand-ins answer only the reading calls a
 service needs; they do not keep what Relay writes.
 
+For parent paging the Planning Center fake holds Check-Ins events, rooms and check-ins (made-up names). The control page adds
+events and rooms, checks someone in or out and removes them; every request and change is printed, and writes over HTTP are
+answered 403. Parent paging reads a room's list at most every 20 seconds, so a change takes that long to show. In Relay, set
+Parent paging's message to `MSG1` and its token to `room`: the ProPresenter fake lists what it was told under `messages`.
+
 What Relay changes, the fakes hold: the ATEM's program and preview, and the desks' mutes and faders. An Avantis cannot be
 asked for either (its protocol only answers names and colours), so only the control page shows what it was told. The ATEM fake
 keeps one mix effect; keyers, macros and fade to black are listed as heard but change nothing.

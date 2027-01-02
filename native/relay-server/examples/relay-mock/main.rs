@@ -28,6 +28,7 @@ mod reaper_fake;
 #[path = "../../../modules/unifi/tests/fake/mod.rs"]
 mod unifi_fake;
 
+mod checkins;
 mod church;
 mod device;
 mod devices;
