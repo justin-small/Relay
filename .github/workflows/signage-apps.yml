@@ -1,18 +1,20 @@
 name: Signage apps
 
-# The native signage player, `apps/signage-android/`: its build, unit tests and lint. The demo plays with the signage
-# module's own player script, copied in at build time, so a change to that script builds the app too.
+# The native signage players, `apps/signage-android/` and `apps/signage-apple/`: their builds and unit tests. The demo
+# plays with the signage module's own player script, copied in at build time, so a change to that script builds them too.
 
 on:
   push:
     branches: [main]
     paths:
       - apps/signage-android/**
+      - apps/signage-apple/**
       - app/modules/signage/static/player.js
       - .github/workflows/signage-apps.yml
   pull_request:
     paths:
       - apps/signage-android/**
+      - apps/signage-apple/**
       - app/modules/signage/static/player.js
       - .github/workflows/signage-apps.yml
 
@@ -41,3 +43,24 @@ jobs:
       - name: Build, unit tests and lint
         working-directory: apps/signage-android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
+
+  apple:
+    name: iPhone, iPad and Apple TV
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests on an iPhone simulator
+        working-directory: apps/signage-apple
+        run: >-
+          xcodebuild test -project RelaySignage.xcodeproj -scheme RelaySignage
+          -destination "platform=iOS Simulator,name=iPhone 17" CODE_SIGNING_ALLOWED=NO
+
+      - name: Build for Apple TV
+        working-directory: apps/signage-apple
+        run: >-
+          xcodebuild build -project RelaySignage.xcodeproj -scheme RelaySignage
+          -destination "generic/platform=tvOS Simulator" CODE_SIGNING_ALLOWED=NO

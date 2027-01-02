@@ -21,22 +21,13 @@ microphone.
 
 ## The Xcode project
 
-There is no Xcode project in the repository yet. Make one in this folder with Xcode, called `RelaySignage`:
+Open `RelaySignage.xcodeproj` (Xcode 16 or newer). New files in `RelaySignage/` and `RelaySignageTests/` join their
+target by themselves. The app also takes `../../app/modules/signage/static/player.js`: the demo on iPhone and iPad plays
+with it. Choose a signing team to run on a device; a simulator needs none.
 
-| Setting | Value |
-|---|---|
-| App target | `RelaySignage`, bundle identifier `com.relay.signage`, version 1.0.0 |
-| Folders | `RelaySignage` in the app target, `RelaySignageTests` in a unit test target |
-| Supported platforms | iOS, iOS Simulator, tvOS, tvOS Simulator (`TARGETED_DEVICE_FAMILY` 1,2,3) |
-| Minimum versions | iOS 17, tvOS 17 |
-| Swift language mode | 5 |
-| Info.plist file | `Info.plist`, with the generated keys also on |
-| Display name | Relay Signage |
-| App icon | `AppIcon`; for `[sdk=appletv*]` `TVIcon` |
-| iPhone and iPad | launch screen generated, status bar hidden, all orientations, dark appearance |
-
-Add a build phase that copies `../../app/modules/signage/static/player.js` into the app: the demo on iPhone and iPad plays
-with it. Then choose a signing team, and run the app on a device or simulator from Xcode.
+```bash
+xcodebuild test -project RelaySignage.xcodeproj -scheme RelaySignage -destination "platform=iOS Simulator,name=iPhone 17"
+```
 
 ## A device that does nothing else
 
