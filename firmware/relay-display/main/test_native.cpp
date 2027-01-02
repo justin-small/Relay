@@ -33,6 +33,9 @@
 #include <utility>
 #include <vector>
 
+#if defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+#include "mixer_format.h"
+#endif
 #include "alert_format.h"
 #include "auth.h"
 #include "config.h"
@@ -4315,6 +4318,36 @@ void check_layout()
 
 void check_desk()
 {
+#if defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+    {
+        mixer::Config c;
+        std::string form = "desk=desk1&port=8443&pin=" + std::string(64, 'a') + "&token=relay_" + std::string(43, 'X') + "&a=17%2C1&b=&c=128";
+        CHECK(mixer::configure(c, form.c_str()));
+        CHECK(!strcmp(c.ref, "01a117c8a7c47c70"));
+        CHECK(!mixer::configure(c, (form + ",128").c_str()));
+        CHECK(!mixer::configure(c, (form + ",129").c_str()));
+        CHECK(!mixer::configure(c, ("desk=../&" + form).c_str()));
+        CHECK(!mixer::configure(c, ("token=x%0D%0A&" + form).c_str()));
+        const char *json = R"({"view":"wall","connected":true,"strips":[{"n":1,"name":"Lead","db":-0.5,"muted":true},{"n":17,"name":"Keys","muted":null}]})";
+        mixer::Wall w{};
+        CHECK(mixer::parse_wall(w, json, strlen(json)));
+        desk_state snap;
+        mixer::pick(w, 1, c.banks[0], snap);
+        CHECK(snap.count == 2 && !strcmp(snap.tiles[0].num, "17") && snap.tiles[0].mute == desk_mute::unknown);
+        CHECK(snap.tiles[1].db10 == -5 && snap.tiles[1].mute == desk_mute::muted);
+        CHECK(mixer::drag(0, -1000, 500) == 100 && mixer::drag(0, 1000, 500) == -600);
+        char out[384];
+        CHECK(mixer::command(out, sizeof out, mixer::Action::level, 17, -5));
+        CHECK(!strcmp(out, R"({"action":"level","strip":"in17","value":-0.5})"));
+        CHECK(mixer::command(out, sizeof out, mixer::Action::mute, 1, 0) && strstr(out, "false"));
+        CHECK(!mixer::command(out, sizeof out, mixer::Action::level, 0, 5));
+        CHECK(!mixer::command(out, sizeof out, mixer::Action::level, 1, 101));
+        const char *detail = R"({"channel":17,"hpf":{"in":true,"hz":100},"peq":{"in":false,"bands":[{"db":-1.5,"hz":350}]}})";
+        CHECK(mixer::processing(detail, strlen(detail), 17, out, sizeof out));
+        CHECK(strstr(out, "100 Hz") && strstr(out, "PEQ OUT") && strstr(out, "-1.5 dB") && strstr(out, "Gate --"));
+        CHECK(!mixer::processing(detail, strlen(detail), 1, out, sizeof out));
+    }
+#endif
     CHECK(kFeedWall == 14 && kFeedMics == 15 && kFeedLast >= kFeedMics);
     const char *pick = "0123456789abcdef:2";
     CHECK(desk_wall_pick_ok(pick) && !desk_wall_pick_ok("0123456789abcdef:9") && !desk_wall_pick_ok("0123456789abcde:1"));

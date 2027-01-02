@@ -27,6 +27,7 @@
 #include "net.h"
 #include "panel_link.h"
 #include "panel_lock.h"
+#include "mixer_client.h"
 #include "service_control.h"
 #include "nvs_flash.h"
 #include "provision.h"
@@ -140,6 +141,9 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(settings_ensure_panel_id(&settings, &made_id));
     // The operator's lock (#126), as Relay last sent it: a panel that restarts while Relay is away stays locked.
     panel_lock_start();
+#if CONFIG_IDF_TARGET_ESP32P4
+    mixer::load();
+#endif
 
     // A panel that will not initialise leaves nothing to show, so that is fatal and
     // the reset is the ESP-IDF default. A test screen that does not finish is not:

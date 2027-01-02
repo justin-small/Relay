@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay · Desk Wall preview</title>
+<style>
+*{box-sizing:border-box}
+body{background:#08090a;color:white;font:16px Arial,sans-serif;margin:0;display:grid;justify-items:center}
+main{width:1280px;height:800px;background:#101010;transform-origin:top left}
+header{height:42px;background:#202124;padding:10px 16px;font-weight:bold;font-size:20px}
+small{float:right;color:#b4b8c0;font-weight:normal}
+output{display:block;height:23px;line-height:23px;text-align:center;color:#b4b8c0;white-space:pre}
+section{display:grid;grid-template-columns:repeat(16,77px);gap:2px;padding:2px}
+button{appearance:none;position:relative;height:627px;background:#191c20;border-radius:3px;color:white;border:0;font:inherit;padding:0;cursor:pointer}
+button[aria-pressed=true]{background:#20634f}
+button[aria-pressed=true] .num{color:#57f7b5}
+button>*{display:block;position:absolute;left:2px;right:2px}
+.state{top:4px;left:4px;right:4px;background:#33383d;line-height:24px;border-radius:4px}
+.muted{background:#c52232}
+.name{top:31px;line-height:27px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.num{top:61px;color:#b4b8c0}
+.track{top:84px;height:516px;background:#0b0d10}
+.tick{position:absolute;left:50%;width:15px;height:1px;background:#737981}
+.tick span{position:absolute;right:21px;top:-9px;width:30px;color:#b4b8c0}
+.tick.minor{width:21px;margin-left:-10px}
+.zero,.zero span{color:#57f7b5;height:2px}
+.zero{background:#57f7b5;width:19px}
+.rail{position:absolute;left:32px;top:8px;bottom:8px;width:9px;background:#41464b;border-inline:3px solid #020304}
+.cap{position:absolute;left:20px;width:32px;height:25px;border-radius:4px;background:linear-gradient(#cdd1d5,#747b83)}
+.cap:after{content:"";display:block;height:3px;background:#101215;margin-top:11px}
+.db{bottom:6px}
+nav{height:50px;display:grid;grid-template-columns:repeat(7,1fr);gap:5px;padding:2px}
+nav button{height:44px;background:#30353c;user-select:none}
+nav .active{background:#20634f}
+nav .armed{background:#a3301f}
+aside{height:54px;white-space:pre;text-align:center;color:#b4b8c0;line-height:22px}
+.cap{touch-action:none;cursor:grab}
+.cap:active{cursor:grabbing}
+</style>
+<main><header>Desk Wall <small>Relay &nbsp; / &nbsp; Preview with sample channels</small></header><output></output><nav></nav><aside></aside><section></section></main>
+<script>
+const main=document.querySelector('main'), bank=document.querySelector('section'), bar=document.querySelector('output');
+const names=['Kick','Snare','Hi Hat','Tom 1','Tom 2','Bass','Acoustic','Guitar','Keys L','Keys R','Lead vocal','Vocal 2','Vocal 3','Lectern','Playback L','Playback R'];
+const levels=[-6,-3,-11,-16,-8,0,-4,2,-13,-13,-1.5,-7,-7,null,-90,-90];
+const colours=['#3fa34d','#d9b52f','#2fb4c2','#8e5bc2','#d9802f','#3d6fd6','#d65b9a'];
+const tools=document.querySelector('nav'),detail=document.querySelector('aside');
+const channels=Array.from({length:32},(_,i)=>({
+ n:i+1,name:names[i]||'Input '+(i+1),db:i<16?levels[i]:-(i%11),
+ muted:i===13?null:[4,14,15,17].includes(i),colour:[0,0,0,0,0,1,2,2,3,3,4,4,4,5,6,6][i]??(i%7)
+}));
+const banks=[[11,12,13,14,17,18],[1,2,3,4,5,6,19,20],[9,10,15,16,23,24]];
+let page=0,custom=-1,selected=null,armed=false,hold,idle;
+const keys=['< Page','Page >','Bank A','Bank B','Bank C','Refresh','Hold to mix'].map((name,i)=>{
+ const b=document.createElement('button');b.textContent=name;tools.append(b);
+ if(i<5)b.onclick=()=>{custom=i-2;if(i<2)page=1-page;selected=null;arm(false);render()};
+ if(i===5)b.onclick=()=>{info();if(selected)bar.textContent+='   /   Refreshed'};
+ if(i===6){
+  b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);if(armed)arm(false);else hold=setTimeout(()=>arm(true),550)};
+  b.onlostpointercapture=b.onpointerup=b.onpointercancel=()=>clearTimeout(hold);
+ }
+ return b;
+});
+const list=()=>custom>=0?banks[custom].map(n=>channels[n-1]):channels.slice(page*16,page*16+16);
+function arm(on){armed=on;clearTimeout(idle);if(on)idle=setTimeout(()=>arm(false),60000);
+ keys[6].textContent=on?'Stop mixing':'Hold to mix';keys[6].classList.toggle('armed',on);info()}
+const fmt=db=>db===null?'--':db<=-90?'-inf':(db>0?'+':'')+db.toFixed(1);
+function info(){
+ const c=selected;
+ bar.textContent=c?['IP '+c.n,c.name,fmt(c.db)+(c.db===null?'':' dB'),c.muted===null?'Mute unknown':c.muted?'MUTED':'OPEN'].join('   /   '):
+ ['FOH','Soundcheck',custom>=0?'Bank '+'ABC'[custom]:(page+1)+' of 2',list().filter(c=>c.muted).length+' muted'].join('   /   ');
+ detail.textContent=c?c.db===null?'Processing unavailable. Check Avantis AH-Net.':
+ 'HPF IN  '+(65+c.n*3)+' Hz     Gate OUT  -42 dB     Comp IN  -18 dB     Delay OUT  0 ms\nPEQ IN     1 IN  125 Hz / -2 dB     2 IN  350 Hz / -1.5 dB     3 IN  2400 Hz / +2 dB     4 OUT  8500 Hz / 0 dB':
+ armed?'Drag a cap and release to set level. Tap OPEN or MUTED to toggle.':'Tap a channel for processing. Hold to mix. Controls lock again after 60 seconds idle.';
+}
+function part(parent,cls,text=''){const e=document.createElement('span');e.className=cls;e.textContent=text;parent.append(e);return e}
+const pos=db=>491-Math.floor(491*Math.max(0,Math.floor((db+60)*1000/70))/1000);
+function render(){
+ bank.replaceChildren();info();
+ keys.forEach((key,i)=>key.classList.toggle('active',custom>=0&&i===custom+2));
+ for(const c of list()){
+  const b=document.createElement('button');bank.append(b);b.setAttribute('aria-pressed',String(c===selected));
+  const mute=part(b,'state'+(c.muted?' muted':''),c.muted===null?'?':c.muted?'MUTED':'OPEN');
+  const label=part(b,'name',c.name);label.style.background=colours[c.colour];label.style.color=[3,5].includes(c.colour)?'white':'#050608';
+  part(b,'num','IP '+c.n);const track=part(b,'track');
+  for(let j=-60;j<=10;j+=5){const t=part(track,'tick'+(j%10?' minor':j===0?' zero':''));t.style.top=pos(j)+12+'px';if(j%10===0)part(t,'',j>0?'+10':String(j))}
+  part(track,'rail');const db=part(b,'db',fmt(c.db));
+  if(c.db!==null){
+   const cap=part(track,'cap');cap.style.top=pos(c.db)+'px';let start=null,value;
+   cap.onpointerdown=e=>{if(!armed)return;start=e.clientY;value=c.db;cap.setPointerCapture(e.pointerId);arm(true)};
+   cap.onpointermove=e=>{if(start===null)return;const dy=e.clientY-start;value=Math.abs(dy)<3?c.db:Math.max(-60,Math.min(10,Math.round((Math.max(-60,c.db)-dy*70/(track.getBoundingClientRect().height*491/516))*10)/10));cap.style.top=pos(value)+'px';db.textContent=fmt(value)};
+   cap.onpointerup=()=>{if(start!==null&&armed)c.db=value;start=null;info()};
+   cap.onpointercancel=()=>{start=null;render()};
+  }
+  b.onclick=e=>{if(armed&&e.target.closest('.cap'))return;
+   if(armed&&e.target===mute){if(c.muted!==null)c.muted=!c.muted;arm(true)}
+   else selected=selected===c?null:c;render()};
+ }
+}
+render();
+function fit(){main.style.zoom=Math.min(1,innerWidth/1280,innerHeight/800)}
+window.addEventListener('resize',fit);fit();
+</script>
+</html>

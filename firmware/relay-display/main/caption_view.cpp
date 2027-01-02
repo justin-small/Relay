@@ -780,7 +780,12 @@ void build_pane(lv_obj_t *root, Pane &p, int index)
     }
     p.desk = desk_kind(s_fv.shown[index].pick.stream);
     if (p.desk != 0) {
+#if CONFIG_IDF_TARGET_ESP32P4
+        desk_view_build(index, p.box, index, p.w, p.h,
+                        p.desk == kFeedWall && s_v.count == 1 ? s_fv.shown[index].pick.lang : nullptr);
+#else
         desk_view_build(index, p.box, index, p.w, p.h);
+#endif
         build_header(p, under_menu);
         p.built = true;
         return;
