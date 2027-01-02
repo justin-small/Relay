@@ -34,3 +34,6 @@ ee55b62f8f554c819df3339e3b2e727c89675a4c:tests/js/flash_steps.test.mjs:generic-a
 
 # The name of a storage slot ("relay.crew.intercom.v1") in a constant called CREDENTIAL, in the crew app: not a credential.
 f7537b398fb7fcd5e03b3fba2aac86d3ca734ec1:apps/mobile/src/state/talkStore.ts:generic-api-key:48
+
+# The mock parent-paging panel ID is the hex digits repeated twice beside a dummy key.
+d7826d710dae8bf7f74f3568ca97243a8c148a5c:tests/test_parent_paging_mock_live.py:generic-api-key:63

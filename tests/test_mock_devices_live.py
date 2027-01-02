@@ -129,7 +129,8 @@ with section("relay-mock and Relay together"):
 
             # "Test against my gear" (#936): each step's result, and a trace that names nobody.
             def bench(path: str, **body) -> dict:
-                r = owner.post(f"/api/admin/{path}/bench", json={"capture": True, "watch": 0, **body})
+                # A UDP desk can spend 15 seconds loading before the meter and mute checks.
+                r = owner.post(f"/api/admin/{path}/bench", json={"capture": True, "watch": 0, **body}, timeout=40)
                 check(f"{path} is tested", r.status_code == 200, f"{r.status_code} {r.text[:300]}")
                 report = r.json()
                 text = json.dumps(report)
