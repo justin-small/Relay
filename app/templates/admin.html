@@ -81,7 +81,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
   <button type="button" class="search" id="searchBtn" aria-label="Search pages &amp; actions" aria-keyshortcuts="Meta+K Control+K"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M11 11l3 3"/></svg><span>Search pages &amp; actions</span><kbd aria-hidden="true">&#8984;K</kbd></button>
   <span class="crumb" id="crumb"></span>
   <span class="sp"></span>
-  <a href="#health" class="spill off" id="streamPill" title="Open Session health" aria-live="polite"><span class="dot" id="masterDot"></span><span id="pillTxt">STOPPED</span></a>
+  <a href="#health" class="spill off" id="streamPill" title="Open Session health" aria-live="polite"><span class="dot" id="masterDot"></span><span id="pillTxt">Stopped</span></a>
   <span id="modulePills"></span>
   <span class="pill muted" id="viewerCount" title="Open caption feeds, including operator previews. One device can open multiple feeds." style="font-weight:500">0 connections</span>
   <button type="button" class="ib" id="lookBtn" aria-label="Preferences" aria-haspopup="dialog" aria-expanded="false"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg></button>
@@ -265,7 +265,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <h2 class="title">Audio bus</h2>
       <a href="#audio">Caption input</a>
     </div>
-    <p class="sub">Up to 32 lanes from any input, routed to outputs through one crosspoint matrix.</p>
     <div class="note err" id="abErr" role="alert" hidden></div>
     <div class="note" id="abSaved" role="status"></div>
     <div id="bus-setup" class="task-pair" data-task="Bus setup">
@@ -314,7 +313,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'targets.manage' in perms %}
   <div class="page" id="page-targets" data-page="targets" hidden>
     <h2 class="title">Target languages <span class="sumstate" id="targetsSum"></span></h2>
-    <p class="sub">Choose which languages are translated and offered to viewers.</p>
     <div class="console-columns">
     <section>
       <h3>Enabled languages <span class="count" id="targetsCount"></span></h3>
@@ -337,7 +335,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'panels.view' in perms %}
   <div class="page" id="page-panels" data-page="panels" hidden>
     <h2 class="title">Panels <span class="sumstate" id="panelsSum"></span></h2>
-    <p class="sub">Caption panels on the venue network. Click a panel name to see {% if 'panels.manage' in perms %}and change {% endif %}its settings.</p>
     {{ viewonly('panels.manage') }}
     {% if 'panels.manage' in perms %}<a class="flashcta" href="/admin/flash">
       <span class="flashcta__ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 1.5v8M5 6.5l3 3 3-3M2.5 11v2a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg></span>
@@ -376,8 +373,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'alerts.view' in perms %}
   <div class="page" id="page-alerts" data-page="alerts" hidden>
     <h2 class="title">Alerts <span class="sumstate" id="alertsSum"></span></h2>
-    <p class="sub">The band opens the sender page on a phone and taps a row. Each row is something they can send; each
-      column is a panel or browser screen. Tick a square to send that row to that screen.</p>
+    <p class="sub">Select which screens receive each alert.</p>
     {{ viewonly('alerts.manage') }}
     <div class="abar">
       <div class="abar-link" id="alertLinks"></div>
@@ -454,7 +450,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'session.view' in perms %}
   <div class="page" id="page-urls" data-page="urls" hidden>
     <h2 class="title">Viewer links</h2>
-    <p class="sub">Open these on a screen or paste them into another app.</p>
     <div class="console-columns">
       <div class="console-list" id="viewerChoices"></div>
       <div>
@@ -610,7 +605,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'overlays.view' in perms %}
   <div class="page" id="page-overlay" data-page="overlay" hidden>
     <h2 class="title">Broadcast overlay</h2>
-    <p class="sub">Captions for your livestream as a browser source. Pick a layout, adjust it against the preview, then copy the link into OBS, vMix, ProPresenter or your switcher.</p>
+    <p class="sub">Copy the finished layout link into your switcher as a browser source.</p>
     {{ viewonly('overlays.manage') }}
     {{ caption_builder('', false) }}
   </div>
@@ -619,7 +614,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
   <div class="page" id="page-screens" data-page="screens" hidden>
     {# Screens (#527): every physical display once, grouped by place, with what each shows now. screens.js draws it. #}
     <h2 class="title">Screens</h2>
-    <p class="sub">Every TV, tablet and panel, once, with one name and one place. A screen shows a board or a signage playlist, and flashes for alerts.</p>
     {{ viewonly('screens.manage') }}
     <div class="note err" id="scErr" hidden></div>
     <div class="note ok" id="scMsg" hidden></div>
@@ -654,7 +648,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'recordings.view' in perms %}
   <div class="page" id="page-recordings" data-page="recordings" hidden>
     <h2 class="title">Recordings &amp; export</h2>
-    <p class="sub">Save each run's transcript to disk and export it.</p>
     {{ viewonly('recordings.manage') }}
     <div class="console-columns">
       <div>
@@ -714,26 +707,19 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'schedules.view' in perms %}
   <div class="page" id="page-schedules" data-page="schedules" hidden>
     <h2 class="title">Schedules</h2>
-    <p class="sub">Named schedules that start and stop capture and drive signage, boards and call times.</p>
     {{ viewonly('schedules.manage') }}
-    <div class="console-columns">
-      <div>
-    <section>
-      <h3>Schedules</h3>
+    <div class="dtbar">
       <input type="search" id="schedFilter" aria-label="Find a schedule" placeholder="Find a schedule">
-    <div class="note" style="margin:0 0 12px" id="schedStatus">No schedules set. The stream only starts when you press <em>Start</em>.</div>
-    <p class="note" style="margin:0 0 12px">Named, reusable schedules. Signage slots, board rotation rows and crew call times pick one by name, so changing it here moves every place that uses it. Times follow Relay's time zone: <strong id="schedZone"></strong> (Settings, System).</p>
-    <table>
-      <thead><tr><th>Schedule</th><th>Next start</th><th style="width:52px">On</th><th></th></tr></thead>
-      <tbody id="schedList"><tr><td colspan="4" class="muted">No schedules yet.</td></tr></tbody>
+      <span class="muted" id="schedZone"></span>
+      {% if 'schedules.manage' in perms %}<button class="primary" id="schedAdd">Add schedule</button>{% endif %}
+    </div>
+    <div class="note" id="schedStatus" hidden></div>
+    <table class="dt stack">
+      <thead><tr><th>Schedule</th><th>Used by</th><th>Next start</th><th>Enabled</th><th><span class="sr">Actions</span></th></tr></thead>
+      <tbody id="schedList"><tr><td colspan="5" class="muted">Loading&hellip;</td></tr></tbody>
     </table>
-    {% if 'schedules.manage' in perms %}<button id="schedAdd" style="margin-top:12px">Add schedule</button>{% endif %}
     <div class="field" id="schedCueBox" hidden><label for="schedCue">Start capture early when heard</label><select id="schedCue"></select>
       <span class="hint">Only in the hour before a schedule that starts capture; that schedule then stops it.</span></div>
-    </section>
-
-      </div>
-      <div>
     {% if 'schedules.manage' in perms %}<form id="schedForm" class="formsec" hidden autocomplete="off">
       <h3 id="schedFormTitle">New schedule</h3>
       <div class="field">
@@ -761,10 +747,11 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       </div>
       <button class="primary" type="submit" id="schedSave">Save schedule</button>
       <button type="button" id="schedCancel">Cancel</button>
+      <button type="button" id="schedDelete" hidden>Delete schedule</button>
     </form>{% endif %}
 
-    <section>
-      <h3>How schedules work</h3>
+    <details class="page-help">
+      <summary>How schedules work</summary>
     <div class="note" style="margin-top:0">
       Capture starts and stops on its own inside each window of the schedules ticked for it. If it is already running when a
       window opens, it keeps running and stops at the window&rsquo;s end. Pressing <em>Stop</em>
@@ -774,15 +761,12 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       relay must be running for a schedule to fire; a window already under way when the relay
       starts is picked up, and one missed entirely is skipped.
     </div>
-    </section>
-      </div>
-    </div>
+    </details>
   </div>
 {% endif %}
 {% if 'automation.view' in perms %}
   <div class="page" id="page-automation" data-page="automation" hidden>
     <h2 class="title">Automation</h2>
-    <p class="sub">When something happens, do several things at once.</p>
     {{ viewonly('automation.manage') }}
     <div class="note err" id="autoError" role="alert" hidden></div>
     <div class="console-columns">
@@ -894,7 +878,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'credentials.manage' in perms %}
   <div class="page" id="page-credentials" data-page="credentials" hidden>
     <h2 class="title">Credentials</h2>
-    <p class="sub">Keys used by this relay.</p>
     <section data-task="Provider keys">
       <h3>Keys</h3>
     <div class="field">
@@ -1012,8 +995,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'modules.view' in perms %}
   <div class="page" id="page-modules" data-page="modules" hidden>
     <h2 class="title">Modules</h2>
-    <p class="sub">Integrations with other products. Each is switched on and set up on its own; one that is off
-      runs nothing and adds nothing to Relay.</p>
     {{ viewonly('modules.manage') }}
     <div class="ctl console-tools">
       <input id="moduleSearch" type="search" aria-label="Search modules" placeholder="Search modules">
@@ -1263,7 +1244,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
     {% for t in module_tabs.get('network', []) %}
     <div class="nmpane" data-pane="{{ t.id }}" role="tabpanel">
 {% include t.template %}
-      <p class="note modfoot">{{ t.module }} module v{{ t.version }}{% if t.guide %} &middot; <a href="{{ t.guide }}" target="_blank" rel="noopener">Setup guide</a>{% endif %} &middot; <a href="#modules">Switch it off on the Modules page</a></p>
+      <p class="note modfoot"><span>{{ t.module }} v{{ t.version }}</span>{% if t.guide %}<a href="{{ t.guide }}" target="_blank" rel="noopener">Setup guide</a>{% endif %}<a href="#modules">Switch it off on the Modules page</a></p>
     </div>
     {% endfor %}
   </div>
@@ -1271,17 +1252,19 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% for m in module_nav %}{% for p in m.pages %}
   <div class="page" id="page-{{ p.id }}" data-page="{{ p.id }}" hidden>
 {% include p.template %}
-    <p class="note modfoot">{{ p.module }} module v{{ p.version }}{% if p.guide %} &middot; <a href="{{ p.guide }}" target="_blank" rel="noopener">Setup guide</a>{% endif %} &middot; <a href="#modules">Switch it off on the Modules page</a></p>
+    <p class="note modfoot"><span>{{ p.module }} v{{ p.version }}</span>{% if p.guide %}<a href="{{ p.guide }}" target="_blank" rel="noopener">Setup guide</a>{% endif %}<a href="#modules">Switch it off on the Modules page</a></p>
   </div>
 {% endfor %}{% endfor %}
 {% if 'users.view' in perms %}
   <div class="page" id="page-users" data-page="users" hidden>
-    <h2 class="title">Users <span class="sumstate" id="usersSum"></span></h2>
-    <p class="sub">The people who can sign in to this page, and what each of them may do.</p>
+    <h2 class="title">Users</h2>
     {{ viewonly('users.manage') }}
     <section data-task="People">
       <h3>People</h3>
-      <div class="dtbar"><input type="search" id="userFilter" placeholder="Filter people&hellip;" aria-label="Filter people" autocomplete="off" style="max-width:260px"></div>
+      <div class="dtbar">
+        <input type="search" id="userFilter" placeholder="Find a person" aria-label="Find a person" autocomplete="off">
+        {% if 'users.manage' in perms %}<button class="primary" type="button" id="userAdd">Add user</button>{% endif %}
+      </div>
       <div class="tablescroll">
         <table class="dt stack">
           <thead><tr><th><button type="button" class="sort" data-sort="name">Name</button></th><th><button type="button" class="sort" data-sort="username">Username</button></th><th><button type="button" class="sort" data-sort="role">Role</button></th><th><button type="button" class="sort" data-sort="status">Status</button></th><th>PIN</th><th><button type="button" class="sort" data-sort="last_login">Last sign-in</button></th><th><span class="sr">Actions</span></th></tr></thead>
@@ -1291,11 +1274,6 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
       <div class="pg" id="userPager" hidden></div>
       <div class="shown" id="userSecret" hidden></div>
       <div class="userform" id="userPanel" hidden></div>
-      {% if 'users.manage' in perms %}<div class="ctl" style="margin-top:12px">
-        <button type="button" id="userAdd">Add user</button>
-      </div>{% endif %}
-      <div class="note">A new user signs in with the temporary password you give them and chooses their own at once.
-        Forgotten passwords are reset here: there is no email.</div>
     </section>
     <section data-task="Phones">
       <h3>Phones</h3>
@@ -1344,9 +1322,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'helpers.view' in perms %}
   <div class="page" id="page-helpers" data-page="helpers" hidden data-manage="{{ 'yes' if 'helpers.manage' in perms else 'no' }}">
     <h2 class="title">Helpers</h2>
-    <p class="sub">A helper is a small program on a show computer, such as the one running ProPresenter. It connects to
-      Relay by itself, so Relay can reach things on that computer that it cannot reach from here. Install the Relay Helper
-      there, then pair it with a code from this page.</p>
+    <p class="sub">Install Relay Helper on the show computer, then pair it here.</p>
     <section data-task="Install &amp; pair">
       <h3>Install the helper</h3>
       <p class="sub">Download the installer for the show computer. It starts the helper now and every time that computer
@@ -1424,9 +1400,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'connections.view' in perms %}
   <div class="page" id="page-connections" data-page="connections" hidden data-manage="{{ 'yes' if 'connections.manage' in perms else 'no' }}">
     <h2 class="title">Connections</h2>
-    <p class="sub">A connection is a way for Relay to talk to a device that is not on the network the usual way: a serial
-      server (an RS-232 or RS-485 box with an Ethernet port), a serial port on this computer, a Modbus device or an MQTT
-      broker. Add one here and press Test to see it answer. No module uses a saved connection yet.</p>
+    <p class="sub">Test serial, Modbus and MQTT connections here. Modules cannot use saved connections yet.</p>
     <div class="console-columns">
       <div>
     <section>
@@ -1457,8 +1431,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if hardening and 'settings.view' in perms %}
   <div class="page" id="page-security" data-page="security" hidden>
     <h2 class="title">Security</h2>
-    <p class="sub">What Relay does to keep a bad request out, the limits it holds requests to, and what it has refused. The limits are
-      set under <code>security</code> in config.json and apply within a few seconds.</p>
+    <p class="sub">Edit <code>security</code> in config.json to change these limits.</p>
     <section data-task="Protections">
       <h3>Protections</h3>
       <div class="tablescroll">
@@ -1501,8 +1474,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'timeline.view' in perms %}
   <div class="page" id="page-timeline" data-page="timeline" hidden>
     <h2 class="title">Timeline</h2>
-    <p class="sub">What just changed: connections, modules, alerts, operator actions, streams, mics and cues, newest first. It updates
-      itself. Entries are kept for <span id="tlKeep">14</span> days.</p>
+    <p class="sub">Updates automatically. Events are kept for <span id="tlKeep">14</span> days.</p>
     <section>
       <div class="ctl">
         <label class="sr" for="tlMinutes">When</label>
@@ -1536,8 +1508,7 @@ window.relayCan = function (perm) { return window.RELAY_ME.permissions.indexOf(p
 {% if 'audit.view' in perms %}
   <div class="page" id="page-audit" data-page="audit" hidden>
     <h2 class="title">Audit log</h2>
-    <p class="sub">Who signed in, who tried and failed, and every change made on this page or through the API, newest first.
-      Entries are kept for <span id="auditKeep">90</span> days.</p>
+    <p class="sub">Sign-ins and changes are kept for <span id="auditKeep">90</span> days.</p>
     <section>
       <div class="ctl auditfilters">
         <label class="sr" for="auditWho">Person</label>

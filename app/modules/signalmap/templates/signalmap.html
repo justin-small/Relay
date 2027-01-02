@@ -1,8 +1,10 @@
 {# The Signal map admin page (#262), rendered inside admin.html only while the module is on. #}
     <h2 class="title">Signal map <span class="sumstate" id="smSum"></span></h2>
-    <p class="sub">Paste the patch list and see each line against the live Dante routing: is the channel on the
+    <details class="page-help"><summary>How it works</summary>
+      <p class="note">Paste the patch list and see each line against the live Dante routing: is the channel on the
       network, does anything receive it, and does that subscription resolve. Works with Dante devices. With the Dante
       module off the list shows as pasted, without the live column.</p>
+    </details>
     <div class="note err" id="smErr" hidden></div>
 
     <section data-task="Patch list">

@@ -1,10 +1,12 @@
 {# The Dante admin page, rendered inside admin.html only while the module is on. #}
     <h2 class="title">Dante <span class="sumstate" id="danteSum"></span></h2>
-    <p class="sub">The Dante devices Relay finds on its Dante network: stage boxes, Dante Virtual Soundcard and Dante
+    <details class="page-help"><summary>How it works</summary>
+      <p class="note">The Dante devices Relay finds on its Dante network: stage boxes, Dante Virtual Soundcard and Dante
       Via. Each appears once by its Dante name, with the transmit channels it announces and whether its control port
       answers. The routing matrix below can change which channel a receive channel listens to; everything else on this
       page only looks. Renaming, gain, sample rate, latency, clock leader and AES67 mode stay in Dante Controller. Works
       with Dante devices.</p>
+    </details>
 
     <section data-task="Devices">
       <h3>Devices</h3>

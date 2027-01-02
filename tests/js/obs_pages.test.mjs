@@ -153,6 +153,20 @@ test("turning the scene screen on keeps a half-typed computer", async () => {
   assert.equal(address().value, "10.0.0.99");
 });
 
+test("bitrate appears with its first sample and reports the observed peak", async () => {
+  const p = admin();
+  await settle();
+  const chart = () => p.$("obsMachines").querySelector(".obschart");
+  assert.equal(chart(), null);
+  p.lv.history.push([0, 120, 0, 0]);
+  await p.tick(2000);
+  assert.ok(chart().querySelector("rect"));
+  assert.equal(chart().textContent, "120 kb/s now");
+  p.lv.history.push([60, 90, 0, 0]);
+  await p.tick(2000);
+  assert.match(chart().textContent, /90 kb\/s now, peak 120 kb\/s/);
+});
+
 test("a new reason replaces the old one, and a preview that stops is marked", async () => {
   const p = admin();
   await settle();

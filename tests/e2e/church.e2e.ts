@@ -87,7 +87,7 @@ test('change the OBS scene', async ({ browser, log }) => {
   const scene = browser.locator('#page-obs').getByRole('button', 'Worship');
   await scene.click();
   await expect.poll(async () => (await fake('obs')).program).toBe('Worship');
-  await expect(scene).toHaveAttribute('title', 'On air');
+  await expect(scene).toHaveAttribute('aria-current', 'true');
   clean(log);
 });
 
@@ -156,7 +156,8 @@ test('add a schedule', async ({ browser, log }) => {
   await expect(row).toBeVisible();
   await browser.reload();
   await expect(row).toBeVisible();
-  await row.getByRole('button', 'Delete', { exact: false }).click();
+  await browser.locator('#schedList .schedname').filter({ hasText: 'Christmas Eve' }).click();
+  await browser.locator('#schedDelete').click();
   await browser.locator('dialog[open] button').first().click();
   await expect(row).toHaveCount(0);
   clean(log);
