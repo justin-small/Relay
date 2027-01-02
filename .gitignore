@@ -43,6 +43,9 @@ docker-config/
 test-results.xml
 /test-results/
 .coverage*
+# The browser tests' packages and reports (tests/e2e)
+/tests/e2e/node_modules/
+/tests/e2e/.e2e/
 
 
 # UniFi live-test credentials (tools/check_unifi.py)

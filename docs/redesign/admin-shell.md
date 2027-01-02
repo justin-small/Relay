@@ -51,7 +51,7 @@ copied literally.
    `parent`/`badge` to `AdminPage` in `app/modules/__init__.py` and let modules opt in.
 2. **Navigation is built from permissions.** Every nav link in `admin.html` is wrapped in a
    `'<perm>' in perms` test. The redesigned markup keeps `a[data-page]`, `href="#<page>"` and the same
-   conditions. `tests/test_browser.py` asserts exactly which `nav a[data-page]` a role sees and clicks each
+   conditions. `tests/e2e/roles.e2e.ts` asserts exactly which `nav a[data-page]` a role sees and clicks each
    one; `#startBtn` must exist only for `session.control`.
 3. **Page switching is hash based** (`showPage()` in `app/static/admin.js`, `.page[data-page]` with `hidden`).
    Keep it. The shell adds to it; it does not replace it.
@@ -66,7 +66,7 @@ copied literally.
 7. **New static files are core files.** Check `CORE_FILES` / `CORE_NETWORK` in `tests/test_modules.py` and add
    the new `admin.css` / `shell.js` there if the test requires it, saying why in the pull request.
 8. **CI:** `tests/run_all.py`, `tests/run_security.py`, `node --test tests/js/*.test.mjs`, the browser test
-   (needs Playwright), and the coverage floor in `.coveragerc` (`fail_under`) all run on every push. Pure
+   (`tests/e2e`), and the coverage floor in `.coveragerc` (`fail_under`) all run on every push. Pure
    shell logic should live in functions that can be unit-tested in `tests/js/`.
 9. **Viewer pages are not part of this.** `viewer.css` is shared by the viewer, screen, rundown and tally pages.
    Do not retheme it; the admin gets its own stylesheet.
@@ -87,7 +87,7 @@ copied literally.
 | `app/templates/login.html`, `password_change.html`, `_auth_head.html` | Split / centred auth layouts from the mockup (`.split`, `.cent`, `.fbox`). **No Register page** (Relay has none) and no social button; "Use a device code" is only a placeholder idea, drop it unless a device-code sign-in exists for users. |
 | `app/templates/_lockup.svg`, `app/static/brand/` | Reuse. The collapsed rail shows the mark; add `_mark.svg` (the `R` glyph, `currentColor` bar + `var(--brand)` accent) beside `_lockup.svg`. The lockup's accent fill becomes `var(--brand)`, a constant `#4ade80`, so the logo never changes with the preset. |
 | `app/main.py` | Read the six preferences for the signed-in user and pass them to `admin.html` so `<html data-…>` is right on first paint (no flash). Allow-list each value. |
-| `tests/test_browser.py` | Run the existing per-role checks at three layout settings (inset/icon, flat/offcanvas, floating) and at phone width. |
+| `tests/e2e/shell.e2e.ts` | Run the existing per-role checks at three layout settings (inset/icon, flat/offcanvas, floating) and at phone width. |
 | `tests/test_prefs.py` or new `tests/test_admin_shell.py` | Preference allow-list and defaults. |
 | `tests/js/` | Unit tests for the pure helpers (page-number window, preference parsing, menu placement clamp). |
 | `docs/guide/` | A short "Customize the panel" page with screenshots of each preset. |
@@ -413,7 +413,7 @@ dashboards (CRM, finance, e-commerce, kanban, calendar, mail, chat), and the lan
 1. **Tokens, no visual change.** Add `admin.css` with the tokens only, in the Relay preset set to match today's
    look; move the inline `<style>` out of `admin.html`. Proves the extraction and the CSS cache path.
 2. **Shell.** New header, sidebar (inset, icon collapse), content wrapper, mobile drawer, breadcrumb. Pages keep
-   their old inner look. Update `showPage()`; extend `tests/test_browser.py` for phone width.
+   their old inner look. Update `showPage()`; extend `tests/e2e/shell.e2e.ts` for phone width.
 3. **Shared components.** Cards, buttons, inputs, tabs, switches, badges, tables, toasts, plus the open items
    under "Shell changes made after the screens were written" (dialog, side drawer, status row, form footer,
    key-value list, neutral badge, disabled style).

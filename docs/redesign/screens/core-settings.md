@@ -5,9 +5,9 @@ source: the matching `<div class="page" data-page="...">` in `app/templates/admi
 each screen. The mockup states (the dashed "Mockup state" strip at the top of every page) exist only to show
 states in one file; the real page has no such strip.
 
-Rules that hold for all nine (the scripts and `tests/test_browser.py` depend on them):
+Rules that hold for all nine (the scripts and `tests/e2e/roles.e2e.ts` depend on them):
 
-- `data-page="<id>"` on the page container, `id="page-<id>"`, and `a[data-page]` on every nav link. test_browser.py
+- `data-page="<id>"` on the page container, `id="page-<id>"`, and `a[data-page]` on every nav link. roles.e2e.ts
   clicks `nav a[data-page='<id>']` for every page the role may open and asserts the menu holds exactly the pages in its
   `NAV` map (schedules, blocklist, credentials, appearance, users, audit, modules, network; `account` is not in it and
   must stay out of the menu, reached only from the header link `#acctLink`).
