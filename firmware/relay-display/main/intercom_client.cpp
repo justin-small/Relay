@@ -53,6 +53,7 @@ constexpr size_t kHeardSamples = kTalkRate * 60 / 1000;
 SemaphoreHandle_t s_lock = nullptr;
 intercom_view s_view = {};                            // under `s_lock`
 std::atomic<bool> s_chosen{true};
+std::atomic<bool> s_choice_changed{false};
 std::atomic<bool> s_held{false};
 std::atomic<bool> s_next{false};
 std::atomic<bool> s_talking{false};                   // granted: the microphone goes out
@@ -570,6 +571,9 @@ void task(void *)
     EXT_RAM_BSS_ATTR static char message[kMessageBytes];
     livekit_system_init();
     for (;;) {
+        // Only this internal-stack task writes NVS after startup. Consume the choice even
+        // when switching off, before the disconnected path can skip the rest of the loop.
+        const bool choice_changed = s_choice_changed.exchange(false);
         if (s_pair_again.exchange(false)) {
             if (s.ws != nullptr) {
                 hang_up(s);
@@ -577,6 +581,8 @@ void task(void *)
             new_key();
             save();
             say(intercom_phase::connecting);
+        } else if (choice_changed) {
+            save();
         }
         const uint16_t port = feeds_intercom_port();
         if (port == 0 || !s_chosen) {
@@ -706,9 +712,8 @@ bool intercom_client_chosen()
 
 void intercom_client_choose(bool intercom)
 {
-    s_chosen = intercom;
-    if (s_lock != nullptr) {
-        save();
+    if (s_chosen.exchange(intercom) != intercom) {
+        s_choice_changed = true;
     }
 }
 
