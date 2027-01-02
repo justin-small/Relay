@@ -2,6 +2,7 @@ import * as Notifications from "expo-notifications";
 import { AndroidImportance } from "expo-notifications";
 
 // "Your camera is live" as an ongoing notification. iOS has a Live Activity instead (onAir.ios.tsx).
+// Keep this file .tsx: Metro tries every extension in turn, so a plain .ts would be picked over the .ios.tsx.
 
 const ID = "relay-on-air";
 const CHANNEL = "tally";
