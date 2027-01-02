@@ -628,6 +628,15 @@ panel counts by itself). `kFeedWall` (`{"stream":"wall","desk":"<16 hex>","page"
 (`{"stream":"mics"}`), offered as `"desks"` (`desk_view.cpp`, `desk_format.h`; `GET /stream?stream=desk`). The status
 feed adds `&desk=1` for the scene's mics.
 
+### Sound desk mixer (#1276, #1277)
+
+On the JC8012P4A1C a wall that is the only pane can be paired with its desk and then covers itself with a mixer: `mixer_format.h`
+(the rules, checked by the native test), `mixer_client.cpp` (the pairing and two tasks) and `mixer_view.cpp`. It speaks
+`POST /mixer/_panel/{state,wall,channel,sends,scenes,control}` over HTTPS on the port `targets` names as `desk_port`, and checks the
+certificate before its key leaves. NVS namespace `mixer`: `key`, `pin` and `kpin` (the certificate and its key), `ref` (the desk) and
+`banks`. `setup` is the old form with its API token: its banks are moved on the first start, and it is erased when the panel is paired.
+How to use it is in `panel-mixer/README.md`, and what each desk allows in `docs/desk-control.md`.
+
 ## Sound view (#149)
 
 `kFeedSound`, `{"stream":"sound"}`, on the JC8012P4A1C, offered wherever the Status view is (`sound_view.cpp`,

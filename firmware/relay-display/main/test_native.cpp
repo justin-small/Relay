@@ -3881,9 +3881,9 @@ void check_room_offers()
     static room_offers o;
     const char *json = R"({"type":"targets","button_pages":[{"page":"0123456789abcdef","name":"Lighting: Worship"},)"
                        R"({"page":"nope","name":"x"}],"tally":[{"n":1,"name":"Wide"},{"n":0},{"n":2,"name":""}],)"
-                       R"("paging":{"port":8443}})";
+                       R"("paging":{"port":8443},"desk_port":9443})";
     room_offers_parse(json, strlen(json), &o);
-    CHECK(o.page_count == 1 && o.camera_count == 2 && o.paging_port == 8443);
+    CHECK(o.page_count == 1 && o.camera_count == 2 && o.paging_port == 8443 && o.desk_port == 9443);
     static feed_options menu;
     menu = feed_options();
     feed_options_add_room(&menu, o, true);
@@ -4316,37 +4316,199 @@ void check_layout()
     }
 }
 
+#if defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
+// The mixer a full-screen pane becomes (#1276, #1277): the desk, its banks, what may be asked, and what is only read.
+void check_mixer()
+{
+    using namespace mixer;
+    const char *json =
+        R"({"type":"mixer","ref":"01a117c8a7c47c70","name":"FOH","access":"full","can":{"name":8,"colours":["off","red","plaid"],"send":true,)"
+        R"("sends":true,"assign":true,"preamp":true,"channel":true,"scenes":500,"meters":"dbfs"},"connected":true,"notice":"","scene":3,"scene_name":"Walk in",)"
+        R"("strips":[["in1","Lead","red",-0.5,true],["in17","Keys",null,null,null],["smix3","Band",null,-90,false],["dca1","All",null,0,false],["mgrp2","Drums",null,null,true]]})";
+    static Desk d;
+    CHECK(parse_desk(&d, json, strlen(json)) && d.known && d.connected && d.mix && d.full && d.count == 5);
+    CHECK(d.scene == 3 && strcmp(d.scene_name, "Walk in") == 0 && d.can.name == 8 && d.can.full_scale && d.can.colours == 2);
+    CHECK(d.strips[0].has_db && d.strips[0].db10 == -5 && d.strips[0].mute == desk_mute::muted && d.strips[0].colour == 0xD64545);
+    CHECK(!d.strips[1].has_db && d.strips[1].mute == desk_mute::unknown && d.strips[1].colour == 0);
+    for (size_t n = 0; n < strlen(json); ++n) {
+        CHECK(!parse_desk(&d, json, n) && !d.known);   // a cut event is no desk
+    }
+    const char *odd = R"({"type":"mixer","connected":true,"strips":[["in1x","Lead",null,0,false]]})";
+    CHECK(!parse_desk(&d, odd, strlen(odd)) && d.count == 0);
+    const char *viewer = R"({"type":"mixer","access":"monitor","connected":true,"strips":[]})";
+    CHECK(parse_desk(&d, viewer, strlen(viewer)) && !d.mix && !d.full && d.can.scenes == 0 && !d.can.meters);
+
+    CHECK(strip_number("in12") == 12 && strip_number("smtx20") == 20 && strip_number("in0") == 0 && strip_number("in") == 0 &&
+          strip_number("in1;") == 0 && strip_number("vca1") == 0 && strip_number("in1234") == 0);
+    CHECK(strip_layer("in1") == 0 && strip_layer("sgrp1") == 1 && strip_layer("smix1") == 2 && strip_layer("fxr1") == 3 &&
+          strip_layer("smtx1") == 4 && strip_layer("main1") == 5 && strip_layer("dca1") == 6 && strip_layer("mgrp1") == 7 && strip_layer("x1") == -1);
+
+    // The meters, in the strips' order.
+    static Levels l;
+    l.clear();
+    const char *loud = R"({"type":"levels","db":[-20.5,null,0.0]})", *quiet = R"({"type":"levels","db":[-40,-10,-50]})";
+    CHECK(parse_levels(&l, loud, strlen(loud), true, 1000) && l.count == 3 && l.now[0] == -205 && l.now[1] == kNoLevel);
+    CHECK(clipped(l, 2, 1000) && !clipped(l, 0, 1000) && !clipped(l, 2, 1000 + kClipHoldMs));
+    CHECK(parse_levels(&l, quiet, strlen(quiet), true, 1200) && l.now[0] == -400 && l.peak[0] == -205 && l.peak[1] == -100);
+    CHECK(parse_levels(&l, quiet, strlen(quiet), true, 1001 + kPeakHoldMs) && l.peak[0] == -400);
+    l.clear();
+    CHECK(parse_levels(&l, loud, strlen(loud), false, 1000) && !clipped(l, 2, 1000));   // an unknown scale never says clip
+    CHECK(meter_permille(kNoLevel) == 0 && meter_permille(-600) == 0 && meter_permille(-300) == 500 && meter_permille(10) == 1000);
+
+    // Banks: kept as text, and moved from the form of a panel set up before pairing.
+    Bank banks[kBanks], back[kBanks];
+    CHECK(bank_add(&banks[0], "in17") && bank_add(&banks[0], "smix3") && bank_add(&banks[0], "dca9") && !bank_add(&banks[0], "in17") &&
+          !bank_add(&banks[0], "nope1") && bank_add(&banks[2], "in1"));
+    CHECK(bank_move(&banks[0], 2, -1) == 1 && bank_move(&banks[0], 0, -1) == 0);
+    char text[kBanksText];
+    banks_write(banks, text);
+    CHECK(strcmp(text, "in17,dca9,smix3||in1|") == 0 && banks_read(text, back) && back[0].count == 3 && back[1].count == 0 &&
+          strcmp(back[2].keys[0], "in1") == 0);
+    for (const char *bad : {"", "in1", "in1||", "in1,|||", ",in1|||", "in1,in1|||", "x|||", "in1|||x", "in1||||"}) {
+        CHECK(!banks_read(bad, back) && back[0].count == 3);
+    }
+    CHECK(parse_desk(&d, json, strlen(json)));
+    int at[16], count = 0;
+    CHECK(page_strips(d, banks, kLayers, 0, 16, at, &count) == 1 && count == 3 && at[0] == 1 && at[1] == -1 && at[2] == 2);
+    CHECK(page_strips(d, banks, 0, 0, 1, at, &count) == 2 && count == 1 && at[0] == 0);
+    CHECK(page_strips(d, banks, 0, 1, 1, at, &count) == 2 && count == 1 && at[0] == 1);
+    CHECK(page_strips(d, banks, 3, 0, 16, at, &count) == 1 && count == 0);
+    bank_remove(&banks[0], 0);
+    CHECK(banks[0].count == 2 && strcmp(banks[0].keys[0], "dca9") == 0);
+    const std::string form = "desk=desk1&port=8443&token=relay_x&a=17%2C1&b=&c=128";
+    CHECK(banks_from_form(form.c_str(), back) && back[0].count == 2 && strcmp(back[0].keys[0], "in17") == 0 && back[1].count == 0 &&
+          strcmp(back[2].keys[0], "in128") == 0);
+    for (const char *more : {",128", ",129", ",", "x"}) {
+        CHECK(!banks_from_form((form + more).c_str(), back));
+    }
+    Bank full;
+    for (int i = 1; i <= kBankStrips; ++i) {
+        char key[kKeyBytes];
+        snprintf(key, sizeof key, "smtx%d", i);
+        CHECK(bank_add(&full, key));
+    }
+    CHECK(!bank_add(&full, "in1"));
+    for (Bank &b : banks) {
+        b = full;
+    }
+    banks_write(banks, text);
+    CHECK(banks_read(text, back) && back[2].count == kBankStrips);   // the longest there can be
+
+    // What is asked carries what was shown, and what was not known is never changed.
+    char out[256];
+    Job j;
+    j.action = Action::level;
+    snprintf(j.strip, sizeof j.strip, "in17");
+    j.value = -5;
+    CHECK(job_json(j, out, sizeof out) == 0);
+    j.was_has_db = true;
+    j.was_db10 = -100;
+    CHECK(job_json(j, out, sizeof out) > 0 && strcmp(out, R"(,"action":"level","strip":"in17","value":-0.5,"was":-10.0)") == 0);
+    CHECK(!unmoved(j, d));
+    snprintf(j.strip, sizeof j.strip, "in1");
+    j.was_db10 = -5;
+    CHECK(unmoved(j, d));
+    j.value = 101;
+    CHECK(job_json(j, out, sizeof out) == 0);
+    j = Job();
+    snprintf(j.strip, sizeof j.strip, "in1");
+    CHECK(job_json(j, out, sizeof out) == 0);
+    j.was_on = tri::on;
+    CHECK(job_json(j, out, sizeof out) > 0 && strcmp(out, R"(,"action":"mute","strip":"in1","value":false,"was":true)") == 0 && unmoved(j, d));
+    j.was_on = tri::off;
+    CHECK(!unmoved(j, d));
+    j.action = Action::send;
+    j.on = true;
+    j.value = -900;
+    snprintf(j.to, sizeof j.to, "mix1");
+    CHECK(job_json(j, out, sizeof out) == 0);   // Relay refuses a send that is on with no level
+    j.value = -60;
+    CHECK(job_json(j, out, sizeof out) > 0 && strstr(out, R"("to":"mix1","on":true,"db":-6.0,"was":{"on":false,"db":null})"));
+    j = Job();
+    j.action = Action::phantom;
+    j.input = 4;
+    CHECK(job_json(j, out, sizeof out) == 0 && risky(j.action) && needs_full(j.action));
+    j.was_on = tri::off;
+    j.on = true;
+    CHECK(job_json(j, out, sizeof out) > 0 && strcmp(out, R"(,"action":"preamp","n":4,"value":{"phantom":true},"was":{"phantom":false},"confirm":true)") == 0);
+    j.action = Action::name;
+    j.input = 0;
+    snprintf(j.strip, sizeof j.strip, "in4");
+    snprintf(j.text, sizeof j.text, "a\"b");
+    CHECK(job_json(j, out, sizeof out) == 0);
+    CHECK(job_json(j, out, 8) == 0 && !needs_full(Action::send) && needs_full(Action::scene));
+
+    char req[768];
+    const std::string id(32, 'a'), key(32, 'b');
+    CHECK(request(req, sizeof req, "10.0.0.5", 8443, "sends", id.c_str(), key.c_str(), R"(,"to":"mix1")", "1.0.0") > 0);
+    const char *body = strstr(req, "\r\n\r\n") + 4;
+    char length[40];
+    snprintf(length, sizeof length, "Content-Length: %u\r\n", static_cast<unsigned>(strlen(body)));
+    CHECK(strncmp(req, "POST /mixer/_panel/sends HTTP/1.1\r\n", 35) == 0 && strstr(req, length) && strstr(body, R"("to":"mix1"})"));
+    CHECK(request(req, sizeof req, "10.0.0.5", 8443, "wall", id.c_str(), "short", "", "1.0.0") == 0);
+    CHECK(request(req, 100, "10.0.0.5", 8443, "wall", id.c_str(), key.c_str(), "", "1.0.0") == 0);
+
+    auto state = [](const char *s) {
+        char name[24];
+        return read_state(s, strlen(s), name, sizeof name);
+    };
+    CHECK(state(R"({"state":"ok"})") == Phase::ok && state(R"({"state":"pair","name":"FOH"})") == Phase::pair &&
+          state(R"({"state":"expired"})") == Phase::expired && state(R"({"state":"unpaired"})") == Phase::revoked &&
+          state(R"({"state":"no_desk"})") == Phase::no_desk && state(R"({"state":"o)") == Phase::unreachable && state("[]") == Phase::unreachable);
+    for (int p = 0; p <= static_cast<int>(Phase::not_offered); ++p) {
+        const Phase phase = static_cast<Phase>(p);
+        CHECK((phase_text(phase) == nullptr) == (phase == Phase::off || phase == Phase::ok));
+    }
+
+    // Sends and scenes.
+    static Sends sends;
+    const char *s = R"({"to":"mix1","name":"Wedge","sends":{"in1":{"on":true,"pre":null,"db":-6.5},"in2":{"on":false,"pre":true,"db":null}}})";
+    CHECK(parse_sends(&sends, s, strlen(s), 7) && strcmp(sends.name, "Wedge") == 0 && sends.in[1].on == tri::on && sends.in[1].pre == tri::unknown &&
+          sends.in[1].db10 == -65 && !sends.in[2].has_db && sends.in[2].pre == tri::on && sends.in[3].on == tri::unknown && sends.at == 7);
+    CHECK(!parse_sends(&sends, s, strlen(s) - 1, 7) && sends.at == 0);
+    static Scenes scenes;
+    s = R"({"scene":1,"most":500,"scenes":[[1,"Walk in"],[2,null],["x","y"],[40,"Sermon"]]})";
+    CHECK(parse_scenes(&scenes, s, strlen(s)) && scenes.count == 3 && scenes.most == 500 && scenes.list[1].name[0] == '\0' &&
+          scenes.list[2].n == 40 && strcmp(scenes.list[2].name, "Sermon") == 0);
+
+    // An input's processing: bypassed and unknown are told apart.
+    static Channel c;
+    s = R"({"channel":17,"source":"I/O Port 1 socket 34","socket":{"socket":"local","n":4},"preamp":{"gain":40.21,"pad":false,"phantom":true},)"
+        R"("level":{"fader":-0.5,"muted":true,"main":true,"pan":-12,"meter":-41.5},"hpf":{"in":true,"hz":100,"slope":"18 dB"},"lpf":null,)"
+        R"("gate":{"in":false,"type":"Gate","threshold":-30},"comp":{"in":true,"type":"Opto","read":false},"delay":{"in":false,"ms":0},)"
+        R"("peq":{"in":false,"bands":[{"db":6,"hz":1000,"width":"1","type":"Bell","in":true},{"db":-3,"hz":8000,"width":"1","type":"HF shelf","in":false}]},)"
+        R"("groups":["Band"],"dcas":[1,9],"mute_groups":null,"fx":[{"n":5,"db":-6}]})";
+    CHECK(parse_channel(&c, 17, s, strlen(s)) && c.socket && c.gain10 == 402 && c.pad == tri::off && c.phantom == tri::on && c.main == tri::on);
+    CHECK(c.has_dcas && c.dcas == 0x101 && !c.has_mutes && c.peq == tri::off && c.bands == 2);
+    CHECK(strstr(c.page[0].values, "I/O Port 1 socket 34\n+40.2 dB\nOff\nOn\nNot known"));
+    CHECK(strstr(c.page[1].values, "Bypassed\nGate\n-30.0 dB") && strstr(c.page[1].values, "In\nOpto\nRelay reads"));
+    CHECK(strstr(c.page[2].values, "1.00 kHz, +6.0 dB, Bell, In") && strstr(c.page[2].values, "HF shelf, Bypassed"));
+    CHECK(strstr(c.page[3].values, "In\n100 Hz\n18 dB\nNot known"));
+    CHECK(strstr(c.page[4].values, "Assigned\nLeft 12\nBand\n1, 9\nNot known\n5"));
+    for (const Page &p : c.page) {
+        int names = 0, values = 0;
+        for (const char *t = p.names; *t; ++t) {
+            names += *t == '\n';
+        }
+        for (const char *t = p.values; *t; ++t) {
+            values += *t == '\n';
+        }
+        CHECK(names == values);
+    }
+    CHECK(fabs(eq_gain(c, 1000) - 6) < 0.01 && fabs(eq_gain(c, 20)) < 0.1 && fabs(eq_gain(c, 15000)) < 0.1);
+    c.band[1].in = true;
+    CHECK(fabs(eq_gain(c, 20000) + 3) < 0.2);
+    CHECK(!parse_channel(&c, 1, s, strlen(s)) && c.n == 0 && !parse_channel(&c, 17, s, strlen(s) - 1));
+    CHECK(fabs(octaves_of("1/4") - 0.25) < 1e-9 && fabs(octaves_of("0.3") - 0.3) < 1e-9 && octaves_of("") == 1);
+
+    CHECK(drag(0, -1000, 500) == 100 && drag(0, 1000, 500) == -600 && drag(-100, 50, 700) == -150 && drag(5, 3, 0) == 5);
+}
+#endif
+
 void check_desk()
 {
 #if defined(RELAY_NATIVE_BOARD_GUITION_JC8012P4A1C)
-    {
-        mixer::Config c;
-        std::string form = "desk=desk1&port=8443&pin=" + std::string(64, 'a') + "&token=relay_" + std::string(43, 'X') + "&a=17%2C1&b=&c=128";
-        CHECK(mixer::configure(c, form.c_str()));
-        CHECK(!strcmp(c.ref, "01a117c8a7c47c70"));
-        CHECK(!mixer::configure(c, (form + ",128").c_str()));
-        CHECK(!mixer::configure(c, (form + ",129").c_str()));
-        CHECK(!mixer::configure(c, ("desk=../&" + form).c_str()));
-        CHECK(!mixer::configure(c, ("token=x%0D%0A&" + form).c_str()));
-        const char *json = R"({"view":"wall","connected":true,"strips":[{"n":1,"name":"Lead","db":-0.5,"muted":true},{"n":17,"name":"Keys","muted":null}]})";
-        mixer::Wall w{};
-        CHECK(mixer::parse_wall(w, json, strlen(json)));
-        desk_state snap;
-        mixer::pick(w, 1, c.banks[0], snap);
-        CHECK(snap.count == 2 && !strcmp(snap.tiles[0].num, "17") && snap.tiles[0].mute == desk_mute::unknown);
-        CHECK(snap.tiles[1].db10 == -5 && snap.tiles[1].mute == desk_mute::muted);
-        CHECK(mixer::drag(0, -1000, 500) == 100 && mixer::drag(0, 1000, 500) == -600);
-        char out[384];
-        CHECK(mixer::command(out, sizeof out, mixer::Action::level, 17, -5));
-        CHECK(!strcmp(out, R"({"action":"level","strip":"in17","value":-0.5})"));
-        CHECK(mixer::command(out, sizeof out, mixer::Action::mute, 1, 0) && strstr(out, "false"));
-        CHECK(!mixer::command(out, sizeof out, mixer::Action::level, 0, 5));
-        CHECK(!mixer::command(out, sizeof out, mixer::Action::level, 1, 101));
-        const char *detail = R"({"channel":17,"hpf":{"in":true,"hz":100},"peq":{"in":false,"bands":[{"db":-1.5,"hz":350}]}})";
-        CHECK(mixer::processing(detail, strlen(detail), 17, out, sizeof out));
-        CHECK(strstr(out, "100 Hz") && strstr(out, "PEQ OUT") && strstr(out, "-1.5 dB") && strstr(out, "Gate --"));
-        CHECK(!mixer::processing(detail, strlen(detail), 1, out, sizeof out));
-    }
+    check_mixer();
 #endif
     CHECK(kFeedWall == 14 && kFeedMics == 15 && kFeedLast >= kFeedMics);
     const char *pick = "0123456789abcdef:2";

@@ -133,7 +133,23 @@ pub fn clean_settings(raw: &Value) -> Value {
         }
     }
     let style = raw["names"]["style"].as_str().filter(|s| matches!(*s, "first" | "full" | "last")).unwrap_or("first");
-    json!({"desks": desks, "watchdog": watchdog, "baselines": baselines, "patches": patches, "names": {"style": style}})
+    let mut out = json!({"desks": desks, "watchdog": watchdog, "baselines": baselines, "patches": patches, "names": {"style": style}});
+    // The touch panels paired with a desk (#1276). Absent until one is, so an older file reads as it was.
+    let panels = crate::pairing::clean(&raw["panels"], &by_id);
+    if !panels.is_empty() {
+        out["panels"] = Value::Object(panels);
+    }
+    out
+}
+
+/// What a browser or a network snapshot may hold: everything but the paired panels. A pairing that was taken back must not return with an
+/// older snapshot.
+pub fn public(s: &Value) -> Value {
+    let mut out = s.clone();
+    if let Some(o) = out.as_object_mut() {
+        o.remove("panels");
+    }
+    out
 }
 
 /// A new desk's id: `d` and seven characters of a UUID.

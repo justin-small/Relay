@@ -1,7 +1,7 @@
 //! Reading one Avantis input's processing ([`crate::channel`]) on a connection of its own, opened for the reading and closed after it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -31,13 +31,26 @@ const QUEUE: Duration = Duration::from_secs(10);
 pub struct Readings {
     turn: tokio::sync::Mutex<()>,
     last: Mutex<HashMap<(String, u16), (Instant, Value)>>,
+    /// The inputs' meters being followed, by desk. A feed ends with the last panel that follows it.
+    meters: Mutex<HashMap<String, Weak<Meters>>>,
 }
+
+/// Bus readings are kept beside the channels', numbered from here.
+const BUS_KEYS: u16 = 1000;
+pub const NO_BUS: &str = "Relay cannot tell which of the desk's mixes that is.";
+/// Meters older than this are not shown.
+const STALE: Duration = Duration::from_secs(2);
 
 impl Readings {
     fn fresh(&self, key: &(String, u16)) -> Option<Value> {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         last.retain(|_, (at, _)| at.elapsed() < FRESH);
         last.get(key).map(|(_, v)| v.clone())
+    }
+
+    /// Read the desk again next time, whatever was read a moment ago: before a change is compared with it, and after one.
+    pub fn forget(&self, desk: &Desk) {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner).retain(|(id, _), _| id != desk.id());
     }
 
     pub async fn read(&self, desk: &Desk, n: u16) -> Result<Value, &'static str> {
@@ -58,6 +71,118 @@ impl Readings {
         self.last.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (Instant::now(), v.clone()));
         Ok(v)
     }
+
+    /// What every input sends to the mix `to` (`mix3`, `smix1`): `{"in1": {"on", "pre", "db"}, …}`.
+    pub async fn read_bus(&self, desk: &Desk, to: &str) -> Result<Value, &'static str> {
+        let (driver, model) = (&desk.driver, desk.mirror.model);
+        if model.id != "avantis" {
+            return Err(NOT_THIS_DESK);
+        }
+        if !driver.cfg.ahnet {
+            return Err(TURNED_OFF);
+        }
+        let bus = bus_of(model, &desk.mirror.read(), to).ok_or(NO_BUS)?;
+        let key = (desk.id().to_owned(), BUS_KEYS + bus);
+        let _turn = tokio::time::timeout(QUEUE, self.turn.lock()).await.map_err(|_| BUSY)?;
+        if let Some(v) = self.fresh(&key) {
+            return Ok(v);
+        }
+        let inputs = u16::try_from(model.count("in")).unwrap_or(96);
+        let v = read_bus(driver, bus, inputs).await.ok_or(NO_ANSWER)?;
+        self.last.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (Instant::now(), v.clone()));
+        Ok(v)
+    }
+
+    /// Follow the inputs' meters while the answer is held, on one connection for everyone who does. `None` for a desk Relay cannot read them
+    /// from this way.
+    pub fn meters(&self, desk: &Arc<Desk>) -> Option<Arc<Meters>> {
+        if desk.mirror.model.id != "avantis" || !desk.driver.cfg.ahnet {
+            return None;
+        }
+        let mut all = self.meters.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|_, m| m.strong_count() > 0);
+        if let Some(m) = all.get(desk.id()).and_then(Weak::upgrade).filter(|m| Arc::ptr_eq(&m.driver, &desk.driver)) {
+            return Some(m);
+        }
+        let heard: Arc<Mutex<Option<(Instant, Levels)>>> = Arc::default();
+        let (driver, into) = (Arc::clone(&desk.driver), Arc::clone(&heard));
+        let task = tokio::spawn(async move {
+            loop {
+                let _ = follow_meters(&driver, &into).await;
+                tokio::time::sleep(driver.tuning.ahnet_retry).await;
+            }
+        });
+        let m = Arc::new(Meters { heard, driver: Arc::clone(&desk.driver), task });
+        all.insert(desk.id().to_owned(), Arc::downgrade(&m));
+        Some(m)
+    }
+}
+
+type Levels = Vec<Option<f64>>;
+
+/// The inputs' meters of one desk, read for as long as somebody holds this.
+pub struct Meters {
+    heard: Arc<Mutex<Option<(Instant, Levels)>>>,
+    driver: Arc<Driver>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Meters {
+    /// Input `n`'s level (from 1), before its fader; `None` when the desk has not said lately.
+    pub fn level(&self, n: u32) -> Option<f64> {
+        let heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, levels) = heard.as_ref()?;
+        let i = usize::try_from(n).ok()?.checked_sub(1)?;
+        levels.get(i).copied().flatten().filter(|_| at.elapsed() < STALE)
+    }
+}
+
+impl Drop for Meters {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn follow_meters(d: &Driver, into: &Mutex<Option<(Instant, Levels)>>) -> Option<()> {
+    let stream = d.net.connect_tcp(TRAFFIC, &d.cfg.host, d.tuning.ahnet_port, d.tuning.connect_timeout).await.ok()?;
+    let mut link = Link::open(stream, d.tuning.pace).await?;
+    let found = link.gather(channel::meters_look_up()).await?;
+    let ask = channel::meters_follow(&found)?;
+    link.wr.write_all(&ask.bytes).await.ok()?;
+    loop {
+        // The desk sends about fifty frames a second: one that has stopped is asked again.
+        tokio::time::timeout(ROUND, link.more()).await.ok()??;
+        while let Some(f) = channel::next(&mut link.buf) {
+            if let Some(levels) = channel::input_levels(&f) {
+                *into.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), levels));
+            }
+        }
+    }
+}
+
+/// Where the desk's mixer keeps the mix `key`, from 0: the order of [`buses`]. `None` when that order is not known.
+fn bus_of(model: &Model, state: &State, key: &str) -> Option<u16> {
+    let have = |kind: &str| -> Vec<String> {
+        (1..=model.count(kind)).map(|n| format!("{kind}{n}")).filter(|k| state.strip(k).is_some_and(|s| s.name.is_some())).collect()
+    };
+    if !have("sgrp").is_empty() {
+        return None;
+    }
+    let (groups, mixes) = (have("grp").len(), have("mix"));
+    let at = match mixes.iter().position(|k| k == key) {
+        Some(i) => groups + i,
+        None => groups + mixes.len() + 2 * have("smix").iter().position(|k| k == key)?,
+    };
+    u16::try_from(at).ok()
+}
+
+async fn read_bus(d: &Driver, bus: u16, inputs: u16) -> Option<Value> {
+    let stream = d.net.connect_tcp(TRAFFIC, &d.cfg.host, d.tuning.ahnet_port, d.tuning.connect_timeout).await.ok()?;
+    let mut link = Link::open(stream, d.tuning.pace).await?;
+    let found = link.gather(channel::mixer_look_up()).await?;
+    let asks = channel::bus_values(bus, inputs, &found);
+    let got = if asks.is_empty() { return None } else { link.gather(asks).await? };
+    Some(channel::bus_sends(bus, inputs, &got))
 }
 
 fn buses(model: &Model, state: &State) -> Buses {

@@ -386,10 +386,22 @@ With **Audio Mixers** on, a panel can show:
 - **_Desk name_ wall 1, 2, …**: sixteen channel strips of one desk, with names,
   levels and mutes.
 
-The **Status** view also lists the current scene's mics. Desk views only show a
-desk; nothing on the panel changes it. Anyone on your network can read them,
-including the names of the people on the mics. They do not answer through
-remote access.
+The **Status** view also lists the current scene's mics. Anyone on your network
+can read these views, including the names of the people on the mics. They do not
+answer through remote access.
+
+On a 10-inch panel, a desk's wall can also become a mixer:
+
+1. Set the desk's wall as the panel's only feed and tap **Pair this panel**. The
+   panel shows a code.
+2. In Relay, open **Audio Mixers**, then **Panels**. Check that the code is the
+   same.
+3. Choose what the panel may do and pair it. You need to be allowed to manage
+   Audio Mixers.
+
+To change something on the desk, hold **Hold to mix** first. It locks again after
+60 seconds without a touch. To take the mixer away from a panel, unpair it on the
+same page.
 
 ### Recording and scenes
 

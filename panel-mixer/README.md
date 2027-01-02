@@ -1,31 +1,64 @@
 # Sound desk on the Guition JC8012P4A1C
 
-[Try the interactive preview](preview.html) with sample data. Select Bank A, tap Lead vocal, then hold **Hold to mix**. Drag the silver cap or tap the mute indicator. The preview has no network connection. Its example banks and readings reset on reload.
+A full-screen **Sound desk** wall on the 10.1" panel can be paired with its desk, and is then a mixer. Split panes, Micboard and
+the CrowPanel 7" stay read-only. What each desk allows, and what Relay cannot do yet, is in
+[docs/desk-control.md](../docs/desk-control.md).
 
-## One-time setup
+The [preview page](preview.html) shows the strips with sample data in a browser. It was made for the first version, so its
+toolbar is not the one on the panel.
 
-The full-screen Sound desk view can control one configured desk. Other desks, split panes and Micboard remain read-only. The mixer uses the same Relay host as the panel and connects to its HTTPS operator port.
+## Pair the panel
 
-1. In Relay, enable Audio Mixers and check that your desk is connected. For Avantis, enable AH-Net to read processing and populate the faders. While signed in to Relay, open `/api/admin/audio_mixers` on the operator site. Find the matching `name` under `settings.desks` and copy its `id`. The display name and the desk ID are different.
-2. Record the operator HTTPS port, usually 443 or 8443. Get the SHA-256 fingerprint from Relay's trusted operator certificate. On the server, from the Relay data directory, run the command below. Use the 64 hex digits after the equals sign, without colons.
+1. In Relay, turn **Audio Mixers** on and check that the desk is connected. For an Avantis, turn on AH-Net for the desk: it is
+   how Relay reads faders, sends, meters and processing.
+2. On the panel, choose the desk's wall (_Desk name_ wall 1) as the only feed and tap **Pair this panel**. It shows a code.
+3. In Relay, open **Audio Mixers → Panels**. Check that the code is the one on the panel, choose what the panel may do, and pair it.
 
-   ```sh
-   openssl x509 -in certs/admin.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':'
-   ```
+   | Access | The panel can |
+   |---|---|
+   | Monitor | watch the whole desk |
+   | Mix | also move faders, mutes and sends |
+   | Full | also set names, colours, assignments, preamps and 48V, and recall scenes |
 
-3. Create a dedicated Relay API token limited to `audio_mixers.view` and `audio_mixers.control`. Keep it private. The token has the scope of those permissions across the issuing account's authorised desks. The firmware targets only the configured desk.
-4. Hold BOOT for five seconds and release. Join the panel's temporary Wi-Fi using its displayed password. Open [the mixer setup page](http://192.168.4.1/mixer) in a browser on that network. The setup page uses HTTP over the panel's private Wi-Fi. Only enter the token when connected directly to the intended panel. The panel stores it in NVS and never displays it again.
-5. Enter the desk ID, HTTPS port, fingerprint and token. Give each bank up to 16 unique input numbers from 1 to 128, separated by commas without spaces. Entries appear in the order entered. For example, use `11,12,13,14,17,18` for vocals, `1,2,3,4,5,6` for drums and `9,10,15,16` for playback. Empty banks are allowed. Missing inputs are skipped.
-6. Save, restart the panel and select **Sound desk** for that desk as the only pane. Confirm the channel names and order before enabling control. Test first on an unused channel with its output isolated.
+The code lasts 10 minutes. The panel is paired with that one desk, and Relay checks the access on every change. Access can be
+changed, or the panel unpaired, on the same page; an unpaired panel stops at once.
 
-Saving replaces the full configuration. Re-enter all fields when changing banks, replacing a token or updating the certificate. To remove access, revoke the token in Relay, choose **Forget this mixer** on the setup page and restart. A factory reset also clears the panel's stored settings.
+| The panel says | What to do |
+|---|---|
+| The code is too old | Tap **Pair again** |
+| No longer paired | An operator unpaired it. Tap **Pair again** to ask for it |
+| Relay's certificate is not the one… | Nothing was sent. Renewing the certificate with the same key does not cause this. If Relay was moved or reinstalled, tap **Pair again**; if not, find out why first |
+| Paired with another sound desk | Choose that desk's wall, or tap **Pair again** to pair with this one instead |
+| Relay did not answer | It keeps trying |
+
+A factory reset clears the pairing and the banks. Unpair the panel in Relay as well.
+
+## Panels set up with an API token
+
+Earlier firmware used a form with a desk ID, a certificate fingerprint and a Relay API token. The form is gone. After the update:
+
+1. Banks A, B and C are kept. The token is not used any more.
+2. Pair the panel as above. The token is then erased from the panel.
+3. **Revoke the token in Relay**, in the account that made it: erasing it from the panel does not stop a copy from working.
 
 ## Using the mixer
 
-- Tap a channel name to see the selected input's high-pass filter, gate and compressor thresholds, delay and four PEQ bands. **Refresh** requests a new snapshot. Processing is read-only. Delay timing is inferred from the Avantis sample rate. Dashes indicate unavailable values.
-- Hold **Hold to mix** until **Stop mixing** appears. Tap **OPEN** to mute or **MUTED** to unmute. A question mark means the mute state is unknown and cannot be toggled.
-- Drag from a silver cap. Its local dB readout follows your finger. Release to send a single change between −60 and +10 dB. A missing cap means Relay has no known level. The scale marks unity in green. The bottom represents −60 dB or below. Use mute for silence.
-- Wait for a pending request to finish before the next action. **Sent** means Relay accepted the request. Check the desk for confirmation. The panel does not retry a write automatically.
-- **Stop mixing**, changing pages or banks, a locked panel, lost connection, or 60 seconds of inactivity disables writes. A certificate mismatch requires checking the server identity before updating the pin.
+- **Strips.** Tabs for inputs, groups, mixes, FX, matrix, main, DCAs and mute groups, and the banks A, B and C. Tap a strip to
+  select it. A `?` or `--` means the desk has not said: such a strip cannot be changed.
+- **Mixing.** Hold **Hold to mix** until it says **Stop mixing**. Drag a silver cap and let go to set the level (−60 to +10 dB);
+  tap **OPEN** or **MUTED** to switch it. It locks again after 60 seconds without a touch, when the layer, page or bank changes,
+  when the panel is locked, and when Relay or the desk goes away.
+- **Meters.** Shown when Relay has them, with the peak held. A clip lamp lights only on desks whose meters are dBFS.
+- **Sends on faders.** Select a mix and tap **Sends**. The orange line names the mix, each strip shows its send's level, on or off
+  and PRE or POST, and **Back to main mix** returns. Each panel chooses its own mix. Turn a send on before moving its level. One at -∞ is
+  turned on by raising it. A drag goes no lower than -60 dB, so use **ON** and **OFF** to silence a send.
+- **Channel.** Select an input and tap **Channel** for its preamp, dynamics, EQ curve, filters, delay and routing. Gain, pad, 48V and
+  assignments can be set there where the desk allows it. The rest is view only.
+- **Scenes.** Tap one and confirm.
+- **Banks.** **Edit banks** changes them on the panel: up to 16 strips of any kind in each, in any order.
 
-The downloaded IPA and extracted files are local references only. The firmware draws its own controls.
+**Somebody else at the desk.** Each change says what the panel was showing. If the value has moved, Relay refuses it and says so.
+Nothing is sent twice or after a reconnect. Names and colours are the exception: the last one sent wins. **Sent** means that Relay passed the change on; the strip moves
+when the desk reports it.
+
+Every change is in Relay's audit log with the panel's name.

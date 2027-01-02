@@ -366,6 +366,54 @@
     });
   }
 
+  // ------------------------------------------------------------------------------------------ touch panels paired with a desk
+  const ACCESS = { monitor: 'Monitoring only', mix: 'Monitoring, faders, mutes and sends', full: 'Everything: also names, colours, assignments, preamps and scenes' };
+  let panelSig = '';
+  function panelRow(p) {
+    const row = el('div', 'lrow');
+    const info = el('div', 'grow');
+    const desk = data.desks.filter(function (d) { return d.id === (p.code ? p.wants : p.desk); })[0];
+    const deskName = desk ? desk.name : 'a desk that was removed';
+    info.appendChild(el('div', 'strong', p.name));
+    info.appendChild(el('div', 'note', p.code ? 'Asks for ' + deskName + '. Its screen must show ' + p.code : 'Paired with ' + deskName));
+    row.appendChild(info);
+    const access = el('select', { className: 'sm', ariaLabel: 'What ' + p.name + ' may do' });
+    Object.keys(ACCESS).forEach(function (k) { access.appendChild(el('option', { value: k, text: ACCESS[k] })); });
+    // A waiting panel starts at the least: the operator gives it more on purpose.
+    access.value = p.code ? 'monitor' : p.access;
+    row.appendChild(access);
+    const url = function (did) { return '/api/admin/audio_mixers/' + encodeURIComponent(did) + '/panels/' + encodeURIComponent(p.id); };
+    if (p.code) {
+      row.appendChild(button('Pair', async function () {
+        data = await api('POST', url(p.wants), { code: p.code, access: access.value }); paint();
+      }, 'primary sm'));
+    } else {
+      access.onchange = function () {
+        say('');
+        api('PUT', url(p.desk), { access: access.value }).then(function (got) { data = got; paint(); })
+          .catch(function (e) { access.value = p.access; say(e.message); });
+      };
+    }
+    if (p.paired) {
+      row.appendChild(button('Unpair', async function () {
+        if (!(await relayUI.confirm('Unpair ' + p.name + '? It stops showing and changing the desk at once.'))) return;
+        data = await api('DELETE', url(p.desk)); paint();
+      }, 'danger sm'));
+    }
+    return row;
+  }
+  function panelForm() {
+    const list = data.panels || [];
+    // Redrawn only when it changed: an access being chosen is not reset by a meter.
+    const sig = JSON.stringify([list, data.desks.map(function (d) { return [d.id, d.name]; })]);
+    if (sig === panelSig) return;
+    panelSig = sig;
+    const host = $('amPanelRows');
+    host.textContent = '';
+    if (!list.length) host.appendChild(el('p', 'note', 'No panel is paired or waiting.'));
+    list.forEach(function (p) { host.appendChild(panelRow(p)); });
+  }
+
   // ------------------------------------------------------------------------------------------ I/O patch from a show file
   let patchSig = '';
   function patchTable(heads, rows) {
@@ -508,8 +556,8 @@
     $('amChannel').dispatchEvent(new CustomEvent('am:state', { detail: data.desks }));
     $('amNames').hidden = !can('audio_mixers.control');
     const manage = can('audio_mixers.manage');
-    $('amWatch').hidden = !manage; $('amSetup').hidden = !manage;
-    if (manage) { watchForm(); deskForm(); patchForm(); } else { $('amPatch').hidden = true; }
+    $('amWatch').hidden = !manage; $('amSetup').hidden = !manage; $('amPanels').hidden = !manage;
+    if (manage) { watchForm(); deskForm(); panelForm(); patchForm(); } else { $('amPatch').hidden = true; }
   }
 
   $('amPreview').onclick = function () { say(''); preview().catch(function (e) { say(e.message); }); };

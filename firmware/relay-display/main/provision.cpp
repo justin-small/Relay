@@ -21,7 +21,6 @@
 #include "freertos/task.h"
 #include "net.h"
 #include "panel_format.h"
-#include "mixer_client.h"
 #include "screen.h"
 #include "sdkconfig.h"
 #include "settings.h"
@@ -901,40 +900,6 @@ esp_err_t not_found_to_page(httpd_req_t *req, httpd_err_code_t)
     return httpd_resp_send(req, nullptr, 0);
 }
 
-#if CONFIG_IDF_TARGET_ESP32P4
-// Only the panel's temporary, password-protected setup AP. Never echo stored credentials.
-esp_err_t setup_mixer(httpd_req_t *req)
-{
-    if (!peer_is_setup_client(req)) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Join the setup network.");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'");
-    if (req->method == HTTP_GET) {
-        return httpd_resp_sendstr(req, R"HTML(<!doctype html><meta name="viewport" content="width=device-width">
-<title>Relay mixer</title><h1>Sound desk</h1>
-<form method="post" autocomplete="off">
-<p>Desk ID <input required name="desk" maxlength="24" placeholder="desk1"></p>
-<p>Relay HTTPS port <input required name="port" type="number" min="1" max="65535" value="443"></p>
-<p>Relay certificate SHA-256 (64 hex digits, no colons)<br><input required name="pin" minlength="64" maxlength="64"></p>
-<p>Scoped Relay API token <input required name="token" type="password" autocomplete="new-password"></p>
-<p>Enter up to 16 input numbers per bank, separated by commas without spaces.</p>
-<p>Bank A <input name="a" placeholder="1,2,17,18"></p>
-<p>Bank B <input name="b" placeholder="8,9,11"></p>
-<p>Bank C <input name="c" placeholder="41,42"></p>
-<button>Save mixer settings</button></form>
-<hr><form method="post"><button name="clear" value="yes">Forget this mixer</button></form>)HTML");
-    }
-    char origin[80] = {}, host[64] = {};
-    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof host) != ESP_OK ||
-        strcmp(host, "192.168.4.1") || httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin) != ESP_OK ||
-        strcmp(origin, "http://192.168.4.1")) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Open the form on this panel.");
-    const bool ok = req->content_len > 0 && req->content_len <= kBodyMax && read_body(req, req->content_len) &&
-                    strlen(s_body) == req->content_len && mixer::save(s_body);
-    memset(s_body, 0, sizeof s_body);
-    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Check the desk, certificate, token and banks.");
-    return httpd_resp_sendstr(req, "Settings saved. Restart the panel to apply them.");
-}
-#endif
-
 esp_err_t start_http()
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -959,12 +924,6 @@ esp_err_t start_http()
     const httpd_uri_t configure = {"/configure", HTTP_POST, handle_configure, nullptr};
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_http, &root), TAG, "setup page route");
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_http, &configure), TAG, "setup form route");
-#if CONFIG_IDF_TARGET_ESP32P4
-    const httpd_uri_t mixer_page = {"/mixer", HTTP_GET, setup_mixer, nullptr};
-    const httpd_uri_t mixer_save = {"/mixer", HTTP_POST, setup_mixer, nullptr};
-    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_http, &mixer_page), TAG, "mixer page");
-    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_http, &mixer_save), TAG, "mixer settings");
-#endif
     ESP_RETURN_ON_ERROR(httpd_register_err_handler(s_http, HTTPD_404_NOT_FOUND, not_found_to_page), TAG,
                         "setup page redirect");
     start_dns();

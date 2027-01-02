@@ -24,7 +24,9 @@ pub mod finds;
 pub mod mirror;
 pub mod models;
 pub mod osc;
+pub mod pairing;
 pub mod panel;
+mod panel_routes;
 pub mod routes;
 pub mod service;
 pub mod settings;
@@ -62,7 +64,7 @@ pub const MANIFEST: Manifest = Manifest {
     settings_key: KEY,
     guide: "https://github.com/justin-small/relay#audio-mixers",
     uses: &["planning_center", "crew", "dante"],
-    route_prefixes: &["/api/admin/audio_mixers"],
+    route_prefixes: &["/api/admin/audio_mixers", "/mixer"],
     renamed_from: "",
     section: "Sound",
 };
@@ -202,6 +204,15 @@ impl Module for AudioMixers {
         settings::clean_settings(raw)
     }
 
+    fn public(&self, settings: &Value) -> Value {
+        settings::public(settings)
+    }
+
+    /// A paired panel's requests carry its key and move a desk: on the HTTPS operator port only.
+    fn panel_prefixes(&self) -> &'static [&'static str] {
+        &["/mixer"]
+    }
+
     fn admin_pages(&self) -> &'static [AdminPage] {
         PAGES
     }
@@ -230,7 +241,15 @@ impl Module for AudioMixers {
     }
 
     fn attach(&self, host: &Host) {
-        let ctx = Ctx { host: host.clone(), service: Service::new(host.clone(), self.tuning.clone()), bench: Arc::default(), readings: Arc::default() };
+        let ctx = Ctx {
+            host: host.clone(),
+            service: Service::new(host.clone(), self.tuning.clone()),
+            bench: Arc::default(),
+            readings: Arc::default(),
+            pending: Arc::default(),
+            mixing: Arc::default(),
+            following: Arc::new(Semaphore::new(panel::STREAMS_MAX)),
+        };
         let _ = self.ctx.set(ctx);
     }
 
@@ -284,6 +303,7 @@ impl Module for AudioMixers {
                 c.host.withdraw_all(PANEL_OWNER);
                 c.host.withdraw_all(TRACE_OWNER);
                 c.service.withdraw_routes();
+                c.pending.clear();
                 c.service.stop().await;
                 c.host.withdraw_all(MANIFEST.id);
             }

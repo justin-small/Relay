@@ -59,6 +59,7 @@ room_offers s_room;              // button pages (#380), tallies (#246) and pagi
 room_offers s_room_parsed;
 std::atomic<uint16_t> s_paging_port{0};
 std::atomic<uint16_t> s_intercom_port{0};
+std::atomic<uint16_t> s_desk_port{0};
 EXT_RAM_BSS_ATTR feed_options s_combined;
 EXT_RAM_BSS_ATTR feed_options s_parsed;
 
@@ -192,6 +193,7 @@ bool take_targets(const char *json)
         memcpy(&s_room, &s_room_parsed, sizeof s_room);
         s_paging_port = s_room.paging_port;
         s_intercom_port = s_room.intercom_port;
+        s_desk_port = s_room.desk_port;
         changed = true;
     }
     return changed;
@@ -523,6 +525,11 @@ bool feeds_relay_url(char *out, size_t cap)
 uint16_t feeds_intercom_port()
 {
     return s_intercom_port;
+}
+
+uint16_t feeds_desk_port()
+{
+    return s_desk_port;
 }
 
 uint16_t feeds_paging_port()

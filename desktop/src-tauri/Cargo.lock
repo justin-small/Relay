@@ -6562,6 +6562,7 @@ dependencies = [
  "futures-core",
  "http-body-util",
  "relay-core",
+ "ring",
  "serde_json",
  "tokio",
  "tracing",
