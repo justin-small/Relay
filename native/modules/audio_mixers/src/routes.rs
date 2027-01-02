@@ -19,8 +19,9 @@ use relay_core::Host;
 use serde_json::{json, Value};
 
 use crate::bench;
-use crate::channel_read::{Readings, BUSY, NO_ANSWER};
-use crate::models::{model, COLOURS, FAMILIES, MODELS, TESTED};
+use crate::channel::{Change, PAN_MAX};
+use crate::channel_read::{self, Readings, BUSY, NO_ANSWER};
+use crate::models::{model, parse_strip, COLOURS, FAMILIES, MODELS, TESTED};
 use crate::pairing::{self, Pending};
 use crate::panel_routes;
 use crate::service::{Desk, Service};
@@ -30,7 +31,7 @@ use crate::web::{bad, bytes, object};
 use crate::KEY;
 
 pub const WAIT: Duration = Duration::from_secs(10);
-pub(crate) const ACTIONS: [&str; 8] = ["mute", "level", "name", "colour", "scene", "send", "assign", "preamp"];
+pub(crate) const ACTIONS: [&str; 11] = ["mute", "level", "name", "colour", "scene", "send", "assign", "preamp", "pan", "pre", "group"];
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -201,10 +202,33 @@ pub(crate) fn value_of(action: &str, payload: &Value) -> Value {
     if action == "send" { json!({"mix": payload["mix"], "to": payload["to"], "on": payload["on"], "db": payload["db"]}) } else { payload["value"].clone() }
 }
 
+/// An input's pan (`value` in steps right of the middle), or `{to, on}`: a send taken before the fader, or a group assignment. These go over
+/// AH-Net. "" or a fixed sentence, as [`crate::service::Service::control`] answers.
+async fn set_strip(c: &Ctx, d: &Desk, action: &str, strip_key: Option<&str>, value: &Value) -> String {
+    if !d.driver.connected() {
+        return crate::drivers::NOT_CONNECTED.to_owned();
+    }
+    let input = strip_key.and_then(parse_strip).filter(|(kind, n)| *kind == "in" && (1..=d.mirror.model.count("in")).contains(n));
+    let Some(n) = input.and_then(|(_, n)| u16::try_from(n).ok()) else { return "Only an input can be set that way.".to_owned() };
+    let changes = if action == "pan" {
+        let Some(steps) = value.as_i64().and_then(|v| i32::try_from(v).ok()).filter(|v| (-PAN_MAX..=PAN_MAX).contains(v)) else { return "Give a pan from -37 to 37.".to_owned() };
+        vec![Change::Pan(steps)]
+    } else {
+        let Some(on) = value["on"].as_bool() else { return "Say whether to turn it on.".to_owned() };
+        let kinds: &[&str] = if action == "pre" { &["mix", "smix"] } else { &["grp"] };
+        let Some(to) = value["to"].as_str().filter(|t| parse_strip(t).is_some_and(|(k, _)| kinds.contains(&k))) else { return "No such strip on this desk.".to_owned() };
+        let Some(buses) = channel_read::buses_of(d, to) else { return channel_read::NO_BUS.to_owned() };
+        buses.into_iter().map(|bus| if action == "pre" { Change::Pre { bus, on } } else { Change::Group { bus, on } }).collect()
+    };
+    c.readings.write(d, n, &changes).await.err().unwrap_or_default().to_owned()
+}
+
 /// Move the desk, off the runtime: what Relay does itself is saved into the watchdog's baseline. What was done, for the audit log, or the
 /// refusal.
 pub(crate) async fn move_desk(c: &Ctx, d: &Desk, action: &str, strip_key: Option<&str>, value: &Value) -> Result<String, Response> {
-    let said = {
+    let said = if matches!(action, "pan" | "pre" | "group") {
+        set_strip(c, d, action, strip_key, value).await
+    } else {
         let (service, did, action, strip_key, value) = (Arc::clone(&c.service), d.id().to_owned(), action.to_owned(), strip_key.map(str::to_owned), value.clone());
         tokio::task::spawn_blocking(move || service.control(&did, &action, strip_key.as_deref(), &value)).await.map_err(|_| bad("That did not work.", 500))?
     };
@@ -225,8 +249,10 @@ pub(crate) async fn move_desk(c: &Ctx, d: &Desk, action: &str, strip_key: Option
             let set = ["gain", "pad", "phantom"].iter().find(|k| !value[**k].is_null()).map_or_default(|k| format!("{} {}", if *k == "phantom" { "48V" } else { k }, value[*k]));
             format!("set the preamp on {} socket {}: {set}", shown(&value["socket"]), value["n"])
         }
-        "assign" => format!("{} {name} {}", if truthy(&value["on"]) { "assigned" } else { "unassigned" }, shown(&value["to"])),
-        _ => format!("recalled scene {}", shown(value)),
+        "assign" | "group" => format!("{} {name} {}", if truthy(&value["on"]) { "assigned" } else { "unassigned" }, shown(&value["to"])),
+        "pan" => format!("panned {name} to {}", shown(value)),
+        "pre" => format!("set {name}'s send to {} {} the fader", shown(&value["to"]), if truthy(&value["on"]) { "before" } else { "after" }),
+        _ =>format!("recalled scene {}", shown(value)),
     };
     Ok(format!("{}: {what}", d.cfg.name))
 }

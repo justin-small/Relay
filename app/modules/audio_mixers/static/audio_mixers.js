@@ -521,9 +521,9 @@
       if (m.ahnet) {
         const b = el('input', { type: 'checkbox', checked: !!d.ahnet });
         b.onchange = function () { d.ahnet = b.checked; mark(); };
-        const l = el('label', 'check'); l.appendChild(b); l.appendChild(document.createTextNode('Also read faders and scene names over AH-Net'));
+        const l = el('label', 'check'); l.appendChild(b); l.appendChild(document.createTextNode('Also use AH-Net: faders, scene names, channels, and pan, pre/post and groups'));
         card.appendChild(l);
-        card.appendChild(el('p', 'note', 'AH-Net (port 51321) is Allen & Heath’s own protocol, not published for others: it may stop working with new firmware, and it does not follow the console’s user profiles. Off unless you need fader levels and scene names in Relay.'));
+        card.appendChild(el('p', 'note', 'AH-Net (port 51321) is Allen & Heath’s own protocol, not published for others: it may stop working with new firmware, and it does not follow the console’s user profiles. A paired panel with full access can also set an input’s pan, send pre or post and groups over it; that has only been tried on Director offline. Off unless you need these.'));
         inp('scene_names', { type: 'number', min: '0', max: '500' }, 'Scene names to read (0: none)');
       }
       if (m.note) card.appendChild(el('p', 'note', m.note));

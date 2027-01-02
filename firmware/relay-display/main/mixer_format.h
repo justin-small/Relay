@@ -234,6 +234,7 @@ struct Can {
     bool send = false;         // sends can be set
     bool sends = false;        // and read
     bool assign = false;
+    bool mix_strip = false;    // an input's pan, send pre or post and groups can be set
     bool preamp = false;
     bool channel = false;      // an input's processing can be read
     int scenes = 0;
@@ -304,6 +305,7 @@ inline bool parse_desk(Desk *d, const char *json, size_t len)
         d->can.send = read_tri(c, e, "send") == tri::on;
         d->can.sends = read_tri(c, e, "sends") == tri::on;
         d->can.assign = read_tri(c, e, "assign") == tri::on;
+        d->can.mix_strip = read_tri(c, e, "mix_strip") == tri::on;
         d->can.preamp = read_tri(c, e, "preamp") == tri::on;
         d->can.channel = read_tri(c, e, "channel") == tri::on;
         d->can.scenes = read_int(c, e, "scenes", 9999);
@@ -691,6 +693,10 @@ struct Channel {
     tri pad = tri::unknown;
     tri phantom = tri::unknown;
     tri main = tri::unknown;
+    bool has_pan = false;
+    int pan = 0;               // steps right of the middle, -37 to 37
+    bool has_grps = false;
+    uint32_t grps = 0;         // bit n-1: in group n
     bool has_dcas = false;
     bool has_mutes = false;
     uint32_t dcas = 0;         // bit n-1
@@ -970,10 +976,24 @@ inline bool parse_channel(Channel *c, int n, const char *json, size_t len)
     double pan = 0;
     char text[24] = "Not known";
     if (read_number(level, e, "pan", &pan)) {
+        c->has_pan = true;
+        c->pan = static_cast<int>(lround(pan));
         snprintf(text, sizeof text, pan == 0 ? "Centre" : pan < 0 ? "Left %.0f" : "Right %.0f", fabs(pan));
     }
     put(r, "Pan", text);
     put_list(r, "Groups", json, e, "groups");
+    caption_json::array_iter ids;
+    const char *grps = caption_json::get(json, e, "grps");
+    if (grps != nullptr && caption_json::array_begin(grps, e, &ids)) {
+        c->has_grps = true;
+        while (const char *item = caption_json::array_next(&ids)) {
+            uint64_t g = 0;
+            const char *v = caption_json::ws(item, e);
+            if (v != nullptr && caption_json::read_uint(v, e, &g) && g >= 1 && g <= 32) {
+                c->grps |= 1u << (g - 1);
+            }
+        }
+    }
     put_list(r, "DCAs", json, e, "dcas", &c->dcas, &c->has_dcas);
     put_list(r, "Mute groups", json, e, "mute_groups", &c->mutes, &c->has_mutes);
     put_list(r, "FX sends", json, e, "fx");
@@ -983,7 +1003,7 @@ inline bool parse_channel(Channel *c, int n, const char *json, size_t len)
 
 // ---- asking -------------------------------------------------------------------------------------------------------------
 
-enum class Action : uint8_t { mute, level, send, name, colour, assign, gain, pad, phantom, scene };
+enum class Action : uint8_t { mute, level, send, name, colour, assign, gain, pad, phantom, scene, pan, pre, group };
 
 inline bool needs_full(Action a)
 {
@@ -1002,12 +1022,13 @@ struct Job {
     char to[kKeyBytes] = {};       // a send's mix, or what the strip is assigned to
     int input = 0;                 // a preamp's input
     bool on = false;
-    int value = 0;                 // tenths of a dB, or the scene
+    int value = 0;                 // tenths of a dB, the scene, or a pan
     char text[kNameBytes] = {};    // a name or colour
     // What the panel was showing. A send's level can be unknown while its switch is not.
     tri was_on = tri::unknown;
     bool was_has_db = false;
     int was_db10 = 0;
+    int was_pan = 0;
     double was_gain = 0;
 };
 
@@ -1063,8 +1084,14 @@ inline size_t job_json(const Job &j, char *out, size_t cap)
     case Action::colour:
         return !name_ok(j.text) ? 0 : fits(snprintf(out, cap, R"(,"action":"colour","strip":"%s","value":"%s")", j.strip, j.text));
     case Action::assign:
+    case Action::group:
+    case Action::pre:
         return strip_number(j.to) == 0 || j.was_on == tri::unknown
-                   ? 0 : fits(snprintf(out, cap, R"(,"action":"assign","strip":"%s","value":{"to":"%s","on":%s},"was":%s)", j.strip, j.to, on, was));
+                   ? 0 : fits(snprintf(out, cap, R"(,"action":"%s","strip":"%s","value":{"to":"%s","on":%s},"was":%s)",
+                                       j.action == Action::group ? "group" : j.action == Action::pre ? "pre" : "assign", j.strip, j.to, on, was));
+    case Action::pan:
+        return j.value < -37 || j.value > 37
+                   ? 0 : fits(snprintf(out, cap, R"(,"action":"pan","strip":"%s","value":%d,"was":%d)", j.strip, j.value, j.was_pan));
     case Action::gain:
         return !j.was_has_db || j.value < 50 || j.value > 600
                    ? 0 : fits(snprintf(out, cap, R"(,"action":"preamp","n":%d,"value":{"gain":%s},"was":{"gain":%.2f})", j.input, db, j.was_gain));

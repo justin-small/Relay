@@ -55,7 +55,7 @@ impl Access {
     pub fn allows(self, action: &str) -> bool {
         match action {
             "mute" | "level" | "send" => self != Self::Monitor,
-            "name" | "colour" | "assign" | "preamp" | "scene" => self == Self::Full,
+            "name" | "colour" | "assign" | "preamp" | "scene" | "pan" | "pre" | "group" => self == Self::Full,
             _ => false,
         }
     }

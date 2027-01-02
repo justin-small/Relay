@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 
 use crate::ah;
-use crate::channel::{self, Answers, Ask, Buses, Key};
+use crate::channel::{self, Answers, Ask, Buses, Change, Key};
 use crate::drivers::{Driver, PACE, TRAFFIC};
 use crate::mirror::{State, Strip};
 use crate::models::Model;
@@ -18,6 +18,7 @@ pub const NOT_THIS_DESK: &str = "Relay can read a channel's processing from an A
 pub const TURNED_OFF: &str = "Turn on AH-Net for this desk to see its channels.";
 pub const NO_ANSWER: &str = "The desk did not answer over AH-Net.";
 pub const BUSY: &str = "The desk is still being read. Try again in a moment.";
+pub const NOT_TAKEN: &str = "The desk did not take that.";
 
 /// How long the desk has for one round of answers. A value it leaves out is shown as not known.
 const ROUND: Duration = Duration::from_secs(2);
@@ -91,6 +92,20 @@ impl Readings {
         let v = read_bus(driver, bus, inputs).await.ok_or(NO_ANSWER)?;
         self.last.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (Instant::now(), v.clone()));
         Ok(v)
+    }
+
+    /// Set values of input `n` in the desk's mixer, reading each back.
+    pub async fn write(&self, desk: &Desk, n: u16, changes: &[Change]) -> Result<(), &'static str> {
+        if desk.mirror.model.id != "avantis" {
+            return Err(NOT_THIS_DESK);
+        }
+        if !desk.driver.cfg.ahnet {
+            return Err(TURNED_OFF);
+        }
+        let _turn = tokio::time::timeout(QUEUE, self.turn.lock()).await.map_err(|_| BUSY)?;
+        let done = write(&desk.driver, n, changes).await;
+        self.forget(desk);
+        done
     }
 
     /// Follow the inputs' meters while the answer is held, on one connection for everyone who does. `None` for a desk Relay cannot read them
@@ -176,6 +191,37 @@ fn bus_of(model: &Model, state: &State, key: &str) -> Option<u16> {
     u16::try_from(at).ok()
 }
 
+/// The mixer buses the strip `to` (`grp2`, `mix3`, `smix1`) takes: both sides of a stereo mix. `None` when the desk's order is not known.
+pub fn buses_of(desk: &Desk, to: &str) -> Option<Vec<u16>> {
+    let (model, state) = (desk.mirror.model, desk.mirror.read());
+    if to.starts_with("grp") {
+        // Groups come first among the buses.
+        let named = |kind: &str| -> Vec<String> { (1..=model.count(kind)).map(|i| format!("{kind}{i}")).filter(|k| state.strip(k).is_some_and(|s| s.name.is_some())).collect() };
+        if !named("sgrp").is_empty() {
+            return None;
+        }
+        return Some(vec![u16::try_from(named("grp").iter().position(|k| k == to)?).ok()?]);
+    }
+    let first = bus_of(model, &state, to)?;
+    Some(if to.starts_with("smix") { vec![first, first + 1] } else { vec![first] })
+}
+
+async fn write(d: &Driver, n: u16, changes: &[Change]) -> Result<(), &'static str> {
+    let stream = d.net.connect_tcp(TRAFFIC, &d.cfg.host, d.tuning.ahnet_port, d.tuning.connect_timeout).await.map_err(|_| NO_ANSWER)?;
+    let mut link = Link::open(stream, d.tuning.pace).await.ok_or(NO_ANSWER)?;
+    let found = link.gather(channel::mixer_look_up()).await.ok_or(NO_ANSWER)?;
+    for change in changes {
+        let (set, back, wanted) = channel::write(n, *change, &found).ok_or(NOT_TAKEN)?;
+        link.wr.write_all(&set).await.map_err(|_| NO_ANSWER)?;
+        let key = back.key;
+        let got = link.gather(vec![back]).await.ok_or(NO_ANSWER)?;
+        if got.get(&key) != Some(&wanted) {
+            return Err(NOT_TAKEN);
+        }
+    }
+    Ok(())
+}
+
 async fn read_bus(d: &Driver, bus: u16, inputs: u16) -> Option<Value> {
     let stream = d.net.connect_tcp(TRAFFIC, &d.cfg.host, d.tuning.ahnet_port, d.tuning.connect_timeout).await.ok()?;
     let mut link = Link::open(stream, d.tuning.pace).await?;
@@ -199,7 +245,9 @@ fn buses(model: &Model, state: &State) -> Buses {
     let groups = names.len();
     names.extend(named("mix"));
     names.extend(named("smix").iter().flat_map(|s| [format!("{s} L"), format!("{s} R")]));
-    Buses { names, groups, dcas }
+    let there = |i: &u32| state.strip(&format!("grp{i}")).is_some_and(|s| !state.absent(model, s));
+    let grps = (1..=model.count("grp")).filter(there).map(|i| i.to_string()).collect();
+    Buses { names, groups, grps, dcas }
 }
 
 async fn read(d: &Driver, n: u16, buses: &Buses) -> Option<Value> {

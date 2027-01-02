@@ -49,7 +49,7 @@ enum class Screen : uint8_t { none, message, mix, channel, name, colour, scenes,
 enum class Do : uint8_t {
     none, pair, readonly, back, layer, page, channel, sends, main_mix, edit_name, edit_colour, scenes, banks,
     tab, step_input, gain, pad, phantom, main, dca, mutes, type, erase, shift, save_name, colour, scene, scene_page,
-    yes, bank, slot, move, remove, add_layer, add_page, add, save_banks,
+    yes, bank, slot, move, remove, add_layer, add_page, add, save_banks, pan, group, pre,
 };
 
 struct Fader {
@@ -102,6 +102,7 @@ struct View {
     int tab = 0, input = 0;
     lv_obj_t *names = nullptr, *values = nullptr, *title = nullptr, *plot = nullptr, *level = nullptr;
     lv_obj_t *b_pad = nullptr, *b_phantom = nullptr, *b_main = nullptr, *b_dca[32] = {}, *b_mute[32] = {};
+    lv_obj_t *b_pan[3] = {}, *b_group[32] = {};
     int16_t curve[kCurve] = {};
     bool curve_in = false;
     char typed[kNameBytes] = {}, was_name[kNameBytes] = {};
@@ -551,6 +552,39 @@ void act(Do what, int arg)
             go(Screen::mix);
         }
         break;
+    case Do::pan:                    // `arg` steps from where it is; 0 centres
+        if (read && c.has_pan) {
+            j.action = Action::pan;
+            snprintf(j.strip, sizeof j.strip, "in%d", v.input);
+            j.was_pan = c.pan;
+            j.value = arg == 0 ? 0 : c.pan + arg;
+            j.value = j.value < -37 ? -37 : j.value > 37 ? 37 : j.value;
+            request(j);
+        }
+        break;
+    case Do::group:
+        if (read && c.has_grps) {
+            j.action = Action::group;
+            snprintf(j.strip, sizeof j.strip, "in%d", v.input);
+            snprintf(j.to, sizeof j.to, "grp%d", arg);
+            j.was_on = tri_of((c.grps >> (arg - 1) & 1) != 0);
+            j.on = j.was_on != tri::on;
+            request(j);
+        }
+        break;
+    case Do::pre:
+        if (const char *kind = nullptr; v.d->sends.at != 0 && strcmp(v.d->sends.to, v.to) == 0) {
+            const int n = strip_number(v.selected, &kind);
+            if (n != 0 && n <= kInputsMax && strcmp(kind, "in") == 0) {
+                j.action = Action::pre;
+                snprintf(j.strip, sizeof j.strip, "%s", v.selected);
+                snprintf(j.to, sizeof j.to, "%s", v.to);
+                j.was_on = v.d->sends.in[n].pre;
+                j.on = j.was_on != tri::on;
+                request(j);
+            }
+        }
+        break;
     }
 }
 
@@ -823,7 +857,7 @@ void build_mix()
     }
     y = v.h - kRow - kGap;
     v.b_channel = key(v.root, 0, y, kTop - kGap, kRow, "Channel", Do::channel);
-    v.b_sends = key(v.root, kTop, y, kTop - kGap, kRow, "Sends", Do::sends);
+    v.b_sends = key(v.root, kTop, y, kTop - kGap, kRow, "Sends", v.to[0] == '\0' ? Do::sends : Do::pre);
     v.b_name = key(v.root, 2 * kTop, y, kTop - kGap, kRow, "Name", Do::edit_name);
     v.b_colour = key(v.root, 3 * kTop, y, kTop - kGap, kRow, "Colour", Do::edit_colour);
     v.hint = words(v.root, &RELAY_UI_FONT_SMALL, kDim, 4 * kTop + 8, y + 5, v.w - 4 * kTop - 16, "");
@@ -907,6 +941,14 @@ void draw_mix()
     const bool mix = s != nullptr && (strip_is(s->key, "mix") || strip_is(s->key, "smix"));
     enable(v.b_channel, s != nullptr && strip_is(s->key, "in") && d.can.channel && v.st.online);
     enable(v.b_sends, mix && d.can.send && d.can.sends && v.to[0] == '\0');
+    if (v.to[0] != '\0') {           // the same key says, and switches, where the selected input's send is taken
+        const char *kind = nullptr;
+        const int n = s != nullptr ? strip_number(s->key, &kind) : 0;
+        const bool read = n > 0 && n <= kInputsMax && strcmp(kind, "in") == 0 && v.d->sends.at != 0 && strcmp(v.d->sends.to, v.to) == 0;
+        const tri pre = read ? v.d->sends.in[n].pre : tri::unknown;
+        ppv::set_text(label_of(v.b_sends), pre == tri::on ? "Pre fader" : pre == tri::off ? "Post fader" : "Pre/post");
+        enable(v.b_sends, pre != tri::unknown && d.can.mix_strip && may(Action::pre));
+    }
     enable(v.b_name, s != nullptr && d.can.name > 0 && may(Action::name));
     enable(v.b_colour, s != nullptr && d.can.colours > 0 && may(Action::colour));
     if (v.to[0] == '\0') {
@@ -1027,6 +1069,8 @@ void build_channel()
     v.plot = v.level = v.b_pad = v.b_phantom = v.b_main = nullptr;
     memset(v.b_dca, 0, sizeof v.b_dca);
     memset(v.b_mute, 0, sizeof v.b_mute);
+    memset(v.b_pan, 0, sizeof v.b_pan);
+    memset(v.b_group, 0, sizeof v.b_group);
     const Desk &d = v.d->desk;
     const char *note = "View only: Relay cannot set this on the desk.";
     if (v.tab == 0 && d.can.preamp) {
@@ -1047,8 +1091,15 @@ void build_channel()
         plot_curve();
         note = "Drawn from the desk's settings, grey while the EQ is bypassed. View only.";
     } else if (v.tab == 4 && d.can.assign) {
-        v.b_main = key(v.root, x, top, w - kGap, kRow, "Main mix", Do::main);
+        v.b_main = key(v.root, x, top, (d.can.mix_strip ? w / 2 : w) - kGap, kRow, "Main mix", Do::main);
         int row = top + kRow + 12;
+        if (d.can.mix_strip) {
+            static constexpr int kSteps[] = {-4, 0, 4};
+            static constexpr const char *kNames[] = {"Pan left", "Centre", "Pan right"};
+            for (int i = 0; i < 3; ++i) {
+                v.b_pan[i] = key(v.root, x + w / 2 + i * (w / 6), top, w / 6 - kGap, kRow, kNames[i], Do::pan, kSteps[i]);
+            }
+        }
         for (const bool dca : {true, false}) {
             const int n = count_kind(dca ? "dca" : "mgrp");
             words(v.root, &RELAY_UI_FONT_SMALL, kDim, x, row, w, dca ? "DCAs" : "Mute groups");
@@ -1060,7 +1111,15 @@ void build_channel()
             }
             row += (n + 7) / 8 * (kRow + kGap) + 10;
         }
-        note = "Tap to assign or remove. Groups and FX sends are view only.";
+        if (d.can.mix_strip) {
+            words(v.root, &RELAY_UI_FONT_SMALL, kDim, x, row, w, "Groups");
+            for (int i = 0, n = count_kind("grp"); i < n; ++i) {
+                char text[8];
+                snprintf(text, sizeof text, "%d", i + 1);
+                v.b_group[i] = key(v.root, x + i % 8 * (w / 8), row + 24 + i / 8 * (kRow + kGap), w / 8 - kGap, kRow, text, Do::group, i + 1);
+            }
+        }
+        note = d.can.mix_strip ? "Tap to assign or remove. FX sends are view only." : "Tap to assign or remove. Groups and FX sends are view only.";
     }
     words(v.root, &RELAY_UI_FONT_SMALL, kDim, 20, v.h - 30, v.w - 40, note);
 }
@@ -1099,6 +1158,12 @@ void draw_channel()
         for (int i = 0; i < 32; ++i) {
             enable(v.b_dca[i], read && full && c.has_dcas, c.dcas >> i & 1 ? kKeyOn : kKey);
             enable(v.b_mute[i], read && full && c.has_mutes, c.mutes >> i & 1 ? kRed : kKey);
+        }
+        for (lv_obj_t *k : v.b_pan) {
+            enable(k, read && full && c.has_pan);
+        }
+        for (int i = 0; i < 32; ++i) {
+            enable(v.b_group[i], read && full && c.has_grps, c.grps >> i & 1 ? kKeyOn : kKey);
         }
     }
 }

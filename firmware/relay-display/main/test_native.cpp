@@ -4438,6 +4438,27 @@ void check_mixer()
     CHECK(job_json(j, out, sizeof out) == 0);
     CHECK(job_json(j, out, 8) == 0 && !needs_full(Action::send) && needs_full(Action::scene));
 
+    // Pan, send pre or post, and groups.
+    Job mix;
+    snprintf(mix.strip, sizeof mix.strip, "in3");
+    mix.action = Action::pan;
+    mix.value = -4;
+    CHECK(job_json(mix, out, sizeof out) > 0 && strcmp(out, R"(,"action":"pan","strip":"in3","value":-4,"was":0)") == 0 && needs_full(mix.action));
+    mix.value = 38;
+    CHECK(job_json(mix, out, sizeof out) == 0);
+    mix.action = Action::pre;
+    snprintf(mix.to, sizeof mix.to, "smix1");
+    CHECK(job_json(mix, out, sizeof out) == 0);   // not known, so not changed
+    mix.was_on = tri::off;
+    mix.on = true;
+    CHECK(job_json(mix, out, sizeof out) > 0 && strcmp(out, R"(,"action":"pre","strip":"in3","value":{"to":"smix1","on":true},"was":false)") == 0);
+    mix.action = Action::group;
+    snprintf(mix.to, sizeof mix.to, "grp2");
+    CHECK(job_json(mix, out, sizeof out) > 0 && strcmp(out, R"(,"action":"group","strip":"in3","value":{"to":"grp2","on":true},"was":false)") == 0);
+    static Channel seen;
+    const char *routed = R"({"channel":3,"level":{"pan":-12},"grps":[1,10]})";
+    CHECK(parse_channel(&seen, 3, routed, strlen(routed)) && seen.has_pan && seen.pan == -12 && seen.has_grps && seen.grps == (1u | 1u << 9));
+
     char req[768];
     const std::string id(32, 'a'), key(32, 'b');
     CHECK(request(req, sizeof req, "10.0.0.5", 8443, "sends", id.c_str(), key.c_str(), R"(,"to":"mix1")", "1.0.0") > 0);
