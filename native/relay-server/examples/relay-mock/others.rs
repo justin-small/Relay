@@ -15,6 +15,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::checkins::CheckIns;
 use crate::device::{Action, Device, Ports};
 use crate::link::Link;
 
@@ -696,7 +697,12 @@ pub async fn planning_center(ports: Ports, church: bool) -> Result<Vec<Device>, 
     let l = Arc::clone(&log);
     let service_type = Arc::new(Mutex::new("Sunday Morning".to_owned()));
     let named = Arc::clone(&service_type);
+    let check_ins = Arc::new(Mutex::new(CheckIns::seeded()));
+    let (asked, held) = (Arc::clone(&check_ins), Arc::clone(&check_ins));
     let link = http(ports.at(50), move |r, _| {
+        if r.path.starts_with("/check-ins/") {
+            return lock(&asked).answer(&r.method, &r.path);
+        }
         note(&l, format!("{} {}", r.method, r.path));
         let full = if church { crate::church::planning_center(&r.path) } else { None };
         full.map_or_else(|| planning_center_answer(&r.path, &lock(&named)), |doc| (200, doc))
@@ -706,11 +712,29 @@ pub async fn planning_center(ports: Ports, church: bool) -> Result<Vec<Device>, 
         .setup(&[("Application ID", "mock"), ("Secret", "mock")])
         .env("RELAY_FAKE_PLANNING_CENTER", &format!("http://127.0.0.1:{}", link.port))
         .link(link)
-        .state(move || json!({"recent requests": *lock(&log)}))
-        .actions(&[Action::field("service_type", "Rename the service type", "name")], move |_, value| {
-            value.trim().clone_into(&mut lock(&service_type));
-            Ok(())
-        })])
+        .state(move || {
+            let mut state = lock(&held).state();
+            state["recent requests"] = json!(*lock(&log));
+            state
+        })
+        .actions(
+            &[
+                Action::field("service_type", "Rename the service type", "name"),
+                Action::field("add_event", "Add a Check-Ins event", "name"),
+                Action::field("add_room", "Add a room", "name, or event / name"),
+                Action::field("check_in", "Check someone in", "First Last, room (, volunteer)"),
+                Action::field("check_out", "Check someone out", "First Last"),
+                Action::field("remove_kid", "Remove a check-in", "First Last"),
+                Action::field("remove_room", "Remove a room", "name"),
+            ],
+            move |action, value| {
+                if action == "service_type" {
+                    value.trim().clone_into(&mut lock(&service_type));
+                    return Ok(());
+                }
+                lock(&check_ins).act(action, value)
+            },
+        )])
 }
 
 // --------------------------------------------------------------------------------------------------------------------- YouTube
