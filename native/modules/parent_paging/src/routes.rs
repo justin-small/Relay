@@ -92,7 +92,10 @@ impl Ctx {
         json!({
             "settings": settings::public(&s),
             "pages": self.pager.pages().iter().map(|p| self.pager.view(p, now, &mode)).collect::<Vec<_>>(),
-            "on_screen": self.pager.codes(&mode),
+            // What the message's token should hold, and what ProPresenter has taken. Neither says a screen shows it.
+            "intended_token": self.pager.codes(&mode),
+            "accepted_token": self.pager.accepted(),
+            "unanswered": self.pager.unanswered(),
             "error": self.pager.error(),
             "rev": self.pager.rev(),
             "needs": self.needs(),

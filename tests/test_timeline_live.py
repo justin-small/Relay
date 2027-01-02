@@ -4,8 +4,10 @@ from __future__ import annotations
 import io
 import json
 import sys
+import threading
 import time
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -64,6 +66,34 @@ with Live(config={"boards": [BOARD]}) as relay:
     check("which has no words of its own, so its module and what it is are named", said("Removed from Intercom: channels") is not None,
           [e["summary"] for e in entries()])
     eq("no entry shows a request", [e["summary"] for e in entries() if "/api/" in e["summary"]], [])
+
+    section("a panel button press says how it went (#1271)")
+
+    class Hook(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(503 if self.path.startswith("/down?") else 204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    hook = ThreadingHTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=hook.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{hook.server_port}"
+    eq("panel buttons are switched on", owner.post("/api/admin/modules/button_surface", json={"enabled": True}).status_code, 200)
+    buttons = [{"label": name, "type": "webhook", "url": f"{at}/{name}?token=hush"} for name in ("down", "up")]
+    saved = owner.post("/api/admin/button-surface", json={"companion": "", "buttons": buttons})
+    eq("two webhook buttons are saved", saved.status_code, 200)
+    down, up = (b["id"] for b in saved.json()["buttons"])
+    eq("the first fails", owner.post(f"/api/admin/button-surface/press/{down}").json()["ok"], False)
+    eq("the second is accepted", owner.post(f"/api/admin/button-surface/press/{up}").json()["ok"], True)
+    said("the request was accepted")
+    presses = [e["summary"] for e in entries() if "panel button from" in e["summary"]]
+    eq("newest first, and the failure is still told apart, with no address",
+       presses, ["Pressed a panel button from the admin page: the request was accepted",
+                 "Pressed a panel button from the admin page: it answered with an error"])
+    hook.shutdown()
 
     section("filters and export")
     check("by kind", said("Switched the OBS", query="?kind=module&minutes=5") is not None)

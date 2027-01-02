@@ -73,13 +73,14 @@ async fn admin_press(State(c): State<Ctx>, Path(button): Path<String>, req: Requ
     let (parts, _) = req.into_parts();
     let result = c.presser.send(&button, "Relay admin").await;
     let ok = result.is_ok();
-    c.host.note(&parts, "button_surface.press", "Pressed a panel button from the admin page", "", Some(json!({"ok": ok}))).await;
-    let detail = match result.map_err(|r| r.0) {
-        Ok(()) => "Pressed.",
-        Err("unknown_button") => "Save the button first.",
-        Err("refused") => "It answered with an error.",
-        Err(_) => "It did not answer.",
+    // The summary is all the timeline keeps, so it says how the press went. Accepted is all that is known, not that anything moved.
+    let (detail, outcome) = match result.map_err(|r| r.0) {
+        Ok(()) => ("Pressed.", "the request was accepted"),
+        Err("unknown_button") => ("Save the button first.", "there is no such button"),
+        Err("refused") => ("It answered with an error.", "it answered with an error"),
+        Err(_) => ("It did not answer.", "it did not answer"),
     };
+    c.host.note(&parts, "button_surface.press", &format!("Pressed a panel button from the admin page: {outcome}"), "", Some(json!({"ok": ok}))).await;
     Json(json!({"ok": ok, "detail": detail})).into_response()
 }
 

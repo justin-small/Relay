@@ -225,6 +225,18 @@ impl Pager {
         Self::on_screen(&st.pages, mode).iter().map(|p| p.code.as_str()).collect::<Vec<_>>().join(CODE_GAP)
     }
 
+    /// The token text ProPresenter last took: `None` before it has taken any, and while a write is unanswered. Taken is
+    /// not seen: nothing says what a screen shows.
+    pub fn accepted(&self) -> Option<String> {
+        let st = self.st();
+        st.sent.clone().filter(|_| !st.doubt)
+    }
+
+    /// A write was not answered, so the token may hold the old text or the new.
+    pub fn unanswered(&self) -> bool {
+        self.st().doubt
+    }
+
     // -- what people do ----------------------------------------------------------------------------------------------
     /// A kids worker paged `kid` (`{"id", "code"}`) from `room`. The same code already up is that page, which this room then also waits on.
     /// `fresh` is true when the page is new to this room.
