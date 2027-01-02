@@ -784,6 +784,8 @@
     });
     $('schedUsedBox').hidden = !(item && item.used_by && item.used_by.length);
     $('schedFormTitle').textContent = item ? 'Edit ' + item.name : 'New schedule';
+    $('schedDelete').hidden = !item || item.used_by.length > 0;
+    $('schedDelete').onclick = item ? function () { schedDelete(item); } : null;
     $('schedSave').textContent = item ? 'Save changes' : 'Add schedule';
     syncPlan();
     $('schedForm').hidden = false;
@@ -846,7 +848,7 @@
   }
 
   async function schedDelete(item) {
-    if (!(await relayUI.confirm('Delete the schedule "' + item.name + '"?'))) return;
+    if (!(await relayUI.confirm('Delete the schedule "' + item.name + '"?', { danger: true }))) return;
     try {
       const body = await api('/api/admin/schedules/' + encodeURIComponent(item.id), { method: 'DELETE' });
       if (schedEditing === item.id) closeSchedForm();
@@ -872,7 +874,7 @@
     const tb = $('schedList');
     tb.innerHTML = '';
     if (!schedItems.length) {
-      tb.innerHTML = '<tr><td colspan="4" class="muted">No schedules yet.</td></tr>';
+      tb.innerHTML = '<tr><td colspan="5" class="muted">No schedules yet.</td></tr>';
       return;
     }
     schedItems.forEach(function (s) {
@@ -882,22 +884,24 @@
       const name = document.createElement('div');
       name.className = 'schedname';
       name.textContent = s.name;
-      if (s.live && s.enabled) name.insertAdjacentHTML('beforeend', ' <span class="ok">· live window</span>');
-      else if (s.expired) name.insertAdjacentHTML('beforeend', ' <span class="muted">· finished</span>');
+      if (s.live && s.enabled) name.insertAdjacentHTML('beforeend', ' <span class="ok">Live window</span>');
+      else if (s.expired) name.insertAdjacentHTML('beforeend', ' <span class="muted">Finished</span>');
       what.appendChild(name);
       const sum = document.createElement('div');
       sum.className = 'schedsum';
       sum.textContent = s.summary;
       what.appendChild(sum);
-      const use = document.createElement('div');
-      use.className = 'schedsum';
-      use.textContent = s.used_by.length ? 'Used by: ' + usedText(s.used_by) : 'Not used anywhere yet';
-      what.appendChild(use);
       tr.appendChild(what);
+
+      const use = document.createElement('td');
+      use.textContent = s.used_by.length ? usedText(s.used_by) : 'Unused';
+      if (!s.used_by.length) use.className = 'unused';
+      tr.appendChild(use);
 
       const next = document.createElement('td');
       next.className = 'muted';
-      next.textContent = !s.enabled ? 'off' : (s.next_start || '—');
+      next.textContent = !s.enabled ? 'Off' : (s.next_start || '—');
+      if (s.enabled && !s.next_start) next.classList.add('no-start');
       tr.appendChild(next);
 
       const on = document.createElement('td');
@@ -905,7 +909,7 @@
       sw.className = 'switch';
       sw.title = s.enabled ? 'Turn this schedule off' : 'Turn this schedule on';
       sw.innerHTML = '<input type="checkbox"' + (s.enabled ? ' checked' : '') + '><span class="slider"></span>';
-      sw.querySelector('input').setAttribute('aria-label', 'Schedule on');
+      sw.querySelector('input').setAttribute('aria-label', 'Enable ' + s.name);
       if (!can('schedules.manage')) sw.querySelector('input').disabled = true;
       sw.querySelector('input').addEventListener('change', function (ev) { schedToggle(s, ev.target.checked); });
       on.appendChild(sw);
@@ -913,20 +917,12 @@
 
       const act = document.createElement('td');
       act.className = 'schedactions';
-      const edit = document.createElement('button');
-      edit.type = 'button';
-      edit.textContent = 'Edit';
-      edit.addEventListener('click', function () { openSchedForm(s); });
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'danger';
-      del.textContent = 'Delete';
-      del.addEventListener('click', function () { schedDelete(s); });
-      if (can('schedules.manage')) { act.appendChild(edit); act.appendChild(del); }
+      if (can('schedules.manage')) act.appendChild(relayUI.editRow(tr, s.name, function () { openSchedForm(s); }));
       tr.appendChild(act);
 
       tb.appendChild(tr);
     });
+    relayUI.stackRows(tb);
   }
 
   // What a module hears can start capture ahead of a window (#883). Shown only when something offers one, or one is picked.
@@ -949,10 +945,8 @@
   function renderSchedStatus(sc) {
     schedStatus = sc;
     const el = $('schedStatus');
-    if (!sc || !sc.count) {
-      el.innerHTML = 'No schedules set. The stream only starts when you press <em>Start</em>.';
-      return;
-    }
+    el.hidden = !sc || !sc.count;
+    if (el.hidden) return;
     const bits = [];
     if (sc.active_schedule) {
       bits.push(sc.held
@@ -3193,7 +3187,7 @@
   function paintPill(running) {
     const pill = $('streamPill');
     pill.className = 'spill ' + (running ? 'on' : 'off');
-    $('pillTxt').textContent = running ? 'STREAMING' : 'STOPPED';
+    $('pillTxt').textContent = running ? 'Streaming' : 'Stopped';
   }
 
   /* ---- live transcript on Session health: the same /stream the viewers use ---- */
@@ -3370,7 +3364,7 @@
   function feedLost() {
     $('masterDot').className = 'dot err';
     $('streamPill').className = 'spill off';
-    $('pillTxt').textContent = 'NOT CONNECTED';
+    $('pillTxt').textContent = 'Not connected';
     $('masterState').textContent = 'Not connected to Relay. What is shown may be out of date.';
   }
 

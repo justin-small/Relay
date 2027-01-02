@@ -1,14 +1,28 @@
 /* The obs admin page's layout (#463: moved out of obs.js). Controls come from components.css. */
 #page-obs a{color:var(--fg)}
-#page-obs .obscards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
-@media (max-width:900px){#page-obs .obscards{grid-template-columns:minmax(0,1fr)}
+#page-obs .obscards{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-4);align-items:start}
+@media (min-width:901px){#page-obs .obscards:has(.obsside){grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-#page-obs .obsstack{display:flex;flex-direction:column;gap:12px;margin-bottom:12px}
+#page-obs .obsstack{display:flex;flex-direction:column;gap:var(--sp-4);margin-block:var(--sp-5)}
 #page-obs .pcard h4{margin:0;font-size:var(--fs-md);font-weight:600}
 #page-obs .obspreview{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:var(--video-bg);border-radius:var(--r-ctl);margin-top:10px}
 #page-obs .obschart{display:block;width:100%;height:64px;margin-top:10px;color:var(--accent)}
 #page-obs .obschart text{font-size:var(--fs-xs);fill:var(--dim)}
-#page-obs .obsscenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#page-obs .obsscenes{display:flex;flex-wrap:wrap;gap:var(--sp-3);margin-top:var(--sp-3)}
+#page-obs .obsscenes button{flex:1 1 14ch;min-height:calc(var(--ctl-h) * 2);white-space:normal;overflow-wrap:anywhere}
+#page-obs .obsscenes button.program{background:var(--hover);border-color:var(--primary);color:var(--hover-fg)}
+#page-obs .obsdestination{display:flex;flex-wrap:wrap;gap:var(--sp-3);color:var(--muted)}
+#page-obs .obshealth{margin-top:var(--sp-4)}
+#page-obs .obshealth summary span{margin-inline-start:var(--sp-3);font-size:var(--fs-md)}
+#page-obs .obsstatus .phead{gap:var(--sp-4)}
+@media(min-width:1100px){
+  #page-obs .obsstatus:only-child{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--sp-3)}
+  #page-obs .obsstatus:only-child .pactions{grid-column:2;grid-row:1;margin:0}
+  #page-obs .obsstatus:only-child :is(.obshealth,.note){grid-column:1/-1}
+}
+#page-obs .obshealth summary{cursor:pointer;color:var(--muted)}
+#page-obs .obsmachine{padding:0;background:none;border:0;box-shadow:none;margin-block:var(--sp-5)}
+#page-obs .obslive .pcard{background:none;padding:0;border:0;box-shadow:none}
 #page-obs .obsscenes button.preview{box-shadow:inset 0 0 0 2px var(--accent)}
 #page-obs .obsaudio .meterwrap{align-items:center;margin-top:10px}
 #page-obs .obsaudio .meter{background:var(--inset)}

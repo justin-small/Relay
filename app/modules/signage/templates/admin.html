@@ -1,6 +1,5 @@
 {# The Signage admin page (#205), rendered inside admin.html only while the module is on. #}
     <h2 class="title">Signage <span class="sumstate" id="sgSum"></span></h2>
-    <p class="sub">Images and videos on any TV with a web browser. Each screen has its own address.</p>
     <p class="note warn" id="sgRestart" hidden></p>
     <p class="note" id="sgAccess" hidden>An admin sets up screens, playlists and media.</p>
 
@@ -267,7 +266,7 @@
     {% for t in module_tabs.get('signage', []) %}
     <div data-sgpane="{{ t.id }}" data-pane="{{ t.id }}" id="page-{{ t.id }}" hidden>
 {% include t.template %}
-      <p class="note modfoot">{{ t.title }} is a module of its own: {% if t.guide %}<a href="{{ t.guide }}" target="_blank" rel="noopener">{{ t.title }} setup guide</a> &middot; {% endif %}<a href="#modules">Switch {{ t.title }} off on the Modules page</a></p>
+      <p class="note modfoot">{% if t.guide %}<a href="{{ t.guide }}" target="_blank" rel="noopener">{{ t.title }} setup guide</a>{% endif %}<a href="#modules">Switch {{ t.title }} off on the Modules page</a></p>
     </div>
     {% endfor %}
 

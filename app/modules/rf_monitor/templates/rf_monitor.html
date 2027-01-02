@@ -1,8 +1,10 @@
 {# The RF monitor page, rendered inside admin.html only while the module is on. #}
     <h2 class="title">RF monitor <span class="sumstate" id="rfSum"></span></h2>
-    <p class="sub">An RTL-SDR reads the wireless mics' own frequencies, so Relay sees a dropout, an unknown carrier or a
+    <details class="page-help"><summary>How it works</summary>
+      <p class="note">An RTL-SDR reads the wireless mics' own frequencies, so Relay sees a dropout, an unknown carrier or a
       crowded band without waiting for a receiver to complain. The dongle sits on this computer or on another one running
       <code>rtl_tcp</code>. It only listens.</p>
+    </details>
     <div class="note err" id="rfErr" hidden></div>
     <div class="note warn" id="rfNet" hidden></div>
 

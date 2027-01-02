@@ -64,7 +64,7 @@ test('the panel says when it has lost Relay, and tries its first load again', as
   await browser.route('**/api/admin/state', (route) => (asked++ ? route.continue() : route.abort()));
   await browser.route('**/api/admin/status/stream', (route) => route.fulfill({ status: 503, body: '' }));
   await browser.goto(`${live.adminUrl}/admin`);
-  await until(browser, 'it says it is not connected', () => document.getElementById('pillTxt')!.textContent === 'NOT CONNECTED');
+  await until(browser, 'it says it is not connected', () => document.getElementById('pillTxt')!.textContent === 'Not connected');
   await until(browser, 'the first load is tried again', () => (document.getElementById('font') as HTMLInputElement).value !== '');
   expect(asked, 'the first load failed once and was tried again').toBeGreaterThan(1);
 });

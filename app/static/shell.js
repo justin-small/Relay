@@ -101,7 +101,7 @@
   var ICONS = {
     pulse: '<path d="M1 8h3l2-6 4 12 2-6h3"/>',
     link: '<path d="M6 6 4 8a3 3 0 0 0 4 4l2-2M10 10l2-2a3 3 0 0 0-4-4L6 6M6 10l4-4"/>',
-    back: '<path d="M10 3 5 8l5 5"/>',
+    search: '<circle cx="6.5" cy="6.5" r="5"/><path d="M10 10l4.5 4.5"/>',
     chev: '<path d="M6 3l5 5-5 5"/>', down: '<path d="M4 6l4 4 4-4"/>', check: '<path d="M3 8.5l3.2 3L13 4.5"/>',
     sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
     moon: '<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/>',
@@ -404,7 +404,10 @@
   function addFinder(page) {
     const title = page.querySelector(':scope > .title');
     if (!title) return;
-    const box = el('div', 'page-find');
+    const box = el('details', 'page-find');
+    const toggle = el('summary', '', icon('search'));
+    toggle.title = 'Find a control';
+    toggle.setAttribute('aria-label', toggle.title);
     const input = el('input');
     input.type = 'search';
     input.placeholder = 'Find a control';
@@ -421,7 +424,7 @@
       if (!query) return;
       const found = new Set();
       for (const node of page.querySelectorAll('label,button,summary,h3,legend,[aria-label]:is(input,select,textarea)')) {
-        if (box.contains(node) || node.closest('.pagetabs,.page-index,[hidden]:not([role=tabpanel])')) continue;
+        if (box.contains(node) || node.closest('.pagetabs,.task-title,[hidden]:not([role=tabpanel])')) continue;
         const target = node.control || node;
         if (target.hidden || found.has(target)) continue;
         const panel = target.closest('[role=tabpanel]');
@@ -433,7 +436,8 @@
         const result = el('button', '', (task ? task.dataset.task + ' / ' : '') + name.slice(0, 90));
         result.type = 'button';
         result.onclick = function () {
-          clear();
+          box.open = false;
+          if (target.matches('.task-tabs [role=tab]')) target.click();
           target.dispatchEvent(new Event('relay:reveal', { bubbles: true }));
           for (let parent = target; parent && parent !== page; parent = parent.parentElement) {
             if (parent.tagName === 'DETAILS') parent.open = true;
@@ -449,20 +453,23 @@
       if (!found.size) matches.textContent = 'No matching controls';
     };
     box.onkeydown = function (event) {
-      if (event.key === 'Escape') { clear(); input.focus(); }
+      if (event.key === 'Escape') { box.open = false; toggle.focus(); }
       if (event.key === 'Enter' && event.target === input) {
         event.preventDefault();
         matches.querySelector('button')?.click();
       }
     };
-    box.append(input, matches);
+    box.append(toggle, input, matches);
+    box.ontoggle = function () {
+      if (box.open) input.focus();
+      else clear();
+    };
     title.before(box);
   }
 
   var syncDirectory = function () {};
   function buildDirectory(nav) {
     const directory = el('div', 'directory');
-    const home = el('div', 'directory-home');
     const groups = new Map();
     const pages = new Map();
     let section = 'Captions';
@@ -498,20 +505,10 @@
     }
     const shortcuts = ['health', 'urls', 'screens', 'schedules', 'automation'].filter(id => pages.has(id));
     if (shortcuts.length) {
-      home.append(el('div', 'grp', 'Quick access'));
-      for (const id of shortcuts) home.append(destination(pages.get(id), true));
+      directory.append(el('div', 'grp', 'Quick access'));
+      for (const id of shortcuts) directory.append(destination(pages.get(id), true));
     }
-    home.append(el('div', 'grp', 'Browse'));
-    directory.append(home);
-    let currentGroup = null;
-    function back(focus) {
-      if (!currentGroup) return;
-      currentGroup.panel.hidden = true;
-      home.hidden = false;
-      nav.scrollTop = 0;
-      if (focus) currentGroup.button.focus();
-      currentGroup = null;
-    }
+    directory.append(el('div', 'grp', 'Browse'));
     for (const [group, entries] of groups) {
       const image = entries[0].image;
       const button = el('button', 'nb', image ? image.cloneNode(true) : icon('page'), el('span', 'nl', group), icon('chev'));
@@ -519,54 +516,36 @@
       button.dataset.browse = group;
       const panel = el('div', 'directory-group');
       panel.hidden = true;
-      const up = el('button', 'nb', icon('back'), el('span', 'nl', 'All sections'));
-      up.type = 'button';
-      up.onclick = function () { back(true); };
-      panel.append(up, el('div', 'grp', group));
+      panel.id = 'directory-' + directory.childElementCount;
+      button.setAttribute('aria-controls', panel.id);
+      button.setAttribute('aria-expanded', 'false');
       for (const item of entries) panel.append(destination(item, false));
       button.onclick = function () {
-        currentGroup = { panel, button, group };
-        home.hidden = true;
-        panel.hidden = false;
-        nav.scrollTop = 0;
-        up.focus();
+        panel.hidden = !panel.hidden;
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+        if (!panel.hidden) panel.firstElementChild.scrollIntoView({ block: 'nearest' });
       };
-      home.append(button);
-      directory.append(panel);
+      directory.append(button, panel);
     }
     directory.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && currentGroup) {
-        event.stopPropagation();
-        back(true);
-      }
+      if (event.key !== 'Escape') return;
+      const button = event.target.closest('[data-browse]') || event.target.closest('.directory-group')?.previousElementSibling;
+      if (button?.getAttribute('aria-expanded') !== 'true') return;
+      event.stopPropagation();
+      button.click();
+      button.focus();
     });
     syncDirectory = function (name) {
       const item = pages.get(name);
-      if (currentGroup && currentGroup.group !== item?.group) back(false);
       directory.querySelectorAll('a').forEach(function (a) {
         if (a.dataset.destination === name) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
       });
-      home.querySelectorAll('button').forEach(function (b) {
+      directory.querySelectorAll('button').forEach(function (b) {
         b.classList.toggle('act', b.dataset.browse === item?.group && !shortcuts.includes(name));
       });
     };
-    for (const page of doc.querySelectorAll('.page[data-page]')) {
-      addFinder(page);
-      const item = pages.get(page.dataset.page);
-      if (!item || page.querySelector('[data-task], [role=tablist], .console-columns, .task-heading, .health-head')) continue;
-      const links = groups.get(item.group).filter(other => other !== item).slice(0, 2);
-      const intro = page.querySelector(':scope > .sub');
-      if (!intro || !links.length) continue;
-      const index = el('nav', 'page-index', el('strong', '', item.group));
-      index.setAttribute('aria-label', 'Related pages');
-      for (const link of links) {
-        const a = el('a', '', link.title);
-        a.href = '#' + link.id;
-        index.append(a);
-      }
-      intro.after(index);
-    }
+    doc.querySelectorAll('.page[data-page]').forEach(addFinder);
     nav.append(directory);
     nav.classList.add('has-directory');
     const visible = doc.querySelector('.page[data-page]:not([hidden])');

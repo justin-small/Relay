@@ -109,11 +109,15 @@ test('narrow phone: the panel and its tables fit', async ({ browser }) => {
 test('operator tasks: find controls and keep editors independent', async ({ browser, log }) => {
   const chosen = browser.locator('#page-users .task-tabs [aria-selected=true]');
   await openPanel(browser, live, { page: 'users' });
+  await browser.locator('#page-users .page-find summary').click();
   await browser.locator('#page-users .page-find input').fill('Trusted devices');
   await browser.locator('#page-users .page-matches button').last().click();
   await expect(chosen).toHaveText('Trusted devices');
   await chosen.press('Home');
   await expect(chosen).toHaveText('People');
+  const owner = browser.locator('#userList tr').filter({ hasText: '(you)' });
+  await owner.click();
+  await expect(browser.locator('#editUserName')).toBeVisible();
 
   await goTo(browser, 'modules');
   await expect(browser.locator('#moduleList button').first()).toBeVisible();
@@ -150,9 +154,20 @@ test('keyboard, preferences and the palette', async ({ browser }) => {
   const admin = await live.user('admin');
   await openPanel(browser, live, { as: admin });
   await navClick(browser, 'modules');
-  const title = await browser.evaluate<string>(
-    "JSON.parse(document.querySelector(`#nav a[data-pages~='users']`).dataset.tabs).find(t => t[0] === 'users')[1]");
-  await browser.locator(`#page-modules .pagetabs >> role=tab[name="${title}"]`).click();
+  const system = browser.locator('#nav [data-browse=System]');
+  const output = browser.locator('#nav [data-browse=Output]');
+  await expect(system).toHaveAttribute('aria-expanded', 'true');
+  await output.click();
+  await expect(browser.locator('#nav .directory > a[data-destination=health]')).toBeVisible();
+  await expect(output).toHaveAttribute('aria-expanded', 'true');
+  await expect(system).toHaveAttribute('aria-expanded', 'true');
+  await output.click();
+  await expect(output).toHaveAttribute('aria-expanded', 'false');
+  await output.click();
+  await expect(system).toBeVisible();
+  await output.press('Escape');
+  await expect(output).toHaveAttribute('aria-expanded', 'false');
+  await navClick(browser, 'users');
   await expect(browser.locator('#page-users')).toBeVisible();
   await expect(browser.locator('#nav .directory-group a[data-destination=users][aria-current=page]')).toBeVisible();
 

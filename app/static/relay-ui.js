@@ -282,6 +282,14 @@
     });
   }
 
+  function editRow(row, name, edit) {
+    const button = el('button', { type: 'button', class: 'row-edit', 'aria-label': 'Edit ' + name, onclick: edit });
+    row.addEventListener('click', function (event) {
+      if (!event.target.closest('button, input, label, a') && !window.getSelection().toString()) button.click();
+    });
+    return button;
+  }
+
   function pill(text, cls) { return el('span', 'spill ' + (cls || ''), el('span', 'dot'), text); }
 
   function link(text, href) {
@@ -748,6 +756,8 @@
     const observer = new MutationObserver(refresh);
     for (const item of items) {
       const label = item.dataset.task;
+      const heading = item.querySelector(':scope > h3:first-child');
+      if (heading && !heading.children.length && heading.textContent.trim() === label) heading.classList.add('task-title');
       if (!groups.has(label)) {
         // Static task panels can own hidden. Live sections keep their own visibility
         // (permissions, selected equipment, connection state) inside a separate panel.
@@ -951,7 +961,7 @@
   }
 
   root.relayUI = { deviceFace, deviceModels, deviceArt: deviceArt, taskTabs: taskTabs, can: can, api: api, client: client, el: el, say: say, confirm: confirm, ask: ask, stream: stream,
-    button: button, buttons: buttons, note: note, field: field, fieldError: fieldError, stackRows: stackRows, pill: pill, link: link, bench: bench, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
+    button: button, buttons: buttons, note: note, field: field, fieldError: fieldError, stackRows: stackRows, editRow: editRow, pill: pill, link: link, bench: bench, noSoundWalk: noSoundWalk, kv: kv, shown: shown,
     picker: picker, pickedName: pickedName,
     portPicker: portPicker, channelPicker: channelPicker, routeEditor: routeEditor,
     buildings: buildings, buildingName: buildingName, buildingPicker: buildingPicker,

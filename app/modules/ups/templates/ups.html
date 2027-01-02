@@ -1,7 +1,6 @@
 {# The UPS monitoring page, rendered inside admin.html only while the module is on. #}
     <h2 class="title">UPS <span class="sumstate" id="upsSum"></span></h2>
-    <p class="sub">Relay asks each UPS over SNMP (v2c) how it is doing, and flashes an alert button when it runs on
-      battery, its battery is low or it stops answering. Relay only reads: it never shuts anything down.</p>
+    <p class="sub">Relay monitors UPS status over SNMP v2c. It cannot shut down equipment.</p>
 
     <section data-task="Live status">
       <h3>Now</h3>

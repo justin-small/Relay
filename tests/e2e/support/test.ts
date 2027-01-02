@@ -67,18 +67,10 @@ export async function everyPage(browser: Browser): Promise<string[]> {
 
 /** Open a page of the panel from the operator directory, including pages that also have a tab bar. */
 export async function navClick(browser: Browser, name: string): Promise<void> {
-  const target = browser.locator(`#nav .directory a[data-destination='${name}']:visible`);
+  const link = `a[data-destination='${name}']`;
+  const target = browser.locator(`#nav .directory ${link}:visible`).first();
   if (await target.count() === 0) {
-    const back = browser.locator('#nav .directory-group:not([hidden]) > button');
-    if (await back.count() > 0) await back.click();
-  }
-  if (await target.count() === 0) {
-    const title = await browser.evaluate((n) => {
-      const heading = document.querySelector<HTMLElement>(`#nav .directory-group:has(a[data-destination='${n}']) .grp`);
-      if (!heading) throw new Error(`${n} is not in the directory`);
-      return heading.innerText.trim();
-    }, name);
-    await browser.locator(`role=button[name="${title}"]`).first().click();
+    await browser.locator(`#nav [data-browse]:has(+ .directory-group ${link})`).click();
   }
   await target.click();
   await expect(browser.locator(`#page-${name}`)).toBeVisible();

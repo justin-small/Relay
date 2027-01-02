@@ -634,7 +634,6 @@
   function renderUsers() {
     const tb = g('userList');
     tb.textContent = '';
-    g('usersSum').textContent = users.length ? '· ' + users.length + (users.length === 1 ? ' person' : ' people') : '';
     if (!users.length) {
       const tr = el('tr');
       const td = el('td', 'muted', 'No users yet.');
@@ -662,9 +661,8 @@
       nameTd.appendChild(el('strong', '', u.name));
       if (u.id === ME.user.id) nameTd.appendChild(el('span', 'muted', ' (you)'));
       tr.appendChild(nameTd);
-      tr.appendChild(el('td', 'mono', u.username));
-      const roleTd = el('td');
-      roleTd.appendChild(el('span', 'rolepill', roleLabel(u.role)));
+      tr.appendChild(el('td', 'muted', u.username));
+      const roleTd = el('td', '', roleLabel(u.role));
       inBuildings(u).forEach(function (line) { roleTd.appendChild(el('div', 'muted', line)); });
       tr.appendChild(roleTd);
       const st = statusOf(u);
@@ -674,11 +672,7 @@
       const act = el('td', 'userrow-acts');
       // Nothing is offered for an account above your own: the server would refuse it.
       if (manage && rankOf(u.role) <= myRank()) {
-        const edit = el('button', '', 'Edit');
-        edit.type = 'button';
-        edit.setAttribute('aria-label', 'Edit ' + u.name);
-        edit.addEventListener('click', function () { openEdit(u); });
-        act.appendChild(edit);
+        act.appendChild(relayUI.editRow(tr, u.name, function () { openEdit(u); }));
       }
       tr.appendChild(act);
       tb.appendChild(tr);

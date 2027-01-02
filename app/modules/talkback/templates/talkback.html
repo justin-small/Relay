@@ -1,10 +1,12 @@
 {# The Talkback admin page, rendered inside admin.html only while the module is on. #}
     <h2 class="title">Talkback <span class="sumstate" id="tbSum" role="status"></span></h2>
-    <p class="sub">Transcribe the crew's talkback mics, each lane on a session of its own: production, audio, camera. A lane
+    <details class="page-help"><summary>How it works</summary>
+      <p class="note">Transcribe the crew's talkback mics, each lane on a session of its own: production, audio, camera. A lane
       has its own audio input, transcript and cost, and starts, stops and fails apart from the others and from the
       captions. Its text never reaches the caption feeds, recordings or exports. Silence is not sent, so a quiet
       channel costs nothing. The caption word blocklist is not applied here: this is private crew talk, and the crew
       sees exactly what was said.</p>
+    </details>
 
     <section data-task="Lanes">
       <h3>Lanes</h3>

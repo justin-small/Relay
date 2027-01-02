@@ -62,13 +62,13 @@
   // ------------------------------------------------------------------------------------------ the live part
   function chart(history) {
     // Bitrate (line) and intervals that dropped frames (bars) over the last 15 minutes.
-    if (!history || history.length < 2) return el('p', 'note', 'The bitrate chart shows here while OBS streams.');
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('class', 'obschart'); svg.setAttribute('viewBox', '0 0 480 64'); svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('role', 'img');
     const t0 = history[0][0], t1 = history[history.length - 1][0], span = Math.max(1, t1 - t0);
-    const top = Math.max(1000, Math.max.apply(null, history.map(function (h) { return h[1]; })) * 1.1);
+    const peak = Math.max.apply(null, history.map(function (h) { return h[1]; }));
+    const top = Math.max(1000, peak * 1.1);
     history.forEach(function (h) {
       if (h[3] > 0) {
         const r = document.createElementNS(NS, 'rect');
@@ -76,6 +76,15 @@
         r.setAttribute('fill', h[3] > 1 ? 'var(--err)' : 'var(--warn)'); r.setAttribute('opacity', '.55'); svg.appendChild(r);
       }
     });
+    if (history.length === 1) {
+      const point = document.createElementNS(NS, 'rect');
+      point.setAttribute('x', 0);
+      point.setAttribute('y', 48 - history[0][1] / top * 46);
+      point.setAttribute('width', 4);
+      point.setAttribute('height', 4);
+      point.setAttribute('fill', 'currentColor');
+      svg.appendChild(point);
+    }
     const line = document.createElementNS(NS, 'polyline');
     line.setAttribute('points', history.map(function (h) {
       return ((h[0] - t0) / span * 476 + 2).toFixed(1) + ',' + (50 - h[1] / top * 46).toFixed(1);
@@ -84,8 +93,9 @@
     line.setAttribute('stroke-width', '1.5'); line.setAttribute('vector-effect', 'non-scaling-stroke'); svg.appendChild(line);
     const last = history[history.length - 1];
     const t = document.createElementNS(NS, 'text'); t.setAttribute('x', 2); t.setAttribute('y', 62);
-    t.textContent = last[1] + ' kb/s now · peak ' + Math.round(top / 1.1) + ' kb/s · last ' + Math.max(1, Math.round(span / 60)) + ' min';
-    svg.setAttribute('aria-label', 'Bitrate over the last ' + Math.max(1, Math.round(span / 60)) + ' minutes, ' + last[1] + ' kb/s now');
+    t.textContent = last[1] + ' kb/s now';
+    if (history.length > 1) t.textContent += ', peak ' + peak + ' kb/s in the last ' + Math.max(1, Math.round(span / 60)) + ' min';
+    svg.setAttribute('aria-label', t.textContent);
     svg.appendChild(t);
     return svg;
   }
@@ -94,12 +104,14 @@
     const card = el('div', 'pcard mcard obsstatus');
     const head = el('div', 'phead');
     const s = lv.stream || {}, r = lv.record || {};
-    head.appendChild(pill(s.active ? 'LIVE ' + clock(s.duration_ms) : 'Off air', s.active ? 'off' : 'idle'));
-    if (r.active) head.appendChild(pill((r.paused ? 'Paused ' : 'REC ') + clock(r.duration_ms), r.paused ? 'idle' : 'off'));
-    const state = el('span', 'pstate mhealth ' + lv.health, HEALTH[lv.health] || lv.health);
-    head.appendChild(state);
+    if (s.active) head.appendChild(pill('Live ' + clock(s.duration_ms), 'off'));
+    else if (lv.state === 'connected') head.appendChild(el('strong', '', 'Off air'));
+    if (r.active) head.appendChild(pill((r.paused ? 'Paused ' : 'Recording ') + clock(r.duration_ms), r.paused ? 'idle' : 'off'));
     card.appendChild(head);
-    if (lv.health !== 'ok' && lv.health !== 'idle' || lv.state !== 'connected') card.appendChild(el('p', 'note', lv.detail));
+    if (lv.state !== 'connected' || !['ok', 'idle'].includes(lv.health)) {
+      head.appendChild(el('span', 'pstate mhealth ' + lv.health, HEALTH[lv.health] || lv.health));
+      card.appendChild(el('p', 'note', lv.detail));
+    }
     if (lv.state !== 'connected') return card;
     const st = lv.stats;
     const dl = el('dl');
@@ -109,29 +121,35 @@
       if (typeof value === 'string') dd.textContent = value; else dd.appendChild(value);
       dl.appendChild(dd);
     }
-    row('Program', lv.program + (lv.studio && lv.preview_scene ? '  ·  preview: ' + lv.preview_scene : ''));
-    const to = el('span', '', lv.service || 'Not set in OBS');
+    if (!lv.scenes.includes(lv.program)) head.appendChild(el('span', '', 'Program: ' + lv.program));
+    if (lv.studio && lv.preview_scene) head.appendChild(el('span', 'muted', 'Preview: ' + lv.preview_scene));
+    const to = el('span', 'obsdestination', lv.service || 'Destination not set in OBS');
     if (lv.youtube) {
-      to.appendChild(document.createTextNode(' · '));
-      to.appendChild(link('Open in YouTube Studio', lv.youtube.studio));
-      to.appendChild(document.createTextNode(' · '));
+      to.appendChild(link('YouTube Studio', lv.youtube.studio));
       to.appendChild(link('Watch page', lv.youtube.watch));
     }
-    row('Streams to', to);
+    head.appendChild(to);
+    if (s.reconnecting) head.appendChild(el('span', 'warn', 'Reconnecting'));
+    if (m.captions && lv.caption_error) head.appendChild(el('span', 'warn', lv.caption_error));
     if (s.active) {
-      row('Stream', mb(s.bytes) + ' sent · congestion ' + Math.round(s.congestion * 100) + '%' + (s.reconnecting ? ' · reconnecting' : ''));
+      row('Stream', mb(s.bytes) + ' sent, congestion ' + Math.round(s.congestion * 100) + '%');
       row('Dropped', s.skipped + ' of ' + s.total + ' frames (' + pct(s.skipped, s.total) + ')');
     }
-    row('Last minute', lv.minute.network + '% dropped · ' + lv.minute.encode + '% skipped · ' + lv.minute.render + '% lagged');
-    row('Recording', r.active ? (r.paused ? 'Paused at ' : 'Recording, ') + clock(r.duration_ms) + ' · ' + mb(r.bytes) : 'Not recording');
+    row('Last minute', lv.minute.encode + '% skipped, ' + lv.minute.render + '% lagged');
+    row('Recording', r.active ? mb(r.bytes) : 'Not recording');
     row('Replay buffer', !lv.replay.available ? 'Off in OBS (Settings › Output › Replay Buffer)'
-      : (lv.replay.active ? 'Running' : 'Stopped') + (lv.replay.last ? ' · last saved ' + lv.replay.last : ''));
-    if (m.captions) row('Captions', lv.captions_sent + ' lines sent' + (m.caption_delay ? ' · ' + m.caption_delay + ' s delay' : '')
-      + (lv.caption_error ? ' · ' + lv.caption_error : ''));
-    row('OBS ' + lv.version, st.fps + ' fps · render ' + st.render_ms + ' ms · CPU ' + st.cpu + '% · '
+      : (lv.replay.active ? 'Running' : 'Stopped') + (lv.replay.last ? ', last saved ' + lv.replay.last : ''));
+    if (m.captions) row('Captions', lv.captions_sent + ' lines sent' + (m.caption_delay ? ', ' + m.caption_delay + ' s delay' : ''));
+    row('OBS ' + lv.version, 'Render ' + st.render_ms + ' ms, CPU ' + st.cpu + '%, '
       + (st.disk_mb / 1024).toFixed(0) + ' GB free');
-    card.appendChild(dl);
     if (can('obs.control')) card.appendChild(outputs(m, lv));
+    const health = el('details', 'obshealth');
+    const summary = el('summary', '', 'Stream health');
+    summary.appendChild(el('span', '', st.fps + ' fps'));
+    summary.appendChild(el('span', lv.minute.network ? 'warn' : '', lv.minute.network + '% dropped'));
+    health.appendChild(summary);
+    health.appendChild(dl);
+    card.appendChild(health);
     return card;
   }
 
@@ -144,7 +162,7 @@
           if (!(await relayUI.confirm('Stop the stream on ' + m.name + '? Viewers will see it end.'))) return Promise.resolve();
           return out('stream', 'stop');
         }, 'danger')
-      : button('Start stream', async function () {
+      : button('Start OBS stream', async function () {
           if (!(await relayUI.confirm('Start streaming from ' + m.name + '? It goes live wherever OBS is set to stream'
             + (lv.service ? ' (' + lv.service + ')' : '') + '.'))) return Promise.resolve();
           return out('stream', 'start');
@@ -184,7 +202,7 @@
       img.dataset.machine = m.id;
       card.appendChild(img);
     }
-    card.appendChild(chart(lv.history));
+    if (lv.history?.length) card.appendChild(chart(lv.history));
     return card;
   }
 
@@ -209,12 +227,13 @@
     if (lv.studio) card.appendChild(el('p', 'note', 'Studio mode: tap a scene to put it in preview, then Take.'));
     const row = el('div', 'obsscenes');
     lv.scenes.forEach(function (name) {
-      const cls = name === lv.program ? 'primary' : name === lv.preview_scene ? 'preview' : '';
+      const cls = name === lv.program ? 'program' : name === lv.preview_scene ? 'preview' : '';
       const b = button(name, function () {
         return lv.studio ? act('studio', { machine: m.id, action: 'preview', scene: name })
                          : act('scene', { machine: m.id, scene: name });
       }, cls);
-      b.title = name === lv.program ? 'On air' : name === lv.preview_scene ? 'In preview' : '';
+      if (name === lv.program) b.setAttribute('aria-current', 'true');
+      b.title = name === lv.program ? 'Program' : name === lv.preview_scene ? 'In preview' : '';
       if (!can('obs.control')) b.disabled = true;
       row.appendChild(b);
     });
@@ -261,10 +280,9 @@
     if (lv.state !== 'connected') { box.appendChild(statusCard(m, lv)); return box; }
     const grid = el('div', 'obscards');
     grid.appendChild(statusCard(m, lv));
-    grid.appendChild(sideCard(m, lv));
+    if (m.preview || lv.history?.length) grid.appendChild(sideCard(m, lv));
     box.appendChild(grid);
     const stack = el('div', 'obsstack');
-    stack.style.marginTop = '12px';
     stack.appendChild(scenesCard(m, lv));
     if ((m.audio || []).length) stack.appendChild(audioCard(m));
     box.appendChild(stack);
@@ -430,9 +448,7 @@
     const c = el('section', 'obsmachine');
     if (m.id) relayUI.buildingTag(c, 'obs', 'machines', m.id);
     const h = el('h3', '', m.name || 'OBS');
-    const lv = live(m.id).live;
-    if (lv && lv.version) h.appendChild(el('span', 'count', m.host + ' · OBS ' + lv.version));
-    else if (m.host) h.appendChild(el('span', 'count', m.host));
+    if (m.host) h.appendChild(el('span', 'count', m.host));
     c.appendChild(h);
     c.appendChild(liveBox(m));
     if (can('obs.manage')) c.appendChild(settings(m, i));
@@ -470,13 +486,17 @@
       const old = c.querySelector('.obslive');
       const lv = saved.live || {};
       const sig = JSON.stringify([lv.state, lv.scenes, lv.program, lv.preview_scene, lv.studio, lv.youtube, lv.health,
-        (lv.stream || {}).active, (lv.record || {}).active, (lv.record || {}).paused, lv.replay, saved.audio, saved.preview]);
+        (lv.stream || {}).active, (lv.record || {}).active, (lv.record || {}).paused, lv.replay, saved.audio, saved.preview, !!lv.history?.length]);
       const fresh = liveBox(view);
+      if (old?.querySelector('.obshealth[open]')) {
+        const health = fresh.querySelector('.obshealth');
+        if (health) health.open = true;
+      }
       if (old && old.dataset.sig === sig) {
         // Same buttons: take the new status lines, pills and chart, keep the rest.
-        [['.obsstatus .phead', '.obsstatus .phead'], ['.obsstatus > p.note', '.obsstatus > p.note'], ['.obsstatus dl', '.obsstatus dl'],
-         ['.obsside .obschart, .obsside p.note', '.obsside .obschart, .obsside p.note']].forEach(function (q) {
-          const a = old.querySelector(q[0]), b = fresh.querySelector(q[1]);
+        ['.obsstatus .phead', '.obsstatus > p.note', '.obsstatus dl', '.obshealth summary span:first-child',
+         '.obshealth summary span:last-child', '.obsside .obschart'].forEach(function (selector) {
+          const a = old.querySelector(selector), b = fresh.querySelector(selector);
           if (a && b) a.replaceWith(b);
         });
         return;
@@ -501,8 +521,8 @@
     const onAir = ups.some(function (m) { return m.live.stream && m.live.stream.active; });
     const sum = $('obsSum');
     sum.textContent = '';
-    if (onAir) sum.appendChild(el('span', 'live', 'on air'));
-    else if (worst) sum.textContent = (HEALTH[worst] || worst).toLowerCase();
+    if (ups.length > 1 && onAir) sum.appendChild(el('span', 'live', 'on air'));
+    else if (ups.length > 1 && worst) sum.textContent = (HEALTH[worst] || worst).toLowerCase();
     // The settings part is rebuilt only when the saved settings changed; otherwise only the live part is.
     const settingsSig = JSON.stringify(data.machines.map(function (m) { const x = Object.assign({}, m); delete x.live; return x; }));
     if (!dirty && settingsSig !== shownSettings) {
