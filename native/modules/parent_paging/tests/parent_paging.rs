@@ -575,6 +575,38 @@ async fn a_page_propresenter_refused_is_not_said_to_be_shown() {
     assert_eq!((&st["pages"][0]["status"], &st["note"]), (&json!("shown"), &json!("")));
 }
 
+/// What the admin state says about the message's token (#1270).
+async fn token(r: &Rig) -> (Value, Value, Value) {
+    let st = r.get(A).await.1;
+    (st["intended_token"].clone(), st["accepted_token"].clone(), st["unanswered"].clone())
+}
+
+#[tokio::test]
+async fn the_admin_state_keeps_the_intended_token_apart_from_the_accepted_one() {
+    let r = rig();
+    let (_, path) = r.add_room().await;
+    r.phone_state(&path).await;
+    r.put(&format!("{A}/settings"), json!({"mode": "auto", "timeout_min": 5})).await;
+    *r.pp.fail.lock().unwrap() = Some(Failure { kind: "http", status: 403 });
+    r.post(&format!("{path}/page"), json!({"kid": "1"})).await;
+    r.pager.sync().await;
+    assert_eq!(token(&r).await, (json!("X7K"), Value::Null, json!(false)), "refused");
+    *r.pp.fail.lock().unwrap() = Some(Failure { kind: "timeout", status: 0 });
+    r.pager.sync().await;
+    assert_eq!(token(&r).await, (json!("X7K"), Value::Null, json!(true)), "not answered");
+    *r.pp.fail.lock().unwrap() = None;
+    r.pager.sync().await;
+    assert_eq!(token(&r).await, (json!("X7K"), json!("X7K"), json!(false)), "the retry is accepted");
+    assert_eq!(r.pager.expire_at(f64::MAX), 1);
+    assert_eq!(token(&r).await, (json!(""), json!("X7K"), json!(false)), "timed out, not yet cleared");
+    r.pager.sync().await;
+    assert_eq!(token(&r).await, (json!(""), json!(""), json!(false)), "cleared");
+    let (_, v) = r.post(&format!("{path}/page"), json!({"kid": "2"})).await;
+    r.pager.sync().await;
+    r.post(&format!("{path}/arrived/{}", v["page"]["id"].as_str().unwrap()), json!({})).await;
+    assert_eq!(token(&r).await, (json!(""), json!("B2M"), json!(false)), "arrived, not yet cleared");
+}
+
 #[tokio::test]
 async fn a_failed_write_that_may_have_arrived_is_cleared() {
     let r = rig();

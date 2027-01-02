@@ -174,6 +174,15 @@
     data.panels.forEach(function (p) { list.appendChild(panelRow(p, data.settings.rooms, manage)); });
   }
 
+  // What ProPresenter has for the message: taking a code does not show that a screen displays it.
+  function tokenLine(data) {
+    const want = data.intended_token, has = data.accepted_token;
+    if (data.unanswered) return 'ProPresenter did not answer. The message may or may not have changed.';
+    if (want && want === has) return 'ProPresenter accepted: ' + want;
+    if (want) return 'Not yet accepted by ProPresenter: ' + want;
+    return has ? 'ProPresenter still has: ' + has : '';
+  }
+
   function render(data) {
     const s = data.settings, control = can('parent_paging.control'), manage = can('parent_paging.manage');
     $('ppgNeeds').hidden = !data.needs.length;
@@ -197,8 +206,9 @@
     }
     $('ppgNone').hidden = data.pages.length > 0;
     $('ppgClearAll').hidden = !(control && data.pages.length > 1);
-    $('ppgScreen').hidden = !data.on_screen;
-    $('ppgScreen').textContent = data.on_screen ? 'ProPresenter message token: ' + data.on_screen : '';
+    const token = tokenLine(data);
+    $('ppgScreen').hidden = !token;
+    $('ppgScreen').textContent = token;
     const waiting = data.pages.filter(function (p) { return p.status === 'waiting'; }).length;
     $('ppgSum').textContent = data.pages.length ? (waiting ? waiting + ' waiting' : data.pages.length + ' up') : '';
     // A page that arrived since the last look: a short tone, so the operator notices without watching this page.
