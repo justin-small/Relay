@@ -39,7 +39,9 @@ fn real_dongle() {
     let t = std::time::Instant::now();
     let mut got = 0;
     while got < raw.len() {
-        got += s.read(&mut raw[got..]).unwrap();
+        let n = s.read(&mut raw[got..]).unwrap();
+        assert!(n > 0, "the SDR stopped returning samples");
+        got += n;
     }
     let secs = t.elapsed().as_secs_f64();
     println!("1 s of IQ took {secs:.3} s");
@@ -53,6 +55,12 @@ fn real_dongle() {
     println!("floor at min gain {lo:.1}, max gain {hi:.1} dBFS");
     assert!(hi > lo + 5.0);
     s.set_auto_gain().unwrap();
+
+    // Keep the same gain for the local and loopback comparisons. Automatic
+    // gain can move the noise floor between captures as nearby signals change.
+    let reference = gains.iter().min_by_key(|gain| gain.abs_diff(280)).unwrap();
+    s.set_gain_tenth_db(*reference).unwrap();
+    println!("reference gain: {reference} tenths of a dB");
 
     // #362 repeat readings of the same channel agree (stable enough to alert on)
     let r: Vec<f32> = (0..5).map(|_| dsp::noise_floor(&grab(&mut s, 540_000_000))).collect();
@@ -68,6 +76,7 @@ fn real_dongle() {
     let sw = sweep::run(&mut s, BAND.0, BAND.1, 2048, 8).unwrap();
     println!("sweep {} points in {:.2} s", sw.points.len(), sw.seconds);
     assert!(sw.points.len() > 5000);
+    assert!(sw.points.iter().all(|(hz, _)| (f64::from(BAND.0)..=f64::from(BAND.1)).contains(hz)));
     assert!(sw.points.windows(2).all(|w| w[1].0 > w[0].0));
     assert!(sw.points.first().unwrap().0 <= 471_000_000.0 && sw.points.last().unwrap().0 >= 607_000_000.0);
     assert!(sw.seconds < 20.0);

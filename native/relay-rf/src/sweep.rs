@@ -50,7 +50,11 @@ pub fn run<S: IqSource>(src: &mut S, start: u32, stop: u32, bins: usize, frames:
         let spec = dsp::fft_shift(&dsp::power_spectrum(&raw, bins));
         let (lo, hi) = (((0.5 + SKIP) * bins as f64) as usize, ((0.5 + KEEP_TO) * bins as f64) as usize);
         for (i, v) in spec.iter().enumerate().take(hi).skip(lo) {
-            points.push((f64::from(c) + (i as f64 - bins as f64 / 2.0) * f64::from(rate) / bins as f64, *v));
+            // The first bin rounds down and the last hop can extend beyond the band.
+            let hz = f64::from(c) + (i as f64 - bins as f64 / 2.0) * f64::from(rate) / bins as f64;
+            if (f64::from(start)..=f64::from(stop)).contains(&hz) {
+                points.push((hz, *v));
+            }
         }
     }
     Ok(Sweep { points, seconds: t0.elapsed().as_secs_f64() })
@@ -82,6 +86,21 @@ mod tests {
         let floor = crate::dsp::noise_floor(&s.points.iter().map(|p| p.1).collect::<Vec<_>>());
         let strong = s.points.iter().filter(|p| p.1 > floor + 20.0).count();
         assert!(strong < 40, "spikes leaked into the sweep: {strong} strong points");
+    }
+
+    #[test]
+    fn sweep_clips_both_edges_even_for_a_partial_hop() {
+        let start = 515_000_000;
+        for width in [25_000, 780_000, 780_001, 10_000_000, 15_000_000] {
+            let stop = start + width;
+            let mut radio = Fake { center: 0, tone_hz: 515_010_000.0, dc: false };
+            let trace = run(&mut radio, start, stop, 2048, 1).unwrap();
+            let first = trace.points.first().unwrap().0;
+            let last = trace.points.last().unwrap().0;
+            assert!((0.0..2_400.0).contains(&(first - f64::from(start))));
+            assert!((0.0..2_400.0).contains(&(f64::from(stop) - last)));
+            assert!(trace.points.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        }
     }
 
     struct Fake {

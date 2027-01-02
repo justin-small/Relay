@@ -35,10 +35,11 @@ pub fn floor_of(points: &[(f64, f32)]) -> f32 {
 }
 
 /// Peak-hold the points into `step_hz` bins, which keeps a sweep to a size worth storing and drawing. Bins start at the
-/// first point's frequency; each answers with the bin's strongest point at the bin's centre.
+/// first point's frequency. Use the bin centre, capped at the last measured frequency for a partial bin.
 pub fn bin(points: &[(f64, f32)], step_hz: f64) -> Vec<(f64, f32)> {
     let Some(first) = points.first() else { return Vec::new() };
     let start = first.0;
+    let stop = points.last().unwrap_or(first).0;
     let mut out: Vec<(f64, f32)> = Vec::new();
     let mut at = usize::MAX;
     for (hz, v) in points {
@@ -49,7 +50,7 @@ pub fn bin(points: &[(f64, f32)], step_hz: f64) -> Vec<(f64, f32)> {
             }
         } else {
             at = i;
-            out.push((start + (i as f64 + 0.5) * step_hz, *v));
+            out.push(((start + (i as f64 + 0.5) * step_hz).min(stop), *v));
         }
     }
     out
@@ -141,6 +142,9 @@ mod tests {
         assert_eq!(b.len(), 400);
         assert!(b.iter().any(|p| (p.0 - 502e6).abs() < 25_000.0 && p.1 > -21.0));
         assert!(bin(&[], 25_000.0).is_empty());
+        let partial = [(0.0, -30.0), (25_000.0, -40.0), (26_000.0, -20.0)];
+        assert_eq!(bin(&partial, 25_000.0), [(12_500.0, -30.0), (26_000.0, -20.0)]);
+        assert_eq!(bin(&[(100.0, -10.0)], 25_000.0), [(100.0, -10.0)]);
     }
 
     #[test]
