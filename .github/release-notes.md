@@ -13,6 +13,9 @@ warn about them once. This is expected; the steps to get past it:
   `Relay-server-<tag>-linux-x64.tar.gz` or `-arm64.tar.gz`: unpack it and run `sudo tools/install-service.sh` inside.
   Nothing needs Python.
 
+- **Guition 10.1" panel (JC8012P4A1C)** — use `relay-display-app-guition-jc8012p4a1c.bin` for an update
+  through Relay or `relay-display-guition-jc8012p4a1c.bin` for a first USB flash. The C6 radio firmware is bundled.
+  The files without the board name are for the CrowPanel.
 - **Relay Helper** (`Relay-Helper-windows-x64.exe`, `Relay-Helper-macos-arm64.pkg`, `Relay-Helper-macos-x64.pkg`): the same
   warnings. On Windows choose **More info**, then **Run anyway**. On a Mac, Control-click the package, choose **Open**,
   then **Open** again (or **Open Anyway** in **Privacy & Security**).

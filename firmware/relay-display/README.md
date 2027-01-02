@@ -82,7 +82,7 @@ instead, which is not used here.
 
 **This board is built with ESP-IDF 6.1** (the touch component asks for it); the CrowPanel stays on 5.4.4. Build it on
 desktop-3f (`AGENTS.md`). A release image is unsigned and stops at start-up if flashed, so a bench board gets a
-`--dev` one, written at 0x0 from one of its USB-C ports (which one is on the checklist below):
+`--dev` one, written at 0x0 through the ESP32-P4 USB-Serial/JTAG port:
 
 ```bash
 firmware/relay-display/build.sh --board guition-jc8012p4a1c --dev
@@ -94,8 +94,21 @@ From the Mac, one command builds it on desktop-3f with the 6.1 installed there a
 python3 firmware/relay-display/tools/build_windows.py flash --dev --board guition-jc8012p4a1c
 ```
 
-On the board the GSL3680 sometimes does not answer a write while it starts, and the component gives up at the first
-one, so `touch.cpp` sends each write again until it is taken.
+If Windows esptool stalls after the stub starts, attach the panel's USB-Serial/JTAG device (`303a:1001`)
+to Ubuntu-24.04 with usbipd-win. In Windows, find its bus ID with `usbipd list`, run
+`usbipd bind --busid <id>` as administrator and then `usbipd attach --wsl --busid <id>`.
+Check its port in WSL and run this from the Mac to use the P4 ROM loader directly:
+
+```bash
+python3 firmware/relay-display/tools/build_windows.py flash --dev --board guition-jc8012p4a1c --wsl-port /dev/ttyACM0
+```
+
+Add `--no-build` to reuse a completed build. Detach with `usbipd detach --busid <id>` to use the Windows
+COM port again. This port mirrors the serial log. Console input uses the UART by default.
+
+During startup the GSL3680 can acknowledge its address and still reject a reset write. The driver waits
+at least 10 ms between attempts and gives up after 20 attempts. If the log then says `gsl3680: loaded`,
+initialization succeeded.
 
 To confirm on the first board:
 
@@ -105,7 +118,7 @@ To confirm on the first board:
 - [ ] The label on the back has "V2" after the material number. The start-up table is for that panel
 - [ ] The panel lights and shows the colour bars; the backlight is dark through the boot and on after it
 - [ ] Which of 90 and 270 degrees is upright
-- [ ] Which USB-C port flashes and shows the console
+- [x] USB-Serial/JTAG flashes and shows the boot log
 - [ ] The GSL3680 loads, and a touch lands where the finger is (`kTouchMirrorX` and `kTouchMirrorY`; each press logs
       where it landed)
 - [ ] Touch still works after a restart without pulling the power (others have reported it stopping)
@@ -115,7 +128,10 @@ To confirm on the first board:
       network's access point
 - [ ] A signed update installs and a bad one rolls back
 
-Not done: **release** builds only the CrowPanel. The **emulator suite** runs this board's screen on an emulated
+The release workflow stages both board-specific Guition images and verifies the bundled C6 firmware.
+Older releases can lack these assets. Only use the Guition filenames above for this panel.
+
+The **emulator suite** runs this board's screen on an emulated
 ESP32-S3, which covers the screens and the shared code and nothing of this board's drivers.
 
 ## The board

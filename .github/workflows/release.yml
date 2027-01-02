@@ -114,7 +114,9 @@ jobs:
         run: |
           previous="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
           [[ -z "$previous" ]] && exit 0
-          git diff --quiet "$previous" HEAD -- firmware/relay-display ':!firmware/relay-display/tests' && exit 0
+          # A change to the embedded C6 image also needs a new panel version.
+          git diff --quiet "$previous" HEAD -- firmware/relay-display firmware/relay-radio \
+            ':!firmware/relay-display/tests' ':!firmware/relay-radio/test' && exit 0
           version() { git show "$1:firmware/relay-display/main/config.h" | grep '^#define RELAY_FW_VERSION '; }
           if [[ "$(version "$previous")" == "$(version HEAD)" ]]; then
             echo "::error::The panel firmware changed since $previous but RELAY_FW_VERSION did not (main/config.h)." >&2
