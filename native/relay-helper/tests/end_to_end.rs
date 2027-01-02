@@ -403,7 +403,7 @@ async fn tls_relay_with(key: rcgen::CertifiedKey<rcgen::KeyPair>) -> (AsyncListe
     let der = key.cert.der().to_vec();
     let fp = tls::fingerprint_of(&der);
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
-        tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(tokio_rustls::rustls::crypto::ring::default_provider()))
+        tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()

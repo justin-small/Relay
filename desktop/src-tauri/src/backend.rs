@@ -500,7 +500,7 @@ mod tests {
     fn a_server_that_stops_answering_is_given_up() {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = silent.local_addr().unwrap().port();
-        let _ = crate::proxy::ring_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -542,7 +542,7 @@ mod tests {
         std::env::set_var("RELAY_HOME", &home);
         std::env::set_var("RELAY_ANNOUNCE", "0");
         std::env::set_var("RELAY_KEY_STORE", "file");
-        let _ = crate::proxy::ring_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let app = app_dir(None);
         let path = config;

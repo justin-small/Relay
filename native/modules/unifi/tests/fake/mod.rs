@@ -285,7 +285,7 @@ async fn event_stream<S: AsyncReadExt + AsyncWriteExt + Unpin + Send + 'static>(
 
 /// A console on a free loopback port with a fresh self-signed certificate.
 pub async fn console() -> Console {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let generated = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned(), "unifi.local".to_owned()]).expect("a certificate");
     let der: CertificateDer<'static> = generated.cert.der().clone();
     let fp = fingerprint_of(der.as_ref());

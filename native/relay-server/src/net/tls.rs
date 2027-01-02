@@ -111,7 +111,7 @@ pub fn key_pin_of(der: &[u8]) -> Option<String> {
 pub fn on_disk(dir: &Path) -> Option<(String, Arc<rustls::ServerConfig>)> {
     let pair = read_pair(dir)?;
     let key = certified(&pair.der, &pair.key_pem).ok()?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .ok()?
@@ -341,7 +341,7 @@ impl ResolvesServerCert for Resolver {
 fn certified(der: &[u8], key_pem: &str) -> Result<Arc<CertifiedKey>, String> {
     let key = KeyPair::from_pem(key_pem).map_err(|e| format!("key: {e}"))?;
     let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let signing = rustls::crypto::ring::sign::any_supported_type(&key_der).map_err(|e| format!("signing key: {e}"))?;
+    let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key_der).map_err(|e| format!("signing key: {e}"))?;
     Ok(Arc::new(CertifiedKey::new(vec![CertificateDer::from(der.to_vec())], signing)))
 }
 
@@ -467,9 +467,9 @@ impl Panel {
     /// connections to a server, and each panel tab keeps several open for live updates, so a second tab stalled; over
     /// HTTP/2 every tab shares one connection. A client that asks for neither (a panel, the desktop app) gets HTTP/1.1.
     pub fn server_config(&self) -> Arc<rustls::ServerConfig> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions().map_or_else(|_| unreachable!("the ring provider supports the default protocol versions"), |b| b.with_no_client_auth().with_cert_resolver(self.resolver()));
+            .with_safe_default_protocol_versions().map_or_else(|_| unreachable!("the aws-lc-rs provider supports the default protocol versions"), |b| b.with_no_client_auth().with_cert_resolver(self.resolver()));
         cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Arc::new(cfg)
     }

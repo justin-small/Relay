@@ -54,7 +54,7 @@ fn main() -> ExitCode {
     // RELAY_LOG takes tracing's filter syntax ("relay_core=debug,info"); the default is info.
     let filter = EnvFilter::try_from_env("RELAY_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
-    if rustls::crypto::ring::default_provider().install_default().is_err() {
+    if rustls::crypto::aws_lc_rs::default_provider().install_default().is_err() {
         tracing::debug!("a crypto provider was already installed");
     }
 

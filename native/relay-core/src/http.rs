@@ -42,11 +42,11 @@ pub fn public_tls_config() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     Arc::clone(CONFIG.get_or_init(|| {
         let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-        let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-        // The ring provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
-        Arc::new(config.unwrap_or_else(|_| unreachable!("ring supports the default protocol versions")))
+        // The aws-lc-rs provider supports the default versions, so this cannot fail; an empty config would refuse every connection.
+        Arc::new(config.unwrap_or_else(|_| unreachable!("aws-lc-rs supports the default protocol versions")))
     }))
 }
 
