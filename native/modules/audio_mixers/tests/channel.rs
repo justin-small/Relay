@@ -79,8 +79,9 @@ fn mixer() -> HashMap<u16, Vec<u8>> {
 
 /// A desk's AH-Net side. `odd` collects every opcode that is not a look-up, a read or a follow.
 async fn ahnet(odd: Arc<Mutex<Vec<u16>>>) -> Wire {
+    let mixer = Arc::new(Mutex::new(mixer()));
     Wire::start(move || {
-        let (odd, mixer, mut buf) = (Arc::clone(&odd), mixer(), Vec::<u8>::new());
+        let (odd, mixer, mut buf) = (Arc::clone(&odd), Arc::clone(&mixer), Vec::<u8>::new());
         Box::new(move |data: &[u8]| {
             buf.extend_from_slice(data);
             let mut out = Vec::new();
@@ -110,13 +111,19 @@ async fn ahnet(odd: Arc<Mutex<Vec<u16>>>) -> Wire {
                         out.extend(frame(own, object, 8, &[]));
                         let value = match object {
                             // Levels are two bytes, switches one.
-                            1 => mixer.get(&param).cloned().unwrap_or_else(|| if (0x6F40..0x8440).contains(&param) || param < 0x2B60 { vec![0, 0] } else { vec![0] }),
+                            1 => lock(&mixer).get(&param).cloned().unwrap_or_else(|| if (0x6F40..0x8440).contains(&param) || param < 0x2B60 { vec![0, 0] } else { vec![0] }),
                             2 => [(0u8, 0u8), (1, 33)].iter().flat_map(|(t, i)| [*t, 0, *i]).chain([0; 282]).collect(),
                             _ => [0u8; 10].into_iter().chain([0xD6, 0x80]).chain([0; 948]).collect(),
                         };
                         out.extend(frame(own, object, param, &value));
                     }
-                    other => lock(&odd).push(other),
+                    // A value written to the mixer is kept, as the desk keeps it.
+                    other => {
+                        if object == 1 {
+                            lock(&mixer).insert(other, payload);
+                        }
+                        lock(&odd).push(other);
+                    }
                 }
             }
             out
@@ -312,7 +319,7 @@ fn the_records_say_what_the_console_shows() {
 
 #[test]
 fn what_the_desk_leaves_out_is_not_known() {
-    let got = channel::describe(N, &Answers::new(), &Buses { names: vec!["Group".into(), "Band".into()], groups: 1, dcas: vec!["All".into()] });
+    let got = channel::describe(N, &Answers::new(), &Buses { names: vec!["Group".into(), "Band".into()], groups: 1, grps: vec!["1".into()], dcas:vec!["All".into()] });
     for block in ["source", "preamp", "trim", "model", "hpf", "lpf", "gate", "insert_a", "peq", "comp", "insert_b", "delay", "direct_out"] {
         assert_eq!(got[block], Value::Null, "{block}");
     }
@@ -362,4 +369,43 @@ fn every_input_only_asks_to_read() {
             assert!(matches!(a.bytes[7..9], [0, 0x04 | 0x06]), "{:02X?}", a.bytes);
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pan_pre_and_groups_are_written_to_the_mixer_and_read_back() {
+    let odd = Arc::new(Mutex::new(Vec::new()));
+    let names = common::fakes::avantis_names();
+    // One mono group, one mono mix and one stereo mix: buses 0, 1, and 2 with 3.
+    lock(&names).extend([((1, 0), b"Band".to_vec()), ((2, 0), b"Wedge".to_vec()), ((2, 64), b"Ears".to_vec())]);
+    let (midi, net) = (common::fakes::avantis_desk(Arc::default(), names).await, ahnet(Arc::clone(&odd)).await);
+    let mut settings = desk("a", "FOH", "avantis", midi.port);
+    settings["ahnet"] = json!(true);
+    let r = connected(settings, net.port).await;
+    let d = r.service().desk("a").unwrap();
+    wait_for("the desk's names", || ["grp1", "mix1", "smix1"].iter().all(|k| d.mirror.strip(k).is_some_and(|s| s.name.is_some()))).await;
+    *lock(&r.board.held) = ["audio_mixers.view", "audio_mixers.control"].iter().map(|p| (*p).to_owned()).collect();
+
+    let url = format!("{A}/a/control");
+    for body in [
+        json!({"action": "pan", "strip": "in2", "value": -37}),
+        json!({"action": "pre", "strip": "in2", "value": {"to": "smix1", "on": true}}),
+        json!({"action": "group", "strip": "in2", "value": {"to": "grp1", "on": false}}),
+    ] {
+        let (status, said) = r.send(Method::POST, &url, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body} {said}");
+    }
+    // The pan, both sides of the stereo mix, and the group, each for the second input.
+    assert_eq!(*lock(&odd), vec![0x2C81, 0x5A40 + 56 + 2, 0x5A40 + 56 + 3, 0x3040 + 56]);
+    let (_, got) = r.send(Method::GET, &format!("{A}/a/channel/{N}"), None).await;
+    assert_eq!((&got["level"]["pan"], &got["groups"]), (&json!(-37), &json!([])), "{got}");
+
+    for body in [
+        json!({"action": "pan", "strip": "in2", "value": 38}),
+        json!({"action": "pan", "strip": "grp1", "value": 0}),
+        json!({"action": "group", "strip": "in2", "value": {"to": "mix1", "on": true}}),
+        json!({"action": "pre", "strip": "in2", "value": {"to": "mix1"}}),
+    ] {
+        assert_eq!(r.send(Method::POST, &url, Some(body.clone())).await.0, StatusCode::CONFLICT, "{body}");
+    }
+    assert_eq!(lock(&odd).len(), 4, "a refused change writes nothing");
 }

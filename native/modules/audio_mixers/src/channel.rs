@@ -1,10 +1,12 @@
-//! One Avantis input's processing, as the console holds it, read over AH-Net and never written: preamp, filters, gate, inserts, EQ, compressor, delay, its level,
+//! One Avantis input's processing, as the console holds it, read over AH-Net: preamp, filters, gate, inserts, EQ, compressor, delay, its level,
 //! sends and groups.
 //!
 //! AH-Net is Allen & Heath's own protocol and is not published. The records were worked out from the "Avantis Director" program (V2.03) and compared with one
 //! channel's screens on a real Avantis on 2026-12-27. What was not seen on a screen is marked "inferred". A value Relay cannot read is `null`, never a guess.
 //!
-//! **This file only builds asks that read.** An object also takes an opcode that sets its record (0x000A) and one that resets it (0x000C): neither may be added.
+//! The only things written are single values of the desk's mixer ([`write`]): the mixer takes a value under the number it reports it with. Tried on
+//! "Avantis Director" V2.03 offline (2027-01-02), not on a real desk. An object also takes an opcode that sets its whole record (0x000A) and one that
+//! resets it (0x000C): neither may be added.
 
 use std::collections::HashMap;
 
@@ -248,6 +250,38 @@ fn control_socket(n: u16, got: &Answers) -> Option<Value> {
     }
 }
 
+// -- the values Relay writes ----------------------------------------------------------------------------------------------------------
+/// Furthest a pan goes to either side.
+pub const PAN_MAX: i32 = PAN_MIDDLE;
+
+/// One value of an input's strip in the desk's mixer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Steps right of the middle, within [`PAN_MAX`].
+    Pan(i32),
+    /// Whether the send to bus `bus` is taken before the fader.
+    Pre { bus: u16, on: bool },
+    /// Whether the input is in the group on bus `bus`.
+    Group { bus: u16, on: bool },
+}
+
+/// The frame that sets `change` on input `n` (from 1), the ask that reads it back, and the value that ask should then bring.
+/// `None` without the mixer's number, or for an input, bus or pan the desk does not have.
+pub fn write(n: u16, change: Change, found: &Answers) -> Option<(Vec<u8>, Ask, Vec<u8>)> {
+    let mixer = object(found, (OWN_MIXER, FOUND))?;
+    let strip = Strip { ch: n.checked_sub(1).filter(|ch| *ch < 96)? };
+    let bus_param = |base, bus| (bus < BUSES).then(|| strip.of(base, BUSES, bus));
+    let (param, value) = match change {
+        Change::Pan(steps) => {
+            let raw = (-PAN_MAX..=PAN_MAX).contains(&steps).then(|| u16::try_from(steps + PAN_MIDDLE).ok())??;
+            (strip.one(PAN), raw.to_be_bytes().to_vec())
+        }
+        Change::Pre { bus, on } => (bus_param(SEND_PRE, bus)?, vec![u8::from(on)]),
+        Change::Group { bus, on } => (bus_param(IN_GROUP, bus)?, vec![u8::from(on)]),
+    };
+    Some((frame(mixer, OWN_MIXER, param, &value), follow(mixer, OWN_MIXER, param, param, true), value))
+}
+
 // -- one bus across the inputs, and the inputs' meters --------------------------------------------------------------------------------
 /// The ask that finds the desk's mixer, for [`bus_values`].
 pub fn mixer_look_up() -> Vec<Ask> {
@@ -458,6 +492,8 @@ pub struct Buses {
     pub names: Vec<String>,
     /// How many of `names` are groups, which an input is assigned to rather than sent to.
     pub groups: usize,
+    /// The desk's own numbers of those groups.
+    pub grps: Vec<String>,
     pub dcas: Vec<String>,
 }
 
@@ -569,6 +605,7 @@ pub fn describe(n: u16, got: &Answers, buses: &Buses) -> Value {
         "sends": mix.sends(buses),
         "fx": mix.fx(),
         "groups": mix.assigned(IN_GROUP, BUSES, buses.names.get(..buses.groups).unwrap_or_default()),
+        "grps": mix.assigned(IN_GROUP, BUSES, &buses.grps).map(|on| on.iter().filter_map(|n| n.parse::<u32>().ok()).collect::<Vec<_>>()),
         "dcas": mix.assigned(IN_DCA, DCAS_AND_GROUPS, &buses.dcas),
         "mute_groups": mix.mute_groups(),
     })

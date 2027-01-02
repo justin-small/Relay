@@ -104,6 +104,8 @@ fn can(d: &Desk) -> Value {
         "send": d.driver.can_send(),
         "sends": d.driver.reads_sends() || channels,
         "assign": d.driver.can_assign(),
+        // Pan, send pre or post and groups of an input, over AH-Net.
+        "mix_strip": d.mirror.model.id == "avantis" && d.driver.cfg.ahnet,
         "preamp": d.driver.can_assign() && channels,
         "channel": channels,
         "scenes": m.scenes,
@@ -369,6 +371,29 @@ async fn compare_reading(c: &Ctx, d: &Desk, action: &str, body: &Value, strip: O
                 _ => None,
             };
             if on != was.as_bool() {
+                return Err(bad(MOVED, 409));
+            }
+        }
+        "pan" | "group" if readable => {
+            let Some(n) = input else { return Ok(()) };
+            c.readings.forget(d);
+            let now = c.readings.read(d, n).await.map_err(unread)?;
+            let same = if action == "pan" {
+                was.as_i64().is_some() && now["level"]["pan"].as_i64() == was.as_i64()
+            } else {
+                let group = value["to"].as_str().and_then(parse_strip).map(|(_, n)| u64::from(n));
+                let on = now["grps"].as_array().zip(group).map(|(list, n)| list.iter().any(|v| v.as_u64() == Some(n)));
+                was.is_boolean() && on == was.as_bool()
+            };
+            if !same {
+                return Err(bad(MOVED, 409));
+            }
+        }
+        "pre" if readable => {
+            let (Some(n), Some(to)) = (input, value["to"].as_str()) else { return Ok(()) };
+            c.readings.forget(d);
+            let now = c.readings.read_bus(d, to).await.map_err(unread)?;
+            if !was.is_boolean() || now[format!("in{n}")]["pre"] != *was {
                 return Err(bad(MOVED, 409));
             }
         }
