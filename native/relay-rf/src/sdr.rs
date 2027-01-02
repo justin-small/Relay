@@ -67,14 +67,56 @@ impl Sdr {
     }
 }
 
+// USB/IP on WSL rejects a one-second IQ transfer (4.8 MB). Keep the caller's
+// buffer intact and stop at a short transfer so callers can resume at the right byte.
+fn read_usb(buf: &mut [u8], mut transfer: impl FnMut(&mut [u8]) -> Result<usize, String>) -> Result<usize, String> {
+    let mut total = 0;
+    for chunk in buf.chunks_mut(256 * 1024) {
+        let n = transfer(chunk)?;
+        total += n;
+        if n < chunk.len() {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 impl IqSource for Sdr {
     fn tune(&mut self, hz: u32) -> Result<(), String> {
         self.dev.set_center_freq(hz).map_err(|e| e.to_string())
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
-        self.dev.read_sync(buf).map_err(|e| e.to_string())
+        read_usb(buf, |chunk| self.dev.read_sync(chunk).map_err(|e| e.to_string()))
     }
     fn sample_rate(&self) -> u32 {
         self.rate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_usb;
+
+    #[test]
+    fn a_second_of_iq_is_split_without_losing_the_tail() {
+        let mut buf = vec![0; 4_800_000];
+        let mut sizes = Vec::new();
+        let got = read_usb(&mut buf, |chunk| {
+            sizes.push(chunk.len());
+            chunk.fill(7);
+            Ok(chunk.len())
+        });
+        assert_eq!(got, Ok(buf.len()));
+        assert!(buf.iter().all(|&v| v == 7));
+        assert_eq!(sizes, [vec![262_144; 18], vec![81_408]].concat());
+    }
+
+    #[test]
+    fn a_short_transfer_ends_the_read_and_a_device_error_propagates() {
+        let mut buf = vec![0; 600_000];
+        let mut transfers = [Ok(262_144), Ok(128)].into_iter();
+        assert_eq!(read_usb(&mut buf, |_| transfers.next().unwrap_or_else(|| Err("extra transfer".into()))), Ok(262_272));
+        assert_eq!(read_usb(&mut buf, |_| Ok(0)), Ok(0));
+        assert_eq!(read_usb(&mut buf, |_| Err("gone".into())), Err("gone".into()));
     }
 }
