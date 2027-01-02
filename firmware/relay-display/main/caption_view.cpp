@@ -781,6 +781,7 @@ void build_pane(lv_obj_t *root, Pane &p, int index)
     p.desk = desk_kind(s_fv.shown[index].pick.stream);
     if (p.desk != 0) {
 #if CONFIG_IDF_TARGET_ESP32P4
+        snprintf(p.talk_lane, sizeof p.talk_lane, "%.32s", s_fv.shown[index].pick.lang);
         desk_view_build(index, p.box, index, p.w, p.h,
                         p.desk == kFeedWall && s_v.count == 1 ? s_fv.shown[index].pick.lang : nullptr);
 #else
@@ -1730,6 +1731,10 @@ void sync_feeds()
                        (s_fv.shown[i].pick.stream == kFeedStage) != s_v.pane[i].stage ||
                        (s_fv.shown[i].pick.stream == kFeedSound) != s_v.pane[i].sound ||
                        desk_kind(s_fv.shown[i].pick.stream) != s_v.pane[i].desk;
+#if CONFIG_IDF_TARGET_ESP32P4
+        // Another sound desk has another mixer.
+        kind_changed = kind_changed || (s_v.pane[i].desk == kFeedWall && strcmp(s_fv.shown[i].pick.lang, s_v.pane[i].talk_lane) != 0);
+#endif
     }
     if (s_fv.split != s_v.split || s_fv.layout != s_v.layout || s_fv.count() != s_v.count || kind_changed ||
         (s_fv.layout && memcmp(s_fv.cells, s_v.cells, s_v.count * sizeof(feed_cell)) != 0)) {

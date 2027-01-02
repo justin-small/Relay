@@ -5160,6 +5160,7 @@ dependencies = [
  "http-body-util",
  "quickcheck",
  "relay-core",
+ "ring",
  "serde_json",
  "tokio",
  "tower",

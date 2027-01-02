@@ -57,8 +57,8 @@ impl Authorizer for Board {
     fn people(&self) -> BoxFuture<'_, Option<Vec<Value>>> {
         Box::pin(async move { Some(lock(&self.people).clone()) })
     }
-    fn record<'a>(&'a self, _a: &'a str, _s: &'a str, _t: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    fn record<'a>(&'a self, action: &'a str, summary: &'a str, _t: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { lock(&self.notes).push((action.to_owned(), summary.to_owned())) })
     }
 }
 

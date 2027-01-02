@@ -349,6 +349,10 @@ fn panel_offers(host: &relay_core::Host, out: &mut Map<String, Value>, most: &Me
         let listed = (desks.0)()["desks"].clone();
         if let Some(desks) = listed.as_array().filter(|d| !d.is_empty()) {
             out.insert("desks".to_owned(), desks.iter().take(most.desks).cloned().collect());
+            // Where a panel is paired with a desk and mixes it (#1276).
+            if let Some(cert) = host.using::<caps::PanelCert>(caps::PANEL_CERT) {
+                out.insert("desk_port".to_owned(), json!((cert.port)()));
+            }
         }
     }
     let talkers = host.using::<caps::PanelsCap>(caps::PANELS).is_some_and(|p| p.0.any_talker());

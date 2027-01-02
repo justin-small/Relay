@@ -239,6 +239,55 @@ pub fn preamp_read(found: &Answers) -> Option<Ask> {
     Some(read(object(found, (OWN_SOCKET, FOUND))?, OWN_SOCKET))
 }
 
+/// The socket patched to the input as the desk's MIDI control names it, when it is one that control reaches.
+fn control_socket(n: u16, got: &Answers) -> Option<Value> {
+    match source(n, got)? {
+        (0, i) if i < 12 => Some(json!({"socket": "local", "n": i + 1})),
+        (3, i) if i < 64 => Some(json!({"socket": "slink", "n": i + 1})),
+        _ => None,
+    }
+}
+
+// -- one bus across the inputs, and the inputs' meters --------------------------------------------------------------------------------
+/// The ask that finds the desk's mixer, for [`bus_values`].
+pub fn mixer_look_up() -> Vec<Ask> {
+    vec![look_up("Input Mixer", OWN_MIXER)]
+}
+
+/// What inputs 1 to `inputs` send to bus `bus` (from 0, in the order of [`Buses::names`]).
+pub fn bus_values(bus: u16, inputs: u16, found: &Answers) -> Vec<Ask> {
+    let Some(mixer) = object(found, (OWN_MIXER, FOUND)).filter(|_| bus < BUSES) else { return Vec::new() };
+    (0..inputs.min(96))
+        .flat_map(|ch| [SEND_ON, SEND_PRE, SEND_LEVEL].map(|base| Strip { ch }.of(base, BUSES, bus)))
+        .map(|p| follow(mixer, OWN_MIXER, p, p, true))
+        .collect()
+}
+
+/// `{"in1": {"on", "pre", "db"}, …}`; what the desk left out is `null`.
+pub fn bus_sends(bus: u16, inputs: u16, got: &Answers) -> Value {
+    let mut out = serde_json::Map::new();
+    for ch in 0..inputs.min(96) {
+        let mix = Mix { got, strip: Strip { ch } };
+        let at = |base| mix.strip.of(base, BUSES, bus);
+        out.insert(format!("in{}", ch + 1), json!({"on": mix.on(at(SEND_ON)), "pre": mix.on(at(SEND_PRE)), "db": mix.level(at(SEND_LEVEL))}));
+    }
+    Value::Object(out)
+}
+
+pub fn meters_look_up() -> Vec<Ask> {
+    vec![look_up("Metering Sources", OWN_METERS)]
+}
+
+/// Ask for the inputs' meters until the connection closes.
+pub fn meters_follow(found: &Answers) -> Option<Ask> {
+    Some(follow(object(found, (OWN_METERS, FOUND))?, OWN_METERS, METERS, METERS + 1, false))
+}
+
+/// Each input's level before its fader, from a frame of [`meters_follow`]; `None` for any other frame. The desk's silence is -96.
+pub fn input_levels(f: &Frame) -> Option<Vec<Option<f64>>> {
+    (f.key == (OWN_METERS, METERS)).then(|| f.payload.as_chunks::<{ METER_POINTS * 2 }>().0.iter().take(96).map(|b| word(b, 0).and_then(db)).collect())
+}
+
 // -- what the numbers mean ---------------------------------------------------------------------------------------------------------
 /// The width a console shows for each step, widest first (in octaves).
 const WIDTHS: [&str; 25] =
@@ -500,6 +549,7 @@ pub fn describe(n: u16, got: &Answers, buses: &Buses) -> Value {
     json!({
         "channel": n,
         "source": from,
+        "socket": control_socket(n, got),
         "preamp": preamp(got),
         "trim": trim(got),
         "model": preamp_model(got),

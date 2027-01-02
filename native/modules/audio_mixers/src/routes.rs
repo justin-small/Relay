@@ -21,14 +21,16 @@ use serde_json::{json, Value};
 use crate::bench;
 use crate::channel_read::{Readings, BUSY, NO_ANSWER};
 use crate::models::{model, COLOURS, FAMILIES, MODELS, TESTED};
-use crate::service::Service;
-use crate::settings::{clean_settings, new_id, strip, MAX_DESKS};
+use crate::pairing::{self, Pending};
+use crate::panel_routes;
+use crate::service::{Desk, Service};
+use crate::settings::{self, clean_settings, new_id, strip, MAX_DESKS};
 use crate::showfile;
 use crate::web::{bad, bytes, object};
 use crate::KEY;
 
 pub const WAIT: Duration = Duration::from_secs(10);
-const ACTIONS: [&str; 8] = ["mute", "level", "name", "colour", "scene", "send", "assign", "preamp"];
+pub(crate) const ACTIONS: [&str; 8] = ["mute", "level", "name", "colour", "scene", "send", "assign", "preamp"];
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -37,6 +39,12 @@ pub struct Ctx {
     /// One bench check at a time: each opens another connection to a desk.
     pub bench: Arc<tokio::sync::Mutex<()>>,
     pub(crate) readings: Arc<Readings>,
+    /// The touch panels asking to be paired with a desk.
+    pub pending: Arc<Pending>,
+    /// One panel's change at a time, so two cannot both act on the value they saw.
+    pub(crate) mixing: Arc<tokio::sync::Mutex<()>>,
+    /// One permit per paired panel following its desk.
+    pub(crate) following: Arc<tokio::sync::Semaphore>,
 }
 
 fn models() -> Vec<Value> {
@@ -49,12 +57,12 @@ fn models() -> Vec<Value> {
         .collect()
 }
 
-async fn can_manage(c: &Ctx, parts: &axum::http::request::Parts) -> bool {
+pub(crate) async fn can_manage(c: &Ctx, parts: &axum::http::request::Parts) -> bool {
     c.host.caller(parts).await.is_some_and(|u| u.can("audio_mixers.manage"))
 }
 
 /// Core's gear id of each desk it has recorded (`mixer:<id>`), which the page needs to draw the desk's route editor.
-async fn gear_ids(c: &Ctx) -> BTreeMap<String, i64> {
+pub(crate) async fn gear_ids(c: &Ctx) -> BTreeMap<String, i64> {
     let mut out = BTreeMap::new();
     let Some(gear) = c.host.using::<GearCap>(GEAR).map(|g| Arc::clone(&g.0)) else { return out };
     for d in c.service.desks() {
@@ -65,7 +73,7 @@ async fn gear_ids(c: &Ctx) -> BTreeMap<String, i64> {
     out
 }
 
-fn state(c: &Ctx, manage: bool, gears: &BTreeMap<String, i64>) -> Value {
+pub(crate) fn state(c: &Ctx, manage: bool, gears: &BTreeMap<String, i64>) -> Value {
     let s = c.service.settings();
     let mut out = c.service.snapshot(true);
     for desk in out["desks"].as_array_mut().into_iter().flatten() {
@@ -73,7 +81,10 @@ fn state(c: &Ctx, manage: bool, gears: &BTreeMap<String, i64>) -> Value {
             desk["gear_id"] = json!(id);
         }
     }
-    out["settings"] = if manage { s } else { json!({"desks": s["desks"], "names": s["names"]}) };
+    if manage {
+        out["panels"] = Value::Array(pairing::listing(&c.host, &s, &c.pending));
+    }
+    out["settings"] = if manage { settings::public(&s) } else { json!({"desks": s["desks"], "names": s["names"]}) };
     out["models"] = json!(models());
     out["colours"] = json!(COLOURS);
     out["max_desks"] = json!(MAX_DESKS);
@@ -184,31 +195,23 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
-    let (parts, body) = req.into_parts();
-    let payload = match object(body).await {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    let Some(action) = payload["action"].as_str().filter(|a| ACTIONS.contains(a)) else { return bad("That does nothing.", 400) };
-    let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
-    let strip_key = payload["strip"].as_str();
-    // A send takes its mix, state and level beside the strip rather than inside `value`.
-    // `to` names a send's destination by its key; without it the send goes to aux mix number `mix`.
-    let value = if action == "send" { json!({"mix": payload["mix"], "to": payload["to"], "on": payload["on"], "db": payload["db"]}) } else { payload["value"].clone() };
-    // Off the runtime: what Relay does itself is saved into the watchdog's baseline.
+/// The value an action takes: a send carries its mix, state and level beside the strip rather than inside `value`. `to` names a send's
+/// destination by its key; without it the send goes to aux mix number `mix`.
+pub(crate) fn value_of(action: &str, payload: &Value) -> Value {
+    if action == "send" { json!({"mix": payload["mix"], "to": payload["to"], "on": payload["on"], "db": payload["db"]}) } else { payload["value"].clone() }
+}
+
+/// Move the desk, off the runtime: what Relay does itself is saved into the watchdog's baseline. What was done, for the audit log, or the
+/// refusal.
+pub(crate) async fn move_desk(c: &Ctx, d: &Desk, action: &str, strip_key: Option<&str>, value: &Value) -> Result<String, Response> {
     let said = {
-        let (service, action, strip_key, value) = (Arc::clone(&c.service), action.to_owned(), strip_key.map(str::to_owned), value.clone());
-        match tokio::task::spawn_blocking(move || service.control(&did, &action, strip_key.as_deref(), &value)).await {
-            Ok(said) => said,
-            Err(_) => return bad("That did not work.", 500),
-        }
+        let (service, did, action, strip_key, value) = (Arc::clone(&c.service), d.id().to_owned(), action.to_owned(), strip_key.map(str::to_owned), value.clone());
+        tokio::task::spawn_blocking(move || service.control(&did, &action, strip_key.as_deref(), &value)).await.map_err(|_| bad("That did not work.", 500))?
     };
     if !said.is_empty() {
-        return bad(&said, 409);
+        return Err(bad(&said, 409));
     }
     let name = strip_key.and_then(|s| d.mirror.strip(s)).map_or_default(|s| s.shown());
-    let value = &value;
     let what = match action {
         "mute" => format!("{} {name}", if truthy(value) { "muted" } else { "unmuted" }),
         "level" => format!("set {name} to {} dB", shown(value)),
@@ -225,7 +228,22 @@ async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Reque
         "assign" => format!("{} {name} {}", if truthy(&value["on"]) { "assigned" } else { "unassigned" }, shown(&value["to"])),
         _ => format!("recalled scene {}", shown(value)),
     };
-    c.host.note(&parts, &format!("audio_mixers.{action}"), &format!("{}: {what}", d.cfg.name), "", None).await;
+    Ok(format!("{}: {what}", d.cfg.name))
+}
+
+async fn admin_control(State(c): State<Ctx>, Path(did): Path<String>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let payload = match object(body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(action) = payload["action"].as_str().filter(|a| ACTIONS.contains(a)) else { return bad("That does nothing.", 400) };
+    let Some(d) = c.service.desk(&did) else { return bad("No such desk.", 404) };
+    let what = match move_desk(&c, &d, action, payload["strip"].as_str(), &value_of(action, &payload)).await {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    c.host.note(&parts, &format!("audio_mixers.{action}"), &what, "", None).await;
     Json(json!({"ok": true})).into_response()
 }
 
@@ -412,5 +430,10 @@ pub fn router(c: Ctx) -> Router {
         .route(&format!("{base}/{{did}}/baseline"), desk_manage(post(admin_baseline)))
         .route(&format!("{base}/{{did}}/bench"), desk_manage(post(admin_bench)))
         .route(&format!("{base}/{{did}}/patch"), view(get(admin_patch)).merge(desk_manage(post(admin_patch_read))).merge(desk_manage(delete(admin_patch_clear))))
+        .route(
+            &format!("{base}/{{did}}/panels/{{panel}}"),
+            desk_manage(post(panel_routes::pair)).merge(desk_manage(put(panel_routes::change))).merge(desk_manage(delete(panel_routes::unpair))),
+        )
+        .merge(panel_routes::router())
         .with_state(c)
 }

@@ -164,7 +164,7 @@ pub async fn micboard(service: &Service, fit: Fit) -> Value {
     json!({"type": "desk", "view": "mics", "connected": connected, "tiles": tiles})
 }
 
-struct Frames(mpsc::Receiver<Bytes>);
+pub(crate) struct Frames(pub(crate) mpsc::Receiver<Bytes>);
 
 impl Stream for Frames {
     type Item = Result<Bytes, Infallible>;

@@ -427,6 +427,19 @@ async fn the_whole_list_of_feeds_is_there_for_who_asks_for_it() {
     assert_eq!((count(&whole), &whole["signage"][19]), (20, &json!({"screen": 20, "name": "Screen 20"})));
 }
 
+/// A panel pairs with a sound desk over HTTPS (#1276), so the desks come with the port; without desks there is none to ask.
+#[tokio::test]
+async fn the_desks_come_with_the_port_a_panel_pairs_on() {
+    use relay_core::caps::{PanelCert, PanelDesks, PANEL_CERT, PANEL_DESKS};
+    let s = site_in("deskport", config(false), vec![], false, true).await;
+    let host = s.api.host.as_ref().unwrap();
+    host.provide("core", PANEL_CERT, Arc::new(PanelCert { fingerprint: Box::new(|| "AA".repeat(32)), port: Box::new(|| 8443) }));
+    assert!(s.viewer("/api/targets?whole=1").await.json().get("desk_port").is_none());
+    host.provide("demo", PANEL_DESKS, Arc::new(PanelDesks(Box::new(|| json!({"desks": [{"ref": "0123456789abcdef", "name": "FOH", "pages": 2}]})))));
+    let targets = s.viewer("/api/targets?whole=1").await.json();
+    assert_eq!((&targets["desk_port"], &targets["desks"][0]["name"]), (&json!(8443), &json!("FOH")));
+}
+
 #[tokio::test]
 async fn a_recorded_run_is_listed_downloaded_and_deleted() {
     let s = site("recordings", config(true), vec![say("Welcome home.")]).await;

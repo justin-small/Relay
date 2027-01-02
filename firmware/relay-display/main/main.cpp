@@ -142,7 +142,7 @@ extern "C" void app_main(void)
     // The operator's lock (#126), as Relay last sent it: a panel that restarts while Relay is away stays locked.
     panel_lock_start();
 #if CONFIG_IDF_TARGET_ESP32P4
-    mixer::load();
+    mixer::load(settings.panel_id);
 #endif
 
     // A panel that will not initialise leaves nothing to show, so that is fatal and

@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 /// The input the fake desk is asked about; its records are ones a real console sent, compared there with its screens.
 const N: u16 = 2;
-const RECORDS: [(&str, &str); 15] = [
+const RECORDS: [(&str, &str); 16] = [
     ("Digital Attenuator Input Channel 02", "0108eb0000"),
     ("Preamp Model Input Channel 02", "020201007ae80000000080007f10802000d3"),
     ("Highpass Filter Input Channel 02", "034cc00100"),
@@ -39,6 +39,8 @@ const RECORDS: [(&str, &str); 15] = [
     ("Delay, Input Channel 02", "0103c000"),
     ("Direct Output, Input Channel 02", "010000"),
     ("StageBox Port B Analogue Input, Slot 1, Number 34", "0128350001"),
+    // Input 1's own, for the preamp control: 20 dB, no pad, no 48V.
+    ("StageBox Analogue Input, Number 01", "0114000000"),
 ];
 
 fn hex(s: &str) -> Vec<u8> {
@@ -172,6 +174,102 @@ async fn a_desk_that_cannot_be_read_says_why() {
     assert_eq!((status, said), (StatusCode::SERVICE_UNAVAILABLE, json!({"error": "The desk did not answer over AH-Net."})));
 }
 
+/// A paired panel's sends on faders and its input meters come from the same read-only connection (#1277).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_and_the_meters_are_read_and_nothing_is_written() {
+    use relay_core::caps::{page_ref, PanelCert, PanelDirectory, PanelsCap, PANELS, PANEL_CERT};
+    struct One;
+    impl PanelDirectory for One {
+        fn known(&self, _id: &str) -> bool {
+            true
+        }
+        fn control_key(&self, _id: &str) -> Option<String> {
+            None
+        }
+        fn service(&self, _id: &str) -> Value {
+            Value::Null
+        }
+        fn display_name(&self, _id: &str) -> String {
+            "Booth".to_owned()
+        }
+    }
+    let odd = Arc::new(Mutex::new(Vec::new()));
+    let names = common::fakes::avantis_names();
+    // One mono group and two mono mixes, so bus 1 is the first mix.
+    lock(&names).extend([((1, 0), b"Band".to_vec()), ((2, 0), b"Wedge".to_vec()), ((2, 1), b"Ears".to_vec())]);
+    let (midi, net) = (common::fakes::avantis_desk(Arc::default(), names).await, ahnet(Arc::clone(&odd)).await);
+    let mut settings = desk("a", "FOH", "avantis", midi.port);
+    settings["ahnet"] = json!(true);
+    let r = connected(settings, net.port).await;
+    r.host.provide("core", PANELS, Arc::new(PanelsCap(Arc::new(One))));
+    r.host.provide("core", PANEL_CERT, Arc::new(PanelCert { fingerprint: Box::new(|| "AA".repeat(32)), port: Box::new(|| 8443) }));
+    let d = r.service().desk("a").unwrap();
+    wait_for("the desk's names", || ["in2", "grp1", "mix1", "mix2"].iter().all(|k| d.mirror.strip(k).is_some_and(|s| s.name.is_some()))).await;
+    let (panel, key) = ("1".repeat(32), "b".repeat(32));
+    let post = |what: &str, mut body: Value| {
+        body["panel"] = json!(panel);
+        body["key"] = json!(key);
+        let uri = if what.starts_with('/') { what.to_owned() } else { format!("/mixer/_panel/{what}") };
+        let r = &r;
+        async move { r.send(Method::POST, &uri, Some(body)).await }
+    };
+    post("state", json!({"pair": true, "desk": page_ref("audio_mixers", "a")})).await;
+    let code = relay_core::caps::pairing_code(&"AA".repeat(32), &key);
+    assert_eq!(post(&format!("{A}/a/panels/{panel}"), json!({"code": code, "access": "monitor"})).await.0, StatusCode::OK);
+
+    let (status, got) = post("sends", json!({"to": "mix1"})).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!((&got["name"], &got["sends"]["in2"]), (&json!("Wedge"), &json!({"on": true, "pre": true, "db": -8.0})));
+    assert_eq!(got["sends"]["in1"], json!({"on": false, "pre": false, "db": -90.0}));
+    assert_eq!(post("channel", json!({"n": N})).await.1["preamp"]["phantom"], json!(true));
+    assert_eq!(post("channel", json!({"n": 97})).await.0, StatusCode::NOT_FOUND);
+
+    // The fake sends one frame of meters: input 2 at -41.5 dB.
+    let req = axum::http::Request::post("/mixer/_panel/wall").body(axum::body::Body::from(json!({"panel": panel, "key": key}).to_string())).unwrap();
+    let res = tower::ServiceExt::oneshot(relay_core::Module::routes(&*r.module), req).await.unwrap();
+    let mut body = res.into_body();
+    let mut text = String::new();
+    let heard = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !text.contains(r#"{"type":"levels","db":[0.0,-41.5,"#) {
+            let frame = http_body_util::BodyExt::frame(&mut body).await.unwrap().unwrap();
+            text.push_str(std::str::from_utf8(frame.data_ref().unwrap()).unwrap());
+        }
+    });
+    heard.await.unwrap_or_else(|_| panic!("no meters in {text}"));
+
+    // What the desk does not report by itself is read again just before a change, and a stale panel changes nothing.
+    lock(&r.board.held).insert("audio_mixers.manage".to_owned());
+    assert_eq!(r.send(Method::PUT, &format!("{A}/a/panels/{panel}"), Some(json!({"access": "full"}))).await.0, StatusCode::OK);
+    let sent = midi.heard().len();
+    let preamp = |n: u16, value: Value, was: Value| json!({"action": "preamp", "n": n, "value": value, "was": was});
+    for (body, want) in [
+        (preamp(1, json!({"gain": 30}), json!({"gain": 25})), StatusCode::CONFLICT),
+        (preamp(1, json!({"gain": 30}), Value::Null), StatusCode::CONFLICT),
+        (preamp(1, json!({"phantom": true}), json!({"phantom": false})), StatusCode::BAD_REQUEST),
+        (preamp(N, json!({"gain": 30}), json!({"gain": 40.21})), StatusCode::CONFLICT),
+        (preamp(0, json!({"gain": 30}), json!({"gain": 20})), StatusCode::NOT_FOUND),
+        (json!({"action": "send", "strip": "in2", "to": "mix1", "on": true, "db": 0, "was": {"on": true, "db": -20}}), StatusCode::CONFLICT),
+        (json!({"action": "send", "strip": "in2", "to": "mix1", "on": true, "db": 0, "was": {"on": false, "db": -8}}), StatusCode::CONFLICT),
+        (json!({"action": "assign", "strip": "in2", "value": {"to": "mgrp2", "on": false}, "was": false}), StatusCode::CONFLICT),
+    ] {
+        let (status, said) = post("control", body.clone()).await;
+        assert_eq!(status, want, "{body}: {said}");
+    }
+    // Relay's own asking goes on, all of it SysEx: a change would be a note, a control change or a pitch bend.
+    assert!(!midi.heard()[sent..].iter().any(|b| (0x80..0xF0).contains(b)), "a refused change never reaches the desk");
+    for body in [
+        preamp(1, json!({"gain": 30}), json!({"gain": 20})),
+        json!({"action": "send", "strip": "in2", "to": "mix1", "on": true, "db": 0, "was": {"on": true, "db": -8}}),
+        json!({"action": "assign", "strip": "in2", "value": {"to": "mgrp2", "on": false}, "was": true}),
+    ] {
+        let (status, said) = post("control", body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}: {said}");
+    }
+    // 30 dB is 25 of the 55 dB from 5 to 60: 58 of 127, on local socket 1.
+    wait_for("the gain", || midi.heard().windows(3).any(|w| w[0] & 0xF0 == 0xE0 && w[1..] == [0, 58])).await;
+    assert_eq!(*lock(&odd), Vec::<u16>::new(), "only look-ups, reads and follows reach the desk");
+}
+
 /// The answers the records give, without a desk.
 fn answers(records: &[(&str, &str)]) -> Answers {
     let asks = channel::look_ups(N);
@@ -252,6 +350,16 @@ fn every_input_only_asks_to_read() {
         assert_eq!(keys.len(), channel::values(n, &found).len(), "every answer can be told apart");
         for a in asks {
             assert!(matches!(a.bytes[7..9], [0, 0x04 | 0x06 | 0x0B]), "{:02X?}", a.bytes);
+        }
+    }
+    let found: Answers = channel::mixer_look_up().iter().chain(&channel::meters_look_up()).map(|a| (a.key, vec![1, 2])).collect();
+    assert!(channel::bus_values(56, 96, &found).is_empty(), "no such bus");
+    for bus in 0..56 {
+        let asks = channel::bus_values(bus, 96, &found);
+        let keys: std::collections::HashSet<_> = asks.iter().map(|a| a.key).collect();
+        assert_eq!((asks.len(), keys.len()), (96 * 3, 96 * 3));
+        for a in asks.iter().chain(&channel::mixer_look_up()).chain(&channel::meters_look_up()).chain(&channel::meters_follow(&found)) {
+            assert!(matches!(a.bytes[7..9], [0, 0x04 | 0x06]), "{:02X?}", a.bytes);
         }
     }
 }

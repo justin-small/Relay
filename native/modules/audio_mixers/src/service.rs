@@ -270,7 +270,8 @@ impl Service {
         }
     }
 
-    fn bump(&self) {
+    /// Tell the pages and panels to look again.
+    pub(crate) fn bump(&self) {
         self.version.send_modify(|v| *v += 1);
     }
 
