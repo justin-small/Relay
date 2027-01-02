@@ -9,6 +9,7 @@ Run: .venv/bin/python tests/test_audio_mixers_live.py
 """
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 
@@ -20,7 +21,7 @@ skip_without_server()
 
 AM = "/api/admin/audio_mixers"
 
-with Live(config={"modules": {"audio_mixers": {"enabled": True}}}) as relay:
+with socket.socket() as desk, Live(config={"modules": {"audio_mixers": {"enabled": True}}}) as relay:
     admin = relay.owner()
     operator = relay.user("operator")
     member = relay.user("member")
@@ -43,7 +44,9 @@ with Live(config={"modules": {"audio_mixers": {"enabled": True}}}) as relay:
         eq("a desk needs a model", admin.put(AM + "/settings", json={"desks": [{"name": "FOH"}]}).json(), {"error": "Pick the desk's model."})
         r = admin.put(AM + "/settings", json={"desks": [{"model": "avantis", "name": "FOH", "host": "not an address!"}]})
         eq("an address that is not one", (r.status_code, r.json()["error"]), (400, "That is not an address: use the desk's IP address, like 192.168.1.70."))
-        r = admin.put(AM + "/settings", json={"desks": [{"model": "avantis", "name": "FOH", "host": "127.0.0.1"}]})
+        # Reserve a port without listening. The default port may belong to a running Avantis.
+        desk.bind(("127.0.0.1", 0))
+        r = admin.put(AM + "/settings", json={"desks": [{"model": "avantis", "name": "FOH", "host": "127.0.0.1", "port": desk.getsockname()[1]}]})
         eq("a desk is saved", r.status_code, 200)
         desks = r.json()["settings"]["desks"]
         eq("with an id of its own", (len(desks), bool(desks[0]["id"]), desks[0]["name"]), (1, True, "FOH"))
