@@ -570,6 +570,21 @@ is ours, in `main/paging_client.cpp`, before the first byte is written. Rules in
 
 **Bench items:** the TLS handshake time and free memory on the P4, scrolling a long list, and the two taps to page.
 
+## Intercom settings check (#1268)
+
+On a JC8012P4A1C and an isolated Relay, show just Talk with the intercom lane. Watch the serial log
+throughout. A flash cache assertion or an unexpected restart at any step is a failure.
+
+1. Pair the waiting panel to a party channel with talk and listen enabled. Check that Relay lists one
+   listener after the first welcome. Add the panel to a second channel and select it on the panel.
+2. Switch to Talkback and back to Intercom. Interrupt and restore the connection, then power-cycle
+   the panel. It should return to the selected channel without asking to pair again.
+3. On the bench server, replace the certificate **and** its key. The panel must reject the change.
+   Choose Pair again, approve the new code on Relay and check that the panel reconnects after a restart.
+
+The startup task loads settings and creates the initial key. After startup, keep all intercom NVS
+access on the internal-stack control task. The touchscreen and codec tasks must not write these settings.
+
 ## Four-pane intercom check (#1269)
 
 On the JC8012P4A1C, put Status, a desk wall, Parent paging and Talk (intercom) in a 2×2 layout.
