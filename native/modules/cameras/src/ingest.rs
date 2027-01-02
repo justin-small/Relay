@@ -11,6 +11,7 @@ use relay_core::http::Request;
 use relay_core::net::{resolve_v4, Net, UdpOptions};
 use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
 use rml_rtmp::sessions::{ClientSession, ClientSessionConfig, ClientSessionEvent, ClientSessionResult};
+use srt_tokio::options::CryptoMode;
 use srt_tokio::SrtSocket;
 use str0m::change::SdpAnswer;
 use str0m::media::{Direction, MediaKind};
@@ -121,8 +122,15 @@ pub async fn rtmp(feed: &Feed, net: &Net, url: &Url) -> Result<(), &'static str>
 }
 
 /// `srt://host:port`: Relay calls the camera. The user name is the stream id and the password the passphrase.
+/// The caller picks the cipher and a camera set to the other one refuses, so `?cryptomode=2` (libsrt's own name) asks for AES-GCM.
 pub async fn srt(feed: &Feed, net: &Net, url: &Url, username: &str, password: &str) -> Result<(), &'static str> {
     let port = url.port().ok_or("An SRT address needs a port.")?;
+    let mode = match url.query_pairs().find(|(name, _)| name == "cryptomode").as_ref().map(|(_, value)| value.as_ref()) {
+        None | Some("0" | "1") => CryptoMode::Ctr,
+        Some("2") if password.is_empty() => return Err("AES-GCM needs a passphrase. Enter it as the password."),
+        Some("2") => CryptoMode::Gcm,
+        Some(_) => return Err("An SRT cryptomode is 1 (AES-CTR) or 2 (AES-GCM)."),
+    };
     let remote: SocketAddr = resolve_v4(&host_of(url)?, port).await.map_err(|_| UNREACHABLE)?;
     let socket = net.udp(TRAFFIC, &UdpOptions::default()).map_err(|_| UNREACHABLE)?;
     let mut builder = SrtSocket::builder().socket(socket).latency(Duration::from_millis(200));
@@ -130,7 +138,7 @@ pub async fn srt(feed: &Feed, net: &Net, url: &Url, username: &str, password: &s
         if !(10..=79).contains(&password.len()) {
             return Err("An SRT passphrase is 10 to 79 characters.");
         }
-        builder = builder.encryption(16, password.to_owned());
+        builder = builder.encryption(16, password.to_owned()).set(|o| o.encryption.crypto_mode = mode);
     }
     let stream_id = (!username.is_empty()).then_some(username);
     let mut stream = tokio::time::timeout(QUIET, builder.call(remote, stream_id)).await.map_err(|_| UNREACHABLE)?.map_err(|_| REFUSED)?;

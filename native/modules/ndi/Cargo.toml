@@ -21,7 +21,7 @@ tracing = "0.1"
 bytes = "1"
 tokio-stream = "0.1"
 rand = "0.8"
-png = "0.17"
+png = "0.18"
 jpeg-decoder = { version = "0.3", default-features = false }
 base64 = "0.22"
 futures-util = "0.3"

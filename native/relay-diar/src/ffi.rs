@@ -1,7 +1,7 @@
 //! The slice of `parakeet_capi.h` (v0.6.1) that streams diarization, declared by hand and resolved from the downloaded
 //! library.
 
-use std::ffi::{c_char, c_float, c_int, c_void, CString};
+use std::ffi::{c_char, c_float, c_int, c_void, CStr, CString};
 use std::path::Path;
 
 use libloading::Library;
@@ -17,9 +17,9 @@ const MAX_SEGMENTS: usize = 4096;
 /// `parakeet_capi_set_concurrency` refuses one, and the engine then runs its default of eight threads (#1216). v0.6.1 is built to
 /// export this everywhere; look for it again when the pinned version changes.
 #[cfg(target_env = "msvc")]
-const SET_THREADS: &[u8] = b"?set_num_threads@pk@@YAXH@Z";
+const SET_THREADS: &CStr = c"?set_num_threads@pk@@YAXH@Z";
 #[cfg(not(target_env = "msvc"))]
-const SET_THREADS: &[u8] = b"_ZN2pk15set_num_threadsEi";
+const SET_THREADS: &CStr = c"_ZN2pk15set_num_threadsEi";
 
 #[repr(C)]
 struct Segment {
@@ -49,24 +49,30 @@ pub struct Engine {
     _library: Library,
 }
 
-fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T, Failed> {
+/// Why the system refused. The error itself names only the call that failed; the system's own words are its source.
+fn reason(e: &libloading::Error) -> String {
+    std::error::Error::source(e).map_or_else(|| e.to_string(), ToString::to_string)
+}
+
+fn symbol<T: Copy>(library: &Library, name: &CStr) -> Result<T, String> {
     // SAFETY: every caller names a function of the header with the signature declared above for it.
-    unsafe { library.get::<T>(name) }.map(|s| *s).map_err(|_| Failed)
+    unsafe { library.get::<T>(name) }.map(|s| *s).map_err(|e| reason(&e))
 }
 
 impl Engine {
-    pub fn load(library: &Path, model: &Path, threads: usize) -> Result<Self, Failed> {
+    /// The error says why, for the log.
+    pub fn load(library: &Path, model: &Path, threads: usize) -> Result<Self, String> {
         // SAFETY: the library is the pinned release Relay downloaded and checked; loading it runs no code of ours.
-        let library = unsafe { Library::new(library) }.map_err(|_| Failed)?;
-        let load: Load = symbol(&library, b"parakeet_capi_load")?;
-        let free_context: Free = symbol(&library, b"parakeet_capi_free")?;
-        let begin: Begin = symbol(&library, b"parakeet_capi_diarize_stream_begin_latency")?;
-        let feed: Feed = symbol(&library, b"parakeet_capi_diarize_stream_feed")?;
-        let time: Time = symbol(&library, b"parakeet_capi_diarize_stream_time")?;
-        let free_stream: Free = symbol(&library, b"parakeet_capi_diarize_stream_free")?;
-        let free_segments: FreeSegments = symbol(&library, b"parakeet_capi_free_diar_segments")?;
-        let path = CString::new(model.to_str().ok_or(Failed)?).map_err(|_| Failed)?;
-        let threads = c_int::try_from(threads).map_err(|_| Failed)?;
+        let library = unsafe { Library::new(library) }.map_err(|e| reason(&e))?;
+        let load: Load = symbol(&library, c"parakeet_capi_load")?;
+        let free_context: Free = symbol(&library, c"parakeet_capi_free")?;
+        let begin: Begin = symbol(&library, c"parakeet_capi_diarize_stream_begin_latency")?;
+        let feed: Feed = symbol(&library, c"parakeet_capi_diarize_stream_feed")?;
+        let time: Time = symbol(&library, c"parakeet_capi_diarize_stream_time")?;
+        let free_stream: Free = symbol(&library, c"parakeet_capi_diarize_stream_free")?;
+        let free_segments: FreeSegments = symbol(&library, c"parakeet_capi_free_diar_segments")?;
+        let path = CString::new(model.to_str().ok_or("the model's path is not plain text")?).map_err(|e| e.to_string())?;
+        let threads = c_int::try_from(threads).map_err(|e| e.to_string())?;
         // A library without it still names speakers, on more threads than its share.
         if let Ok(set_threads) = symbol::<SetThreads>(&library, SET_THREADS) {
             // SAFETY: it takes any number and stores it for the graphs this process computes later.
@@ -75,14 +81,14 @@ impl Engine {
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
         let context = unsafe { load(path.as_ptr()) };
         if context.is_null() {
-            return Err(Failed);
+            return Err("the library could not load the model".to_owned());
         }
         // SAFETY: `context` is the live context just loaded.
         let stream = unsafe { begin(context, LATENCY_MODEL) };
         if stream.is_null() {
             // SAFETY: `context` came from `load` and nothing else holds it.
             unsafe { free_context(context) };
-            return Err(Failed);
+            return Err("the library could not start on the model".to_owned());
         }
         Ok(Self { context, stream, feed, time, free_segments, free_stream, free_context, _library: library })
     }
@@ -139,6 +145,12 @@ mod tests {
         let name = Path::new("examples").join(libloading::library_filename("fake_engine"));
         // How far down cargo puts a test's program depends on its version.
         test.ancestors().map(|folder| folder.join(&name)).find(|file| file.is_file()).expect("the fake engine is built")
+    }
+
+    #[test]
+    fn a_library_that_does_not_load_says_why_in_the_systems_words() {
+        let why = Engine::load(Path::new("no-such-library"), Path::new("any.gguf"), 1).err().expect("there is no such library");
+        assert!(!why.ends_with(" failed"), "only the name of the call: {why}");
     }
 
     #[test]

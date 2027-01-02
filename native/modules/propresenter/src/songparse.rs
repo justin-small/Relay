@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use lopdf::content::Content;
-use lopdf::{Dictionary, Document, Encoding, Object};
+use lopdf::{Dictionary, Document, Encoding, LoadOptions, Object};
 use serde_json::{json, Value};
 
 pub const MAX_TEXT: usize = 200_000;
@@ -319,7 +319,7 @@ struct Run {
 fn number(o: &Object) -> f64 {
     match o {
         Object::Integer(i) => *i as f64,
-        Object::Real(r) => f64::from(*r),
+        Object::Real(r) => *r,
         _ => 0.0,
     }
 }
@@ -339,6 +339,8 @@ fn collect(text: &mut String, encoding: &Encoding, operands: &[Object]) {
 /// Drawn-inside-drawn objects followed on one page, and how deep.
 const MAX_FORMS: usize = 64;
 const MAX_FORM_DEPTH: usize = 3;
+/// Unpacked bytes of one page's drawing, one drawn-inside object, one font's table or one packed group of objects. A small file can unpack to gigabytes.
+const MAX_UNPACKED: usize = 32 << 20;
 
 fn page_runs(doc: &Document, page: lopdf::ObjectId) -> Result<Vec<Run>, ParseError> {
     let bad = ParseError { message: "That PDF could not be read." };
@@ -346,7 +348,8 @@ fn page_runs(doc: &Document, page: lopdf::ObjectId) -> Result<Vec<Run>, ParseErr
     let (own, inherited) = doc.get_page_resources(page).map_err(|_| bad.clone())?;
     let resources: Vec<&Dictionary> = own.into_iter().chain(inherited.into_iter().filter_map(|id| doc.get_dictionary(id).ok())).collect();
     let mut runs = Vec::new();
-    content_runs(doc, &doc.get_page_content(page), &fonts, &resources, 0, &mut 0, &mut runs)?;
+    let content = doc.get_page_content_with_limit(page, MAX_UNPACKED).map_err(|_| bad.clone())?;
+    content_runs(doc, &content, &fonts, &resources, 0, &mut 0, &mut runs)?;
     Ok(runs)
 }
 
@@ -362,7 +365,7 @@ fn content_runs(
     runs: &mut Vec<Run>,
 ) -> Result<(), ParseError> {
     let bad = ParseError { message: "That PDF could not be read." };
-    let encodings: BTreeMap<&[u8], Encoding> = fonts.iter().filter_map(|(name, font)| font.get_font_encoding(doc).ok().map(|e| (name.as_slice(), e))).collect();
+    let encodings: BTreeMap<&[u8], Encoding> = fonts.iter().filter_map(|(name, font)| font.get_font_encoding_with_limit(doc, MAX_UNPACKED).ok().map(|e| (name.as_slice(), e))).collect();
     let content = Content::decode(data).map_err(|_| bad.clone())?;
     let (mut line_x, mut line_y, mut x, mut y, mut leading) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     // the type's drawn size is the font's size times the text matrix's scale
@@ -412,7 +415,7 @@ fn content_runs(
                     .flat_map(Dictionary::iter)
                     .filter_map(|(n, f)| Some((n.clone(), doc.dereference(f).ok()?.1.as_dict().ok()?)))
                     .collect();
-                let data = form.decompressed_content().unwrap_or_else(|_| form.content.clone());
+                let data = form.decompressed_content_with_limit(MAX_UNPACKED).unwrap_or_else(|_| form.content.clone());
                 content_runs(doc, &data, &inner_fonts, inner.as_slice(), depth + 1, forms, runs)?;
             }
             "'" | "\"" | "Tj" | "TJ" => {
@@ -537,7 +540,7 @@ fn join_syllables(line: &str) -> String {
 
 fn read_pdf(data: &[u8]) -> Result<String, ParseError> {
     let cannot = ParseError { message: "That PDF could not be read." };
-    let doc = Document::load_mem(data).map_err(|_| cannot.clone())?;
+    let doc = Document::load_mem_with_options(data, LoadOptions::with_max_decompressed_size(MAX_UNPACKED)).map_err(|_| cannot.clone())?;
     if doc.is_encrypted() {
         return err("That PDF is locked with a password.");
     }

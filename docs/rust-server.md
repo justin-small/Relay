@@ -636,8 +636,8 @@ the link to Planning Center, and songs. It depends on `relay-core` only. Setting
 
 **Songs.** The `.pro` file is built the way Python builds it: message types made at run time from `app/modules/propresenter/pro7/pro7.desc` with
 `prost-reflect`, and one slide ProPresenter exported (`lyric_slide.bin`) cloned for each slide. Both files are compiled in (`include_bytes!`), so the program
-needs no path to them. A PDF lyric sheet is read with `lopdf` (0.47: every earlier version has RUSTSEC-2026-0187, a stack overflow from deeply nested objects,
-and this is a file a signed-in user uploads) and laid out by each run's position, so a chord printed above a lyric stays above it; a file that makes the
+needs no path to them. A PDF lyric sheet is read with `lopdf` (0.48; before 0.47 it has RUSTSEC-2026-0187, a stack overflow from deeply nested objects,
+and this is a file a signed-in user uploads; what a page unpacks to is capped for the same reason) and laid out by each run's position, so a chord printed above a lyric stays above it; a file that makes the
 reader panic is "could not be read". Reading runs off the request's thread.
 
 **Not here, and why.**
